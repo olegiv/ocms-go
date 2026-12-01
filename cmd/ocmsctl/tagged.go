@@ -1,0 +1,237 @@
+// Copyright (c) 2026 Oleg Ivanchenko
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"debug/elf"
+	"debug/gosym"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/olegiv/ocms-go/internal/sitectl"
+)
+
+const (
+	releaseOrigin = "https://github.com/olegiv/ocms-go.git"
+	customPrefix  = "github.com/olegiv/ocms-go/custom/modules/"
+)
+
+var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// verifyModules checks the same function table on either end of the upload.
+// It survives the production build's -s -w flags and requires no execution.
+func verifyModules(path string, required []string) error {
+	if len(required) == 0 {
+		return nil
+	}
+	binary, err := elf.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = binary.Close() }()
+	text, pcln := binary.Section(".text"), binary.Section(".gopclntab")
+	if text == nil || pcln == nil {
+		return errors.New("binary has no Go function table")
+	}
+	data, err := pcln.Data()
+	if err != nil {
+		return err
+	}
+	table, err := gosym.NewTable(nil, gosym.NewLineTable(data, text.Addr))
+	if err != nil {
+		return err
+	}
+	for _, name := range required {
+		if !slices.ContainsFunc(table.Funcs, func(f gosym.Func) bool {
+			return f.Sym != nil && strings.HasPrefix(f.Name, customPrefix+name+".")
+		}) {
+			return fmt.Errorf("binary is missing required custom module %s", name)
+		}
+	}
+	return nil
+}
+
+func runTaggedDeploy(ctx context.Context, app *sitectl.App, o sitectl.DeployOpts, tag, arch string, buildOnly bool) error {
+	if !releaseTag.MatchString(tag) || (arch != "amd64" && arch != "arm64") {
+		return errors.New("tagged deployment requires vMAJOR.MINOR.PATCH and architecture amd64 or arm64")
+	}
+	if o.All || len(o.Sites) != 1 || o.Themes || o.ThemesOnly || (o.DryRun && buildOnly) {
+		return errors.New("tagged deployment requires one named site and separate theme operations")
+	}
+	o.Scoped = true
+	if o.DryRun {
+		_, _ = fmt.Fprintf(app.Stdout, "[dry-run] Build %s for linux/%s with this site's committed custom/modules\n", tag, arch)
+		o.Binary = "tagged-build/" + app.Name + "-linux-" + arch
+		return app.Deploy(ctx, o)
+	}
+	if !buildOnly {
+		if err := app.PreflightDeploy(ctx, o); err != nil {
+			return err
+		}
+	}
+	work, err := os.MkdirTemp("", "ocms-release-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(work) }()
+	binary, err := buildTagged(ctx, app, work, tag, arch)
+	if err != nil || buildOnly {
+		return err
+	}
+	o.Binary = binary
+	return app.Deploy(ctx, o)
+}
+
+func buildTagged(ctx context.Context, app *sitectl.App, work, tag, arch string) (string, error) {
+	core, site := filepath.Join(work, "core"), filepath.Join(work, "site")
+	run := func(dir string, env []string, name string, args ...string) (string, error) {
+		var out bytes.Buffer
+		cmd := sitectl.Cmd{Name: name, Args: args, Dir: dir, Env: env, Stdout: &out, Stderr: app.Stderr}
+		err := app.Exec(ctx, cmd)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", cmd, err)
+		}
+		return strings.TrimSpace(out.String()), nil
+	}
+	commit, err := run("", nil, "git", "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	files, err := run("", nil, "git", "ls-tree", "-r", commit, "--", "custom/modules")
+	if err != nil {
+		return "", err
+	}
+	modules, err := taggedModuleNames(files)
+	if err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(site, 0o755); err != nil {
+		return "", err
+	}
+	// Recursive make targets in the tag use the default Makefile name.
+	// This file is generated here, independent of the site's checkout.
+	if err := os.WriteFile(filepath.Join(site, "Makefile"), []byte("include ../core/site.mk\n"), 0o600); err != nil {
+		return "", err
+	}
+	if files != "" {
+		archive := filepath.Join(work, "site-custom-modules.tar")
+		if _, err := run("", nil, "git", "archive", "--output", archive, commit, "custom/modules"); err != nil {
+			return "", err
+		}
+		if _, err := run(site, nil, "tar", "-xf", archive); err != nil {
+			return "", err
+		}
+	}
+	if _, err := run(work, nil, "git", "clone", "--quiet", "--depth", "1", "--branch", tag, releaseOrigin, core); err != nil {
+		return "", err
+	}
+	ref, err := run(core, nil, "git", "rev-parse", "--verify", "refs/tags/"+tag+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	head, err := run(core, nil, "git", "rev-parse", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	if head != ref {
+		return "", errors.New("checkout does not match the requested release tag")
+	}
+	env := []string{"CI=true", "GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=", "MAKEFLAGS=", "MFLAGS=", "MAKEOVERRIDES=", "GNUMAKEFLAGS="}
+	version, err := run(core, env, "go", "list", "-m", "-f", "{{.Version}}", "github.com/a-h/templ")
+	if err != nil {
+		return "", err
+	}
+	installed, err := run(core, env, "templ", "version")
+	if err != nil || installed != version {
+		return "", fmt.Errorf("release %s requires templ %s (found %q)", tag, version, installed)
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "Building %s (%s) with site %s and modules %v\n", tag, ref, commit, modules)
+	for _, step := range []sitectl.Cmd{
+		{Name: "make", Dir: core, Args: []string{"assets"}},
+		{Name: "make", Dir: site, Args: []string{"build-linux-" + arch,
+			"SITE_DIR=" + site, "CORE_DIR=" + core, "BUILD_DIR=" + filepath.Join(site, "bin"),
+			"SITE_MODULES_DIR=" + filepath.Join(site, "custom", "modules"), "CORE_MODULES_DIR=" + filepath.Join(core, "custom", "modules"),
+			"VERSION=" + tag, "GIT_COMMIT=" + ref[:7]}},
+	} {
+		step.Env, step.Stdout, step.Stderr = env, app.Stdout, app.Stderr
+		if err := app.Exec(ctx, step); err != nil {
+			return "", fmt.Errorf("%s: %w", step, err)
+		}
+	}
+	binary := filepath.Join(site, "bin", app.Name+"-linux-"+arch)
+	if err := verifyModules(binary, modules); err != nil {
+		return "", err
+	}
+	if len(modules) != 0 {
+		if err := testTaggedModules(ctx, app, core, env, modules); err != nil {
+			return "", err
+		}
+	}
+	_, _ = fmt.Fprintf(app.Stdout, "Verified %s (%s), registered modules %v\n", tag, ref[:7], modules)
+	return binary, nil
+}
+
+// Registration is conventionally declared by imports_<name>.go and implemented
+// in that module's register.go. Check both so a missing import cannot pass.
+func taggedModuleNames(tree string) ([]string, error) {
+	var imports, registrations []string
+	if tree == "" {
+		return nil, nil
+	}
+	for _, line := range strings.Split(tree, "\n") {
+		mode, path, found := strings.Cut(line, "\t")
+		if !found || !strings.HasPrefix(mode, "100644 ") && !strings.HasPrefix(mode, "100755 ") {
+			return nil, fmt.Errorf("site module sources must be committed regular files: %s", line)
+		}
+		parts := strings.Split(strings.TrimPrefix(path, "custom/modules/"), "/")
+		switch {
+		case len(parts) == 1 && strings.HasPrefix(parts[0], "imports_") && strings.HasSuffix(parts[0], ".go"):
+			imports = append(imports, strings.TrimSuffix(strings.TrimPrefix(parts[0], "imports_"), ".go"))
+		case len(parts) == 2 && parts[1] == "register.go":
+			registrations = append(registrations, parts[0])
+		}
+	}
+	slices.Sort(imports)
+	slices.Sort(registrations)
+	if !slices.Equal(imports, registrations) {
+		return nil, fmt.Errorf("module declarations %v do not match registration packages %v", imports, registrations)
+	}
+	return imports, nil
+}
+
+func testTaggedModules(ctx context.Context, app *sitectl.App, core string, env, modules []string) error {
+	// cmd/ocms imports the actual registration package; checking a test in
+	// a module directory alone would miss a missing blank import in main.
+	probe := fmt.Sprintf(`package main
+import ("testing"; "github.com/olegiv/ocms-go/internal/module")
+func TestOCMSCTLTaggedModules(t *testing.T) {
+ seen := map[string]bool{}
+ for _, m := range module.CustomModules() { seen[m.Name()] = true }
+ for _, name := range %s {
+  if !seen[name] { t.Errorf("custom module %%q was not registered", name) }
+ }
+}
+`, fmt.Sprintf("%#v", modules))
+	if err := os.WriteFile(filepath.Join(core, "cmd", "ocms", "ocmsctl_registration_test.go"), []byte(probe), 0o600); err != nil {
+		return err
+	}
+	testEnv := append(slices.Clone(env), "OCMS_SESSION_SECRET=ocmsctl-tagged-test-secret-32-bytes", "OCMS_ENV=development")
+	commands := [][]string{{"test", "-run", "^TestOCMSCTLTaggedModules$", "./cmd/ocms"}, {"test"}}
+	for _, name := range modules {
+		commands[1] = append(commands[1], "./custom/modules/"+name+"/...")
+	}
+	for _, args := range commands {
+		if err := app.Exec(ctx, sitectl.Cmd{Name: "go", Args: args, Dir: core, Env: testEnv, Stdout: app.Stdout, Stderr: app.Stderr}); err != nil {
+			return fmt.Errorf("go %s: %w", strings.Join(args, " "), err)
+		}
+	}
+	return nil
+}

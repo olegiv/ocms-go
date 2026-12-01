@@ -1,7 +1,8 @@
 # Deploying oCMS with ocmsctl
 
-`ocmsctl` deploys and operates oCMS sites on a Linux server: one shared binary,
-one systemd unit per site (`ocms@<site>`), Nginx (Plesk) in front.
+`ocmsctl` deploys and operates oCMS sites on a Linux server with one systemd
+unit per site (`ocms@<site>`) and Nginx (Plesk) in front. A unit can follow the
+shared binary or have a core-managed site release track.
 
 It is one Go program (`cmd/ocmsctl`) used in two places:
 
@@ -189,6 +190,7 @@ include core/site.mk
 ```bash
 make deploy                        # binary
 make deploy DEPLOY_OPTS=--themes   # binary and custom/themes
+make deploy RELEASE=v0.33.0 DEPLOY_OPTS=--build-only
 ```
 
 `--dry-run` is supported by the local `bootstrap`, `deploy` and `pull` commands.
@@ -203,12 +205,53 @@ ocmsctl deploy root@server --all                       # every registered site
 ocmsctl deploy root@server example_com --themes        # also replace its themes
 ocmsctl deploy root@server example_com --themes-only   # themes and restart, no binary
 ocmsctl deploy root@server example_com --no-build --binary ocms   # a release download
+ocmsctl deploy root@server example_com --release v0.33.0
 ocmsctl deploy root@server example_com --dry-run       # print the commands only
 ```
 
 To deploy a published release instead of a local build, download and verify it
 (`gh attestation verify <archive> --repo olegiv/ocms-go`), then use
 `--no-build --binary <file>`.
+
+### Site release tracks
+
+A site with custom Go modules can follow its own release track. Upgrade the
+controller on an existing host separately from any application deployment.
+
+```bash
+make build-ctl
+bin/ocmsctl bootstrap root@server --tool-only
+```
+
+On the host, inspect the effective launch command and adopt the running
+executable. For example, Tunisie requires Weather.
+
+```bash
+/opt/ocms/bin/ocmsctl site launch tunisie_ru
+/opt/ocms/bin/ocmsctl site pin tunisie_ru --require-module weather
+/opt/ocms/bin/ocmsctl site launch tunisie_ru
+```
+
+Adoption verifies the configured file is the same inode the process is using,
+checks all required modules, and records a checksum. It gives systemd one
+managed drop-in that points at the scoped executable and verifies the PID
+after daemon reload. Adopt each legacy override before its first managed
+binary deployment. Shared batch operations reject targets with unmanaged
+overrides or scoped pins. Specify a scoped site by name for binary deploys
+and rollback.
+
+From a site checkout, use `make deploy RELEASE=TAG` with the intended stable
+core tag. Core builds in temporary directories with the site's committed
+`custom/modules`. It checks module registration and linkage and runs the
+custom module tests. Install the Go, templ and Node toolchain required by the
+chosen tag first. `DEPLOY_OPTS=--build-only` runs the actual build and checks
+without SSH. `DEPLOY_OPTS=--dry-run` prints the command plan.
+
+Scoped deployments check the server's module policy against the ELF artifact
+before activation, including a prebuilt upload given with `--no-build`. They
+retain a SQLite snapshot, then switch and restart the named service. Successful
+activation checks readiness and the actual running executable. Use a separate
+`--themes-only` deploy for the site's themes.
 
 ### Themes
 
@@ -228,9 +271,9 @@ set in place; themes you deleted locally disappear from the server. It refuses
 to run when the local themes directory holds no theme (a directory with
 `theme.json`).
 
-Custom **modules** are Go code compiled into the binary; they travel with the
-binary, never as files. All sites share one binary, so it must contain every
-site's modules: see [docs/custom-modules.md](custom-modules.md).
+Custom **modules** compile into a binary. Shared binaries must include the
+modules for every site using that track. Scoped builds include the modules
+provided by the named site's source. See [custom modules](custom-modules.md).
 
 ### Rolling back
 
@@ -238,15 +281,17 @@ On the server:
 
 ```bash
 ocmsctl releases                           # * marks the current one
+ocmsctl releases example_com               # the named site's release track
 ocmsctl rollback --all                     # the release before the current one
 ocmsctl rollback example_com --to 20261113T101500Z-3728df6f
 ```
 
-Rollback switches the symlink and restarts the named sites behind the same
-health check. `--to` takes only a release `ocmsctl releases` lists. A deploy
-that passes the health check keeps the newest three releases and names each one
-it removes. An older binary is not guaranteed to run on a database a newer one
-migrated; restore the database from a backup if it does not.
+Rollback switches the selected track and restarts the named sites behind
+the same health and executable checks. Use a release listed for that track.
+A successful deploy keeps the newest three managed releases and any releases
+still needed by an effective unit, running process or scoped rollback pin.
+On deployment failure, inspect database compatibility and use the printed
+rollback command and backup location as appropriate.
 
 ## Operating sites
 

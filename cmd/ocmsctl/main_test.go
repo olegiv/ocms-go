@@ -60,10 +60,13 @@ func newWorld(t *testing.T) *world {
 	w.server.CronFile = filepath.Join(root, "cron")
 	w.server.LogrotateFile = filepath.Join(root, "logrotate")
 	w.server.StateDir = filepath.Join(root, "run")
+	w.server.ProcDir = filepath.Join(root, "proc")
 	w.server.SitesBase = filepath.Join(root, "vhosts")
 	w.server.DefaultGroup = group.Name
 	w.server.HealthTimeout, w.server.Settle = 0, 0
 	w.server.Stdout, w.server.Stderr = w.out, w.out
+	pid := 0
+	binary := filepath.Join(w.server.Root, "bin", "ocms")
 	w.server.Exec = func(_ context.Context, c sitectl.Cmd) error {
 		if c.Name != "systemctl" {
 			return fmt.Errorf("unexpected command on the server: %s", c)
@@ -72,7 +75,35 @@ func newWorld(t *testing.T) *world {
 			_, _ = fmt.Fprintln(c.Stdout, "active")
 			return nil
 		}
+		if c.Args[0] == "show" {
+			switch c.Args[1] {
+			case "--property=ExecStart":
+				_, _ = fmt.Fprintf(c.Stdout, "{ path=%s ; argv[]=%s ; ignore_errors=no ; }\n", binary, binary)
+			case "--property=MainPID":
+				_, _ = fmt.Fprintln(c.Stdout, pid)
+			}
+			return nil
+		}
 		w.systemctl = append(w.systemctl, strings.Join(c.Args, " "))
+		if c.Args[0] == "start" {
+			pid++
+			dir := filepath.Join(w.server.ProcDir, strconv.Itoa(pid))
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
+			path, err := filepath.EvalSymlinks(binary)
+			if err != nil {
+				path = binary
+			}
+			return os.Symlink(path, filepath.Join(dir, "exe"))
+		}
+		if c.Args[0] == "stop" {
+			pid = 0
+			// The old process directory goes away, as on Linux.
+			if err := os.RemoveAll(w.server.ProcDir); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 

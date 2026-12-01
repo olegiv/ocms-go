@@ -203,7 +203,7 @@ func TestStagedBinaryIsNoReleaseUntilInstalled(t *testing.T) {
 	if err := env.Stage(bytes.NewReader(data), sum); err != nil {
 		t.Fatal(err)
 	}
-	if staged, _ := filepath.Glob(filepath.Join(env.releasesDir(), ".staged-*")); len(staged) != 1 {
-		t.Errorf("staged binaries %v, want only the newest", staged)
+	if staged, _ := filepath.Glob(filepath.Join(env.releasesDir(), ".staged-*")); len(staged) != 2 {
+		t.Errorf("staged binaries %v, want both unconsumed digests", staged)
 	}
 }

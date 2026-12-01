@@ -82,6 +82,7 @@ type DeployOpts struct {
 	Host       string   // ssh destination, e.g. root@server or an ssh config alias
 	Sites      []string // sites to restart on the new binary
 	All        bool     // restart every registered site
+	Scoped     bool     // require a managed per-site release track
 	Binary     string   // Linux binary to upload
 	Build      []string // command that builds Binary; empty skips the build
 	Themes     bool     // also replace the named sites' themes with ThemesDir
@@ -90,6 +91,34 @@ type DeployOpts struct {
 	DryRun     bool
 
 	HealthTimeout time.Duration // passed to the server when set
+}
+
+func (a *App) PreflightDeploy(ctx context.Context, o DeployOpts) error {
+	r, err := a.remote(o.Host, o.DryRun)
+	if err != nil {
+		return err
+	}
+	mode := "auto"
+	switch {
+	case o.ThemesOnly:
+		mode = "themes"
+	case o.Scoped:
+		mode = "scoped"
+	case o.All || o.Themes:
+		mode = "shared"
+	}
+	targets := o.Sites
+	if o.All {
+		targets = []string{"--all"}
+	}
+	var out bytes.Buffer
+	if err := r.ctl(ctx, "", &out, append([]string{"_deploy-check", mode}, targets...)...); err != nil {
+		return fmt.Errorf("deployment preflight failed (server must support %s): %w", DeployProtocol, err)
+	}
+	if !o.DryRun && strings.TrimSpace(out.String()) != DeployProtocol {
+		return fmt.Errorf("server did not confirm %s; update %s before deploying", DeployProtocol, filepath.Base(a.ctl()))
+	}
+	return nil
 }
 
 // Deploy builds the binary, uploads it and has the server install it and
@@ -145,19 +174,11 @@ func (a *App) Deploy(ctx context.Context, o DeployOpts) error {
 			return fmt.Errorf("packing %s: %w", o.ThemesDir, err)
 		}
 	}
-	sendThemes := func() error {
-		for _, site := range o.Sites {
-			if err := r.ctl(ctx, archive, nil, "themes", site); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
 	if o.ThemesOnly {
-		if err := sendThemes(); err != nil {
+		if err := a.PreflightDeploy(ctx, o); err != nil {
 			return err
 		}
-		return r.ctl(ctx, "", nil, append([]string{"restart"}, targets...)...)
+		return r.ctl(ctx, archive, nil, append([]string{"_deploy-themes"}, targets...)...)
 	}
 
 	if len(o.Build) > 0 {
@@ -172,8 +193,15 @@ func (a *App) Deploy(ctx context.Context, o DeployOpts) error {
 		}
 		sum = strings.Repeat("0", 64) // dry run before the first build
 	}
+	if err := a.PreflightDeploy(ctx, o); err != nil {
+		return err
+	}
 	if !themes {
-		return r.ctl(ctx, o.Binary, nil, append([]string{"install", "--sha256", sum}, targets...)...)
+		args := []string{"install", "--sha256", sum}
+		if o.Scoped {
+			args = append(args, "--scoped")
+		}
+		return r.ctl(ctx, o.Binary, nil, append(args, targets...)...)
 	}
 	// The server verifies and keeps the binary before the themes change, so
 	// an upload that does not arrive intact changes nothing; then it
@@ -181,10 +209,7 @@ func (a *App) Deploy(ctx context.Context, o DeployOpts) error {
 	if err := r.ctl(ctx, o.Binary, nil, "install", "--sha256", sum, "--stage"); err != nil {
 		return err
 	}
-	if err := sendThemes(); err != nil {
-		return err
-	}
-	return r.ctl(ctx, "", nil, append([]string{"install", "--sha256", sum, "--staged"}, targets...)...)
+	return r.ctl(ctx, archive, nil, append([]string{"install", "--sha256", sum, "--staged", "--shared", "--with-themes"}, targets...)...)
 }
 
 func fileSHA256(path string) (string, error) {
@@ -204,6 +229,15 @@ func fileSHA256(path string) (string, error) {
 // It is the one place a shell line is sent, because the tool is not there
 // yet; the line is fixed and carries nothing but the tool's own path.
 func (a *App) Bootstrap(ctx context.Context, host, ctlBinary string, dryRun bool) error {
+	return a.bootstrap(ctx, host, ctlBinary, dryRun, false)
+}
+
+// UpdateController replaces the tool on an already configured server.
+func (a *App) UpdateController(ctx context.Context, host, ctlBinary string, dryRun bool) error {
+	return a.bootstrap(ctx, host, ctlBinary, dryRun, true)
+}
+
+func (a *App) bootstrap(ctx context.Context, host, ctlBinary string, dryRun, toolOnly bool) error {
 	r, err := a.remote(host, dryRun)
 	if err != nil {
 		return err
@@ -217,6 +251,9 @@ func (a *App) Bootstrap(ctx context.Context, host, ctlBinary string, dryRun bool
 	script := fmt.Sprintf("set -e; mkdir -p %[1]s; cat > %[2]s.new; chmod 755 %[2]s.new; mv -f %[2]s.new %[2]s", a.binDir(), a.ctl())
 	if err := r.exec(ctx, ctlBinary, nil, "ssh", "-C", host, script); err != nil {
 		return err
+	}
+	if toolOnly {
+		return nil
 	}
 	return r.ctl(ctx, "", nil, "init")
 }

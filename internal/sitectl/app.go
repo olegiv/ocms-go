@@ -65,11 +65,13 @@ type App struct {
 	ProxyTemplate  string // reverse-proxy snippet printed for a new site
 	ScrubSQL       string // query returning the statements that scrub a pulled database
 
-	Stdout       io.Writer
-	Stderr       io.Writer
-	Exec         func(ctx context.Context, c Cmd) error // runs external commands
-	LookupEnv    func(key string) (string, bool)        // the process environment (pull); nil: none
-	LockDatabase func(path string) (io.Closer, error)   // excludes local application use during pull
+	Stdout        io.Writer
+	Stderr        io.Writer
+	Exec          func(ctx context.Context, c Cmd) error       // runs external commands
+	LookupEnv     func(key string) (string, bool)              // the process environment (pull); nil: none
+	LockDatabase  func(path string) (io.Closer, error)         // excludes local application use during pull
+	VerifyModules func(binary string, required []string) error // inspects a binary without running it
+	ProcDir       string                                       // defaults to /proc
 
 	HealthTimeout time.Duration // how long a restarted site gets to answer
 	Settle        time.Duration // pause before a healthy site is asked again
@@ -80,6 +82,8 @@ type App struct {
 type Cmd struct {
 	Name   string
 	Args   []string
+	Dir    string
+	Env    []string // overrides for this command
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
@@ -92,6 +96,10 @@ func (c Cmd) String() string { return strings.Join(append([]string{c.Name}, c.Ar
 // RunCmd is the default App.Exec.
 func RunCmd(ctx context.Context, c Cmd) error {
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...) // #nosec G204 -- argument list, no shell
+	cmd.Dir = c.Dir
+	if len(c.Env) != 0 {
+		cmd.Env = append(os.Environ(), c.Env...)
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, c.Stdout, c.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: c.Cred, Setpgid: c.Group}
 	if c.Group {
@@ -120,10 +128,10 @@ func (a *App) run(ctx context.Context, name string, args ...string) error {
 	return nil
 }
 
-// output executes a command and returns its trimmed standard output.
-func (a *App) output(ctx context.Context, name string, args ...string) (string, error) {
+// systemctlOutput returns the trimmed standard output of a systemctl command.
+func (a *App) systemctlOutput(ctx context.Context, args ...string) (string, error) {
 	var out bytes.Buffer
-	err := a.Exec(ctx, Cmd{Name: name, Args: args, Stdout: &out, Stderr: a.Stderr})
+	err := a.Exec(ctx, Cmd{Name: "systemctl", Args: args, Stdout: &out, Stderr: a.Stderr})
 	return strings.TrimSpace(out.String()), err
 }
 

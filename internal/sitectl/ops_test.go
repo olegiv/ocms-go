@@ -373,7 +373,7 @@ func TestDeploySendsTheDigestOfTheBinaryItUploads(t *testing.T) {
 	var uploaded []byte
 	exec := env.Exec
 	env.Exec = func(ctx context.Context, c Cmd) error {
-		if c.Name == "ssh" && slices.Contains(c.Args, "install") && c.Stdin != nil {
+		if c.Name == "ssh" && slices.Contains(c.Args, "--stage") && c.Stdin != nil {
 			uploaded, _ = io.ReadAll(c.Stdin)
 		}
 		return exec(ctx, c)
@@ -388,10 +388,9 @@ func TestDeploySendsTheDigestOfTheBinaryItUploads(t *testing.T) {
 	}
 	// The binary is verified and kept before the themes change.
 	want := []string{
+		"ssh -C root@server " + ctl + " _deploy-check shared a b",
 		"ssh -C root@server " + ctl + " install --sha256 " + sum + " --stage",
-		"ssh -C root@server " + ctl + " themes a",
-		"ssh -C root@server " + ctl + " themes b",
-		"ssh -C root@server " + ctl + " install --sha256 " + sum + " --staged a b",
+		"ssh -C root@server " + ctl + " install --sha256 " + sum + " --staged --shared --with-themes a b",
 	}
 	if got := sshCalls(env); !slices.Equal(got, want) {
 		t.Errorf("ssh calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -413,7 +412,7 @@ func TestDeployVariants(t *testing.T) {
 	if err := env.Deploy(context.Background(), themesOnly); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ssh -C prod " + ctl + " themes a", "ssh -C prod " + ctl + " restart a"}
+	want := []string{"ssh -C prod " + ctl + " _deploy-check themes a", "ssh -C prod " + ctl + " _deploy-themes a"}
 	if got := sshCalls(env); !slices.Equal(got, want) {
 		t.Errorf("themes-only ssh calls = %v, want %v", got, want)
 	}
@@ -450,6 +449,26 @@ func TestDeployVariants(t *testing.T) {
 		if got := sshCalls(env); len(got) != 0 {
 			t.Errorf("%s: reached the server: %v", name, got)
 		}
+	}
+}
+
+func TestLegacyControllerReceivesNoUpload(t *testing.T) {
+	env := newTestEnv(t)
+	bin := filepath.Join(t.TempDir(), "app")
+	if err := os.WriteFile(bin, []byte("\x7fELFrelease"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls int
+	env.Exec = func(_ context.Context, c Cmd) error {
+		calls++
+		if c.Stdin != nil {
+			t.Fatal("old controller received an upload")
+		}
+		return nil // A legacy controller cannot return the protocol reply.
+	}
+	err := env.Deploy(t.Context(), DeployOpts{Host: "prod", Sites: []string{"a"}, Binary: bin})
+	if err == nil || !strings.Contains(err.Error(), DeployProtocol) || calls != 1 {
+		t.Fatalf("legacy controller got %d commands, error %v", calls, err)
 	}
 }
 

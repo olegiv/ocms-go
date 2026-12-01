@@ -1,0 +1,373 @@
+// Copyright (c) 2026 Oleg Ivanchenko
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package sitectl
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// DeployProtocol is the reply a client requires before sending uploads.
+const DeployProtocol = "ocmsctl-release-v1"
+
+var (
+	ErrDeployBusy = errors.New("another deployment or service operation is running")
+	releaseIDRe   = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-(?:[0-9a-f]{8}|legacy)$`)
+	moduleNameRe  = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+)
+
+type releaseTrack struct {
+	dir      string   // release directory
+	link     string   // shared binary or scoped current executable link
+	previous string   // scoped previous executable link
+	site     *Site    // nil on the shared track
+	required []string // root-owned module policy
+}
+
+func (a *App) sharedTrack() releaseTrack {
+	return releaseTrack{dir: a.releasesDir(), link: a.binary()}
+}
+
+func (a *App) siteTrack(site Site) releaseTrack {
+	base := filepath.Join(a.Root, "site-releases", site.ID)
+	return releaseTrack{dir: filepath.Join(base, "releases"), link: filepath.Join(base, "current"),
+		previous: filepath.Join(base, "previous"), site: &site}
+}
+
+func (t releaseTrack) policy() string { return filepath.Join(filepath.Dir(t.dir), "policy.json") }
+func (t releaseTrack) binary(release, name string) string {
+	return filepath.Join(t.dir, release, name)
+}
+
+func (a *App) track(site Site) (releaseTrack, error) {
+	t := a.siteTrack(site)
+	data, err := os.ReadFile(t.policy())
+	if errors.Is(err, os.ErrNotExist) {
+		return a.sharedTrack(), nil
+	}
+	if err != nil {
+		return t, err
+	}
+	if err := json.Unmarshal(data, &t.required); err != nil {
+		return t, fmt.Errorf("site %s release policy: %w", site.ID, err)
+	}
+	return t, validateModuleNames(t.required)
+}
+
+func validateModuleNames(names []string) error {
+	for _, name := range names {
+		if !moduleNameRe.MatchString(name) {
+			return fmt.Errorf("invalid custom module %q", name)
+		}
+	}
+	return nil
+}
+
+func (a *App) verifyRequired(track releaseTrack, binary string) error {
+	if len(track.required) == 0 {
+		return nil
+	}
+	if a.VerifyModules == nil {
+		return errors.New("this controller cannot verify required custom modules")
+	}
+	return a.VerifyModules(binary, track.required)
+}
+
+func (a *App) verifyReleaseArtifact(track releaseTrack, binary string) error {
+	if track.site == nil {
+		return nil
+	}
+	expected, err := os.ReadFile(filepath.Join(filepath.Dir(binary), "sha256"))
+	if err != nil {
+		return err
+	}
+	actual, err := fileSHA256(binary)
+	if err != nil {
+		return err
+	}
+	if actual != strings.TrimSpace(string(expected)) {
+		return fmt.Errorf("retained release checksum changed: %s", binary)
+	}
+	return a.verifyRequired(track, binary)
+}
+
+// WithDeployLock serializes server-side changes to releases, themes and
+// service state. Keep the lock through the launch and readiness checks.
+func (a *App) WithDeployLock(fn func() error) error {
+	if err := a.stateDir(); err != nil {
+		return err
+	}
+	path := filepath.Join(a.StateDir, "deploy.lock")
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return ErrDeployBusy
+		}
+		return err
+	}
+	return fn()
+}
+
+func (a *App) execStart(ctx context.Context, site Site) (string, error) {
+	out, err := a.systemctlOutput(ctx, "show", "--property=ExecStart", "--value", a.unit(site.ID))
+	if err != nil {
+		return "", err
+	}
+	path, rest, ok := strings.Cut(strings.TrimPrefix(out, "{ path="), " ; argv[]=")
+	argv, _, complete := strings.Cut(rest, " ; ")
+	if !ok || !complete || !strings.HasPrefix(out, "{ path=") || strings.Count(out, "{ path=") != 1 ||
+		!filepath.IsAbs(path) || argv != path || checkArgs(path) != nil {
+		return "", fmt.Errorf("%s has an unsupported ExecStart; expected one absolute executable without arguments", site.ID)
+	}
+	return path, nil
+}
+
+func (a *App) mainPID(ctx context.Context, site Site) (int, error) {
+	out, err := a.systemctlOutput(ctx, "show", "--property=MainPID", "--value", a.unit(site.ID))
+	if err != nil {
+		return 0, err
+	}
+	pid, err := strconv.Atoi(out)
+	if err != nil || pid < 0 {
+		return 0, fmt.Errorf("%s has invalid MainPID %q", site.ID, out)
+	}
+	return pid, nil
+}
+
+func (a *App) procExecutable(pid int) string {
+	dir := a.ProcDir
+	if dir == "" {
+		dir = "/proc"
+	}
+	return filepath.Join(dir, strconv.Itoa(pid), "exe")
+}
+
+func (a *App) sameExecutable(pid int, expected string) error {
+	if pid == 0 {
+		return errors.New("unit has no running process")
+	}
+	proc := a.procExecutable(pid)
+	target, err := os.Readlink(proc)
+	if err != nil {
+		return err
+	}
+	if strings.HasSuffix(target, " (deleted)") {
+		return fmt.Errorf("running executable %s was deleted", target)
+	}
+	actual, err := os.Stat(proc)
+	if err != nil {
+		return err
+	}
+	want, err := os.Stat(expected)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(actual, want) {
+		return fmt.Errorf("running executable %s is not %s", target, expected)
+	}
+	return nil
+}
+
+// CheckReleaseTargets is also used by the read-only SSH preflight. The
+// installer repeats it under the deployment lock before changing anything.
+func (a *App) CheckReleaseTargets(ctx context.Context, sites []Site, mode string) error {
+	_, err := a.releaseTargets(ctx, sites, mode)
+	return err
+}
+
+func (a *App) releaseTargets(ctx context.Context, sites []Site, mode string) (releaseTrack, error) {
+	selected := a.sharedTrack()
+	var rejected []error
+	for _, site := range sites {
+		t, err := a.track(site)
+		if err != nil {
+			return selected, err
+		}
+		launch, err := a.execStart(ctx, site)
+		switch {
+		case err != nil:
+			rejected = append(rejected, fmt.Errorf("%s: %w", site.ID, err))
+		case launch != t.link:
+			rejected = append(rejected, fmt.Errorf("%s uses unmanaged executable %s; use %s site pin %s", site.ID, launch, filepath.Base(a.ctl()), site.ID))
+		case t.site != nil && (len(sites) != 1 || mode == "shared"):
+			rejected = append(rejected, fmt.Errorf("%s has a scoped release; deploy or roll it back by name", site.ID))
+		case t.site == nil && mode == "scoped":
+			rejected = append(rejected, fmt.Errorf("%s needs a managed pin; use %s site pin %s", site.ID, filepath.Base(a.ctl()), site.ID))
+		default:
+			selected = t
+		}
+	}
+	return selected, errors.Join(rejected...)
+}
+
+func (a *App) PinSite(ctx context.Context, site Site, required []string) error {
+	if err := validateModuleNames(required); err != nil {
+		return err
+	}
+	slices.Sort(required)
+	required = slices.Compact(required)
+	return a.WithDeployLock(func() error { return a.pinSite(ctx, site, required) })
+}
+
+func (a *App) pinSite(ctx context.Context, site Site, required []string) error {
+	configured, err := a.execStart(ctx, site)
+	if err != nil {
+		return err
+	}
+	pid, err := a.mainPID(ctx, site)
+	if err != nil {
+		return err
+	}
+	if err := a.sameExecutable(pid, configured); err != nil {
+		return fmt.Errorf("cannot adopt %s: %w", site.ID, err)
+	}
+
+	existing, err := a.track(site)
+	if err != nil {
+		return err
+	}
+	if existing.site != nil {
+		if configured != existing.link || !slices.Equal(existing.required, required) {
+			return fmt.Errorf("%s already has a managed pin with a different launch command or module policy", site.ID)
+		}
+		return a.verifyRequired(existing, existing.link)
+	}
+	// Only the application's root-owned deploy tree can seed a managed track.
+	source, err := filepath.EvalSymlinks(configured)
+	if err != nil {
+		return err
+	}
+	root, err := filepath.EvalSymlinks(a.Root)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(source, root+string(os.PathSeparator)) || filepath.Base(source) != a.Name {
+		return fmt.Errorf("cannot adopt executable outside the application deploy tree: %s", source)
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || int(stat.Uid) != os.Geteuid() || info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("cannot adopt executable with unsafe ownership or mode: %s", source)
+	}
+
+	t := a.siteTrack(site)
+	t.required = required
+	if err := a.verifyRequired(t, source); err != nil {
+		return err
+	}
+	digest, err := fileSHA256(source)
+	if err != nil {
+		return err
+	}
+	release := a.releaseID(digest)
+	adopted := t.binary(release, a.Name)
+	if err := os.MkdirAll(filepath.Dir(adopted), 0o755); err != nil {
+		return err
+	}
+	if err := os.Link(source, adopted); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if err := a.sameExecutable(pid, adopted); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(filepath.Join(filepath.Dir(adopted), "sha256"), []byte(digest+"\n"), 0o644); err != nil {
+		return err
+	}
+	if err := setReleaseLink(t.link, adopted); err != nil {
+		return err
+	}
+
+	if err := checkArgs(t.link); err != nil {
+		return err
+	}
+	dir := filepath.Join(a.SystemdDir, a.unit(site.ID)+".service.d")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	dropIn := filepath.Join(dir, "zzzzzzzzzz-managed-release.conf")
+	if _, err := os.Lstat(dropIn); !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("cannot adopt %s while %s already exists or cannot be checked", site.ID, dropIn)
+	}
+	policy, err := json.Marshal(required)
+	if err != nil {
+		return err
+	}
+	if err := writeFileAtomic(t.policy(), policy, 0o600); err != nil {
+		return err
+	}
+	config := []byte("[Service]\nExecStart=\nExecStart=" + t.link + "\n")
+	if err := writeFileAtomic(dropIn, config, 0o644); err != nil {
+		return errors.Join(err, os.Remove(t.policy()))
+	}
+	if err := a.confirmAdoption(ctx, site, t.link, pid); err != nil {
+		// Keep the policy if removal or reload fails. It makes later binary
+		// operations fail closed until the launch configuration is reconciled.
+		removeErr := os.Remove(dropIn)
+		reloadErr := a.systemctl(ctx, "daemon-reload")
+		if removeErr == nil && reloadErr == nil {
+			removeErr = os.Remove(t.policy())
+		}
+		return errors.Join(err, removeErr, reloadErr)
+	}
+	a.logf("Adopted %s at PID %d, release %s, SHA-256 %s", site.ID, pid, release, digest)
+	return nil
+}
+
+func (a *App) confirmAdoption(ctx context.Context, site Site, expected string, pid int) error {
+	if err := a.systemctl(ctx, "daemon-reload"); err != nil {
+		return err
+	}
+	launch, err := a.execStart(ctx, site)
+	if err != nil {
+		return err
+	}
+	now, err := a.mainPID(ctx, site)
+	if err != nil {
+		return err
+	}
+	if launch != expected || now != pid {
+		return fmt.Errorf("%s changed process or a systemd override still controls ExecStart", site.ID)
+	}
+	return a.sameExecutable(now, expected)
+}
+
+func (a *App) LaunchStatus(ctx context.Context, site Site) error {
+	t, err := a.track(site)
+	if err != nil {
+		return err
+	}
+	configured, err := a.execStart(ctx, site)
+	if err != nil {
+		return err
+	}
+	pid, err := a.mainPID(ctx, site)
+	if err != nil {
+		return err
+	}
+	running := "-"
+	if pid != 0 {
+		running, err = os.Readlink(a.procExecutable(pid))
+		if err != nil {
+			return err
+		}
+	}
+	a.logf("%s: ExecStart %s; PID %d; running %s; managed launch %s; required modules %v", site.ID, configured, pid, running, t.link, t.required)
+	return nil
+}

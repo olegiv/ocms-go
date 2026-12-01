@@ -5,6 +5,7 @@ package sitectl
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,7 +32,11 @@ var sha256Re = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 // directory <Root>/releases/<UTC time>-<sha256 prefix>/ holding the binary;
 // the name sorts by install time.
 func (a *App) Releases() ([]string, error) {
-	entries, err := os.ReadDir(a.releasesDir())
+	return listReleases(a.releasesDir())
+}
+
+func listReleases(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -40,7 +45,7 @@ func (a *App) Releases() ([]string, error) {
 	}
 	var names []string
 	for _, entry := range entries {
-		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+		if entry.IsDir() && releaseIDRe.MatchString(entry.Name()) {
 			names = append(names, entry.Name())
 		}
 	}
@@ -51,7 +56,11 @@ func (a *App) Releases() ([]string, error) {
 // Current returns the release <Root>/bin/<Name> points to, or "" when it is
 // not a release symlink.
 func (a *App) Current() string {
-	target, err := os.Readlink(a.binary())
+	return linkedRelease(a.binary())
+}
+
+func linkedRelease(link string) string {
+	target, err := os.Readlink(link)
 	if err != nil {
 		return ""
 	}
@@ -62,18 +71,34 @@ func (a *App) Current() string {
 // beside the old one and renamed over it, so the path never goes missing and
 // running processes keep the binary they started from.
 func (a *App) switchTo(release string) error {
-	if _, err := os.Stat(filepath.Join(a.releasesDir(), release, a.Name)); err != nil {
-		return fmt.Errorf("release %s has no binary: %w", release, err)
+	return setReleaseLink(a.binary(), a.sharedTrack().binary(release, a.Name))
+}
+
+func setReleaseLink(link, binary string) error {
+	if _, err := os.Stat(binary); err != nil {
+		return fmt.Errorf("cannot link release executable %s: %w", binary, err)
 	}
-	if err := os.MkdirAll(a.binDir(), 0o755); err != nil {
+	dir := filepath.Dir(link)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := filepath.Join(a.binDir(), "."+a.Name+".new")
-	_ = os.Remove(tmp)
-	if err := os.Symlink(filepath.Join("..", "releases", release, a.Name), tmp); err != nil {
+	target, err := filepath.Rel(dir, binary)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, a.binary())
+	staging, err := os.MkdirTemp(dir, ".switch-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(staging) }()
+	tmp := filepath.Join(staging, "link")
+	if err := os.Symlink(target, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, link); err != nil {
+		return err
+	}
+	return syncDir(dir)
 }
 
 // adoptLegacy turns a plain binary at <Root>/bin/<Name>, as the shell scripts
@@ -98,13 +123,13 @@ func (a *App) adoptLegacy() error {
 }
 
 // release checks that name is an installed release.
-func (a *App) release(name string) error {
-	releases, err := a.Releases()
+func (a *App) release(track releaseTrack, name string) error {
+	releases, err := listReleases(track.dir)
 	if err != nil {
 		return err
 	}
 	if !slices.Contains(releases, name) {
-		return fmt.Errorf("no release %q (see %s releases)", name, filepath.Base(a.ctl()))
+		return fmt.Errorf("no release %q in %s", name, track.dir)
 	}
 	return nil
 }
@@ -113,39 +138,33 @@ func (a *App) release(name string) error {
 // where it was built, makes it the current release and restarts the sites on
 // it. Nothing is stopped until the binary is verified and in place.
 func (a *App) Install(ctx context.Context, r io.Reader, wantSHA string, sites []Site) error {
+	track, err := a.releaseTargets(ctx, sites, "")
+	if err != nil {
+		return err
+	}
 	tmp, sum, err := a.receive(r, wantSHA)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(tmp) }()
-	release, err := a.newRelease(tmp, sum)
-	if err != nil {
+	if err := a.verifyRequired(track, tmp); err != nil {
 		return err
 	}
-	return a.Activate(ctx, release, sites)
+	return a.installVerified(ctx, track, tmp, sum, sites)
 }
 
 // Stage reads and verifies a binary as Install does, and keeps it as
 // <Root>/releases/.staged-<sha256> instead of making it a release. deploy
 // --themes stages first, so a binary that does not arrive intact leaves the
 // themes alone too. A staged binary is no release: rollback and pruning
-// never see one that a failed deploy left behind, and the next Stage
-// replaces it.
+// never see one that a failed deploy left behind. Each digest has its
+// own file so a different upload cannot replace an in-flight stage.
 func (a *App) Stage(r io.Reader, wantSHA string) error {
 	tmp, sum, err := a.receive(r, wantSHA)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(tmp) }()
-	old, err := filepath.Glob(filepath.Join(a.releasesDir(), ".staged-*"))
-	if err != nil {
-		return err
-	}
-	for _, path := range old {
-		if err := os.Remove(path); err != nil {
-			return err
-		}
-	}
 	if err := os.Rename(tmp, a.stagedPath(sum)); err != nil {
 		return err
 	}
@@ -159,21 +178,52 @@ func (a *App) Stage(r io.Reader, wantSHA string) error {
 // PlaceStaged makes the binary Stage kept with the SHA-256 wantSHA a release
 // and returns its name.
 func (a *App) PlaceStaged(wantSHA string) (string, error) {
+	path, sum, err := a.verifiedStage(wantSHA)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.Remove(path) }()
+	return a.newRelease(a.sharedTrack(), path, sum)
+}
+
+// InstallStaged applies the same target and module policy as a direct upload.
+func (a *App) InstallStaged(ctx context.Context, wantSHA string, sites []Site, themes io.Reader) error {
+	track, err := a.releaseTargets(ctx, sites, "")
+	if err != nil {
+		return err
+	}
+	path, sum, err := a.verifiedStage(wantSHA)
+	if err != nil {
+		return err
+	}
+	if err := a.verifyRequired(track, path); err != nil {
+		return err
+	}
+	if themes != nil {
+		if err := a.replaceDeploymentThemes(ctx, sites, themes); err != nil {
+			return err
+		}
+	}
+	defer func() { _ = os.Remove(path) }()
+	return a.installVerified(ctx, track, path, sum, sites)
+}
+
+func (a *App) verifiedStage(wantSHA string) (string, string, error) {
 	if !sha256Re.MatchString(wantSHA) {
-		return "", errors.New("--sha256 must be 64 hex digits")
+		return "", "", errors.New("--sha256 must be 64 hex digits")
 	}
 	want := strings.ToLower(wantSHA)
 	path := a.stagedPath(want)
 	sum, err := fileSHA256(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return "", fmt.Errorf("no binary with SHA-256 %s was staged", want)
+		return "", "", fmt.Errorf("no binary with SHA-256 %s was staged", want)
 	case err != nil:
-		return "", fmt.Errorf("staged binary: %w", err)
+		return "", "", fmt.Errorf("staged binary: %w", err)
 	case sum != want:
-		return "", fmt.Errorf("the staged binary %s has SHA-256 %s: damaged, nothing installed", path, sum)
+		return "", "", fmt.Errorf("the staged binary %s has SHA-256 %s: damaged, nothing installed", path, sum)
 	}
-	return a.newRelease(path, want)
+	return path, sum, nil
 }
 
 func (a *App) stagedPath(sum string) string {
@@ -223,49 +273,135 @@ func (a *App) receive(r io.Reader, wantSHA string) (path, sum string, err error)
 
 // newRelease moves the verified binary at path into a new release directory
 // and returns the release's name.
-func (a *App) newRelease(path, sum string) (string, error) {
-	release := a.Now().UTC().Format(releaseStamp) + "-" + sum[:8]
-	dir := filepath.Join(a.releasesDir(), release)
+func (a *App) releaseID(sum string) string {
+	return a.Now().UTC().Format(releaseStamp) + "-" + sum[:8]
+}
+
+func (a *App) newRelease(track releaseTrack, path, sum string) (string, error) {
+	release := a.releaseID(sum)
+	binary := track.binary(release, a.Name)
+	dir := filepath.Dir(binary)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	if err := os.Rename(path, filepath.Join(dir, a.Name)); err != nil {
+	if existing, err := fileSHA256(binary); err == nil {
+		if existing != sum {
+			return "", fmt.Errorf("release %s already has a different executable", release)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	} else if err := os.Rename(path, binary); err != nil {
 		return "", err
 	}
-	if err := errors.Join(syncDir(dir), syncDir(a.releasesDir())); err != nil {
+	if track.site != nil {
+		if err := writeFileAtomic(filepath.Join(dir, "sha256"), []byte(sum+"\n"), 0o644); err != nil {
+			return "", err
+		}
+	}
+	if err := errors.Join(syncDir(dir), syncDir(track.dir)); err != nil {
 		return "", err
 	}
 	return release, nil
 }
 
+func (a *App) installVerified(ctx context.Context, track releaseTrack, path, sum string, sites []Site) error {
+	release, err := a.newRelease(track, path, sum)
+	if err != nil {
+		return err
+	}
+	return a.activateTrack(ctx, track, release, sites)
+}
+
 // Activate makes an installed release current and restarts the sites on it.
 func (a *App) Activate(ctx context.Context, release string, sites []Site) error {
-	if err := a.release(release); err != nil {
+	track, err := a.releaseTargets(ctx, sites, "shared")
+	if err != nil {
 		return err
 	}
-	if err := a.adoptLegacy(); err != nil {
+	return a.activateTrack(ctx, track, release, sites)
+}
+
+func (a *App) activateTrack(ctx context.Context, track releaseTrack, release string, sites []Site) error {
+	if err := a.release(track, release); err != nil {
 		return err
 	}
-	previous := a.Current()
-	if err := a.switchTo(release); err != nil {
+	candidate := track.binary(release, a.Name)
+	if err := a.verifyReleaseArtifact(track, candidate); err != nil {
+		return err
+	}
+	backup := ""
+	if track.site == nil {
+		if err := a.adoptLegacy(); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		if backup, err = a.releaseSnapshot(ctx, track, release); err != nil {
+			return err
+		}
+		a.logf("Database snapshot for %s: %s", track.site.ID, backup)
+	}
+	previous := linkedRelease(track.link)
+	if track.site != nil {
+		if previous == release {
+			previous = linkedRelease(track.previous)
+		} else if err := setReleaseLink(track.previous, track.binary(previous, a.Name)); err != nil {
+			return err
+		}
+	}
+	if err := setReleaseLink(track.link, candidate); err != nil {
 		return err
 	}
 	a.logf("Installed release %s", release)
 
-	err := a.Restart(ctx, sites)
+	err := a.restart(ctx, sites, candidate)
 	// Only a health-checked deployment may expire recovery releases. An
 	// install without sites has not demonstrated that the binary works.
 	if err == nil && len(sites) > 0 {
-		if pruneErr := a.prune(); pruneErr != nil {
+		if pruneErr := a.prune(ctx, track); pruneErr != nil {
 			a.logf("warning: could not remove old releases: %v", pruneErr)
 		}
 	}
 	if err != nil && previous != "" {
 		// No automatic rollback: the new binary may already have migrated a
 		// database, and the old one is not guaranteed to run on it.
-		a.logf("Release %s is still installed. To go back: %s rollback <site>... --to %s", release, filepath.Base(a.ctl()), previous)
+		target := "<site>..."
+		if track.site != nil {
+			target = track.site.ID
+			a.logf("Review migrations before using backup %s or rolling back.", backup)
+		}
+		a.logf("Release %s is still installed. To go back: %s rollback %s --to %s", release, filepath.Base(a.ctl()), target, previous)
 	}
 	return err
+}
+
+func (a *App) releaseSnapshot(ctx context.Context, track releaseTrack, release string) (string, error) {
+	dir := filepath.Join(filepath.Dir(track.dir), "backups")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	file, err := os.CreateTemp(dir, release+"-*.db.gz")
+	if err != nil {
+		return "", err
+	}
+	path := file.Name()
+	if err := errors.Join(a.asSiteUser(ctx, *track.site, "snapshot", nil, file), file.Sync(), file.Close()); err != nil {
+		return "", errors.Join(err, os.Remove(path))
+	}
+	snapshot, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = snapshot.Close() }()
+	reader, err := gzip.NewReader(snapshot)
+	if err != nil {
+		return "", errors.Join(fmt.Errorf("validate SQLite snapshot: %w", err), os.Remove(path))
+	}
+	size, copyErr := io.Copy(io.Discard, reader)
+	if err := errors.Join(copyErr, reader.Close()); err != nil || size == 0 {
+		return "", errors.Join(errors.New("incomplete SQLite snapshot"), err, os.Remove(path))
+	}
+	return path, syncDir(dir)
 }
 
 func readHead(path string, n int) ([]byte, error) {
@@ -282,11 +418,21 @@ func readHead(path string, n int) ([]byte, error) {
 // Rollback makes an earlier release current and restarts the sites on it.
 // With no release named, it is the one installed before the current one.
 func (a *App) Rollback(ctx context.Context, release string, sites []Site) error {
-	releases, err := a.Releases()
+	track, err := a.releaseTargets(ctx, sites, "")
 	if err != nil {
 		return err
 	}
-	current := a.Current()
+	releases, err := listReleases(track.dir)
+	if err != nil {
+		return err
+	}
+	current := linkedRelease(track.link)
+	if release == "" && track.site != nil {
+		release = linkedRelease(track.previous)
+		if release == "" {
+			return fmt.Errorf("%s has no previous release", track.site.ID)
+		}
+	}
 	if release == "" {
 		for _, name := range releases {
 			if name < current {
@@ -297,27 +443,39 @@ func (a *App) Rollback(ctx context.Context, release string, sites []Site) error 
 			return fmt.Errorf("no release older than the current one (%s)", current)
 		}
 	}
-	if err := a.release(release); err != nil {
+	if err := a.release(track, release); err != nil {
 		return err
 	}
-	if err := a.switchTo(release); err != nil {
+	candidate := track.binary(release, a.Name)
+	if err := a.verifyReleaseArtifact(track, candidate); err != nil {
+		return err
+	}
+	if track.site != nil && current != release {
+		if err := setReleaseLink(track.previous, track.binary(current, a.Name)); err != nil {
+			return err
+		}
+	}
+	if err := setReleaseLink(track.link, candidate); err != nil {
 		return err
 	}
 	a.logf("Current release is now %s (was %s)", release, current)
-	return a.Restart(ctx, sites)
+	return a.restart(ctx, sites, candidate)
 }
 
 // prune removes all but the newest releases; the current one always stays.
-func (a *App) prune() error {
-	releases, err := a.Releases()
+func (a *App) prune(ctx context.Context, track releaseTrack) error {
+	releases, err := listReleases(track.dir)
 	if err != nil {
 		return err
 	}
-	current := a.Current()
+	protected, err := a.protectedReleases(ctx, track)
+	if err != nil {
+		return err
+	}
 	var errs []error
 	for i, name := range releases {
-		if i < len(releases)-keepReleases && name != current {
-			if err := os.RemoveAll(filepath.Join(a.releasesDir(), name)); err != nil {
+		if i < len(releases)-keepReleases && !protected[name] {
+			if err := os.RemoveAll(filepath.Join(track.dir, name)); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -327,13 +485,66 @@ func (a *App) prune() error {
 	return errors.Join(errs...)
 }
 
+func (a *App) protectedReleases(ctx context.Context, track releaseTrack) (map[string]bool, error) {
+	protected := map[string]bool{linkedRelease(track.link): true}
+	if track.site != nil {
+		protected[linkedRelease(track.previous)] = true
+	}
+	sites, err := a.Sites()
+	if err != nil {
+		return nil, err
+	}
+	protect := func(path string) {
+		dir := filepath.Dir(path)
+		if filepath.Dir(dir) == track.dir {
+			protected[filepath.Base(dir)] = true
+		}
+	}
+	for _, site := range sites {
+		configured, err := a.execStart(ctx, site)
+		if err != nil {
+			return nil, err
+		}
+		protect(configured)
+		path, err := filepath.EvalSymlinks(configured)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		protect(path)
+		pid, err := a.mainPID(ctx, site)
+		if err != nil {
+			return nil, err
+		}
+		if pid != 0 {
+			path, err := os.Readlink(a.procExecutable(pid))
+			if err != nil {
+				return nil, err
+			}
+			protect(strings.TrimSuffix(path, " (deleted)"))
+		}
+	}
+	return protected, nil
+}
+
 // PrintReleases lists the releases and marks the current one.
 func (a *App) PrintReleases() error {
-	releases, err := a.Releases()
+	return a.printTrack(a.sharedTrack())
+}
+
+func (a *App) PrintSiteReleases(site Site) error {
+	track, err := a.track(site)
 	if err != nil {
 		return err
 	}
-	current := a.Current()
+	return a.printTrack(track)
+}
+
+func (a *App) printTrack(track releaseTrack) error {
+	releases, err := listReleases(track.dir)
+	if err != nil {
+		return err
+	}
+	current := linkedRelease(track.link)
 	for _, name := range releases {
 		mark := " "
 		if name == current {

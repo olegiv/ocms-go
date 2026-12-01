@@ -181,6 +181,10 @@ func (a *App) each(sites []Site, fn func(Site) error) error {
 // its first answer would otherwise pass (on 2026-10-23 every instance
 // crash-looped on a missing setting while the deploy reported success).
 func (a *App) Restart(ctx context.Context, sites []Site) error {
+	return a.restart(ctx, sites, "")
+}
+
+func (a *App) restart(ctx context.Context, sites []Site, expected string) error {
 	var failed []string
 	fail := func(site Site, format string, args ...any) {
 		a.logf("  %-24s FAILED: %s", site.ID, fmt.Sprintf(format, args...))
@@ -224,6 +228,8 @@ func (a *App) Restart(ctx context.Context, sites []Site) error {
 		} else if err := a.Probe(ctx, site, a.HealthPath); err != nil {
 			fail(site, "stopped answering after it started: %v", err)
 			a.showLogTail(ctx, site)
+		} else if err := a.verifyLaunch(ctx, site, expected); err != nil {
+			fail(site, "release verification: %v", err)
 		} else {
 			a.logf("  %-24s OK", site.ID)
 		}
@@ -232,6 +238,20 @@ func (a *App) Restart(ctx context.Context, sites []Site) error {
 		return fmt.Errorf("failed: %s (see `%s logs <site>`)", strings.Join(failed, ", "), filepath.Base(a.ctl()))
 	}
 	return nil
+}
+
+func (a *App) verifyLaunch(ctx context.Context, site Site, expected string) error {
+	if expected == "" {
+		return nil
+	}
+	if err := a.Probe(ctx, site, a.ReadyPath); err != nil {
+		return err
+	}
+	pid, err := a.mainPID(ctx, site)
+	if err != nil {
+		return err
+	}
+	return a.sameExecutable(pid, expected)
 }
 
 // Health checks one site's health endpoint.
@@ -328,7 +348,7 @@ func (a *App) Logs(ctx context.Context, site Site, lines int, follow, errorsOnly
 
 func (a *App) logDestination(ctx context.Context, site Site) (kind, path string, err error) {
 	unit := a.unit(site.ID)
-	target, err := a.output(ctx, "systemctl", "show", "-p", "StandardOutput", "--value", unit)
+	target, err := a.systemctlOutput(ctx, "show", "-p", "StandardOutput", "--value", unit)
 	if err != nil {
 		return "", "", fmt.Errorf("log destination for %s: %w", site.ID, err)
 	}
@@ -339,7 +359,7 @@ func (a *App) logDestination(ctx context.Context, site Site) (kind, path string,
 
 	// The D-Bus property reports only the mode. Read the unit and its
 	// drop-ins in systemd's order to find the file named by StandardOutput.
-	config, err := a.output(ctx, "systemctl", "cat", "--no-pager", unit)
+	config, err := a.systemctlOutput(ctx, "cat", "--no-pager", unit)
 	if err != nil {
 		return "", "", fmt.Errorf("reading log destination for %s: %w", site.ID, err)
 	}

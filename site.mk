@@ -1,7 +1,7 @@
 # oCMS site-instance make targets.
 #
 # A site instance is a small repository holding only that site's content —
-# custom/themes/, custom/modules/, .env, deploy wrappers — with `core` a symlink
+# custom/themes/, custom/modules/, .env — with `core` a symlink
 # to a checkout of oCMS. All of its build logic lives here, so every site shares
 # one definition and `git pull` in core updates them all.
 #
@@ -158,7 +158,7 @@ server_port = $(call env_no_refs,$(or $(OCMS_SERVER_PORT),8080),OCMS_SERVER_PORT
 # resolve the same settings the same way and get path_env alone: these values
 # are all they read, and a named OCMS_ENV_FILE that does not exist stops them,
 # while deploy and pull need no .env.
-path_env = OCMS_DB_PATH="$(db_path)" OCMS_CUSTOM_DIR="$(custom_dir)" OCMS_UPLOADS_DIR="$(uploads_dir)"$(if $(server_port), OCMS_SERVER_PORT="$(server_port)")
+path_env = OCMS_DB_PATH="$(db_path)" OCMS_CUSTOM_DIR="$(if $(1),$(1),$(custom_dir))" OCMS_UPLOADS_DIR="$(uploads_dir)"$(if $(server_port), OCMS_SERVER_PORT="$(server_port)")
 site_env = OCMS_ENV_FILE="$(env_file)" $(path_env)
 
 # Self-documenting: scrapes the "## " descriptions off the target lines below.
@@ -432,6 +432,10 @@ build-all-platforms: build-linux-amd64 build-linux-arm64 build-darwin-arm64 ## C
 # DEPLOY_OPTS=--themes also replaces the sites' themes with the site's own
 # (themes/ in its custom directory, custom/themes by default).
 SERVER_ARCH ?= amd64
+SITE ?= $(if $(filter 1,$(words $(DEPLOY_SITES))),$(DEPLOY_SITES))
+# A checkout that develops against core's themes can keep transfers site-local.
+DEPLOY_CUSTOM_DIR ?= $(custom_dir)
+deploy_env = $(call path_env,$(call abspath_site,$(DEPLOY_CUSTOM_DIR)))
 
 build-ctl: ## Build ocmsctl, the deployment tool
 	@mkdir -p "$(build_dir)"
@@ -439,12 +443,12 @@ build-ctl: ## Build ocmsctl, the deployment tool
 
 deploy: build-ctl ## Build, upload and install; restart DEPLOY_SITES on DEPLOY_HOST
 	@[ -n "$(DEPLOY_HOST)" ] && [ -n "$(DEPLOY_SITES)" ] || { echo "deploy: set DEPLOY_HOST and DEPLOY_SITES" >&2; exit 1; }
-	@$(path_env) "$(build_dir)/ocmsctl" deploy $(DEPLOY_HOST) $(DEPLOY_SITES) --arch $(SERVER_ARCH) \
-		--binary "$(build_dir)/$(BINARY_NAME)-linux-$(SERVER_ARCH)" $(DEPLOY_OPTS)
+	@$(deploy_env) "$(build_dir)/ocmsctl" deploy $(DEPLOY_HOST) $(DEPLOY_SITES) --arch $(SERVER_ARCH) \
+		$(if $(strip $(RELEASE)),--release "$(RELEASE)",--binary "$(build_dir)/$(BINARY_NAME)-linux-$(SERVER_ARCH)") $(DEPLOY_OPTS)
 
 pull: build-ctl ## Copy a scrubbed production snapshot of SITE into this site
 	@[ -n "$(DEPLOY_HOST)" ] && [ -n "$(SITE)" ] || { echo "pull: set DEPLOY_HOST and SITE=<site id>" >&2; exit 1; }
-	@$(path_env) "$(build_dir)/ocmsctl" pull $(DEPLOY_HOST) $(SITE) --port $(server_port) --db "$(db_path)" $(PULL_OPTS)
+	@$(deploy_env) "$(build_dir)/ocmsctl" pull $(DEPLOY_HOST) $(SITE) --port $(server_port) --db "$(db_path)" $(PULL_OPTS)
 
 assets: ## Compile SCSS and copy JS dependencies
 	@$(with_core_lock) \

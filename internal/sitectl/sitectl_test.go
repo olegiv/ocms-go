@@ -28,12 +28,17 @@ import (
 // fakeHost stands in for the server's systemd and for every other external
 // command: it records each call and keeps a unit's state.
 type fakeHost struct {
-	mu     sync.Mutex
-	calls  []string
-	stdout string            // configured systemd StandardOutput
-	config string            // unit and drop-ins returned by systemctl cat
-	state  map[string]string // unit -> what `systemctl is-active` prints
-	fail   map[string]bool   // exact command line -> fails
+	mu      sync.Mutex
+	calls   []string
+	stdout  string            // configured systemd StandardOutput
+	config  string            // unit and drop-ins returned by systemctl cat
+	state   map[string]string // unit -> what `systemctl is-active` prints
+	fail    map[string]bool   // exact command line -> fails
+	binary  string
+	proc    string
+	pids    map[string]int
+	nextPID int
+	launch  map[string]string
 }
 
 func (h *fakeHost) exec(_ context.Context, c Cmd) error {
@@ -47,16 +52,39 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 		return errors.New("exit status 1")
 	}
 	if c.Name != "systemctl" {
+		if c.Name == "ssh" && slices.Contains(c.Args, "_deploy-check") {
+			_, _ = fmt.Fprintln(c.Stdout, DeployProtocol)
+		}
 		return nil
 	}
 	unit := c.Args[len(c.Args)-1]
 	switch c.Args[0] {
 	case "start", "restart":
 		h.state[unit] = "active"
+		h.nextPID++
+		h.pids[unit] = h.nextPID
+		dir := filepath.Join(h.proc, strconv.Itoa(h.nextPID))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		path := h.executable(unit)
+		if target, err := filepath.EvalSymlinks(path); err == nil {
+			path = target
+		}
+		return os.Symlink(path, filepath.Join(dir, "exe"))
 	case "stop", "disable":
 		h.state[unit] = "inactive"
+		delete(h.pids, unit)
 	case "show":
-		_, _ = fmt.Fprintln(c.Stdout, h.stdout)
+		switch c.Args[1] {
+		case "--property=ExecStart":
+			path := h.executable(unit)
+			_, _ = fmt.Fprintf(c.Stdout, "{ path=%s ; argv[]=%s ; ignore_errors=no ; }\n", path, path)
+		case "--property=MainPID":
+			_, _ = fmt.Fprintln(c.Stdout, h.pids[unit])
+		default:
+			_, _ = fmt.Fprintln(c.Stdout, h.stdout)
+		}
 	case "cat":
 		_, _ = fmt.Fprintln(c.Stdout, h.config)
 	case "is-active":
@@ -70,6 +98,13 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 		}
 	}
 	return nil
+}
+
+func (h *fakeHost) executable(unit string) string {
+	if path := h.launch[unit]; path != "" {
+		return path
+	}
+	return h.binary
 }
 
 func (h *fakeHost) set(unit, state string) {
@@ -106,7 +141,8 @@ func newTestEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := &testEnv{host: &fakeHost{state: map[string]string{}, fail: map[string]bool{}}, out: &bytes.Buffer{}}
+	env := &testEnv{host: &fakeHost{state: map[string]string{}, fail: map[string]bool{},
+		pids: map[string]int{}, launch: map[string]string{}, proc: filepath.Join(root, "proc")}, out: &bytes.Buffer{}}
 	env.now = time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
 	env.App = &App{
 		Name:           "app",
@@ -116,6 +152,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		CronFile:       filepath.Join(root, "cron"),
 		LogrotateFile:  filepath.Join(root, "logrotate"),
 		StateDir:       filepath.Join(root, "run"),
+		ProcDir:        env.host.proc,
 		SitesBase:      filepath.Join(root, "vhosts"),
 		DefaultGroup:   currentGroup(t),
 		BasePort:       8081,
@@ -142,6 +179,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		Settle:         0,
 		Now:            func() time.Time { return env.now },
 	}
+	env.host.binary = env.binary()
 	for _, dir := range []string{env.SystemdDir, env.SitesBase} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)

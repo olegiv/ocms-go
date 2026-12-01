@@ -641,6 +641,39 @@ func (a *App) InstallThemes(ctx context.Context, site Site, r io.Reader) error {
 	return nil
 }
 
+// DeployThemes swaps themes and restarts while the caller holds the deploy lock.
+func (a *App) DeployThemes(ctx context.Context, sites []Site, r io.Reader) error {
+	if err := a.replaceDeploymentThemes(ctx, sites, r); err != nil {
+		return err
+	}
+	return a.Restart(ctx, sites)
+}
+
+func (a *App) replaceDeploymentThemes(ctx context.Context, sites []Site, r io.Reader) error {
+	if len(sites) == 0 || r == nil {
+		return errors.New("theme deployment needs named sites and a theme archive")
+	}
+	if len(sites) == 1 {
+		return a.InstallThemes(ctx, sites[0], r)
+	}
+	// Each site user needs a fresh reader for the same archive.
+	file, err := os.CreateTemp("", a.Name+"-themes-upload-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close(); _ = os.Remove(file.Name()) }()
+	size, err := io.Copy(file, r)
+	if err != nil {
+		return err
+	}
+	for _, site := range sites {
+		if err := a.InstallThemes(ctx, site, io.NewSectionReader(file, 0, size)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // installThemes unpacks the archive beside the themes directory and swaps
 // the two, so a broken upload leaves the old themes in place.
 func installThemes(themes string, r io.Reader) error {

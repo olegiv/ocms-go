@@ -982,7 +982,7 @@ Modules can be enabled/disabled from the admin UI at **Admin > Modules**. When a
 ### Site instances
 
 Several sites can share one checkout of oCMS, each a small repository holding
-only its own `custom/themes/`, `custom/modules/`, `.env` and deploy wrappers,
+only its own `custom/themes/`, `custom/modules/`, environment and target settings,
 with `core` symlinked here. Their entire build is shared — the site Makefile is
 usually one line:
 
@@ -997,8 +997,8 @@ site repo for the full list, and override variables *before* the include.
 `sync-modules` copies the site's Go modules into this tree so the compiler can
 see them. Things worth knowing about it:
 
-- **It adds; it does not replace.** One binary serves every instance, so it must
-  carry every site's modules. `make clean-modules` removes a site's own copies.
+- **It adds to the working tree.** A shared binary must carry the modules for all
+  sites that use it. `make clean-modules` removes a site's own copies.
 - **Ownership is tracked** in `custom/modules/.owners`, so a module you delete
   from your site repo is removed here on your next sync, and two sites picking
   the same module name is an error rather than a silent overwrite.
@@ -1006,10 +1006,10 @@ see them. Things worth knowing about it:
   and `make build` cannot disagree about the generated output.
 - **Targets that touch this tree hold a lock** (`.site-build.lock`), so two sites
   cannot build into it at once.
-- **The union lives only in this working tree.** After a fresh clone or a
-  `git clean -fdx` here, run `make sync-modules` from *each* site that owns
-  modules before building a binary you intend to deploy — otherwise that binary
-  omits the others' modules and the deploy scripts ship it to every instance.
+- **Tagged site builds use an isolated checkout.** `make deploy RELEASE=TAG`
+  uses core's controller to build the site artifact with the site's committed
+  modules and deploy it to its release track. For a shared binary built from a
+  fresh checkout, sync modules from the sites that will use it.
 
 Set `OCMS_DB_PATH` in each site's `.env`; it and `OCMS_CUSTOM_DIR` /
 `OCMS_UPLOADS_DIR` are resolved against the site directory, because `dev` and
