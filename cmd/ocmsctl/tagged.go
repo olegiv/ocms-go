@@ -21,7 +21,8 @@ import (
 
 const (
 	releaseOrigin = "https://github.com/olegiv/ocms-go.git"
-	customPrefix  = "github.com/olegiv/ocms-go/custom/modules/"
+	coreModule    = "github.com/olegiv/ocms-go"
+	customPrefix  = coreModule + "/custom/modules/"
 )
 
 var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
@@ -32,43 +33,118 @@ func verifyModules(path string, required []string) error {
 	if len(required) == 0 {
 		return nil
 	}
-	binary, err := elf.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = binary.Close() }()
-	text, pcln := binary.Section(".text"), binary.Section(".gopclntab")
-	if text == nil || pcln == nil {
-		return errors.New("binary has no Go function table")
-	}
-	data, err := pcln.Data()
-	if err != nil {
-		return err
-	}
-	table, err := gosym.NewTable(nil, gosym.NewLineTable(data, text.Addr))
+	have, err := listModules(path)
 	if err != nil {
 		return err
 	}
 	for _, name := range required {
-		if !slices.ContainsFunc(table.Funcs, func(f gosym.Func) bool {
-			return f.Sym != nil && strings.HasPrefix(f.Name, customPrefix+name+".")
-		}) {
+		if !slices.Contains(have, name) {
 			return fmt.Errorf("binary is missing required custom module %s", name)
 		}
 	}
 	return nil
 }
 
+// listModules returns the custom modules a Linux binary was built with,
+// from its Go function table.
+func listModules(path string) ([]string, error) {
+	binary, err := elf.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = binary.Close() }()
+	text, pcln := binary.Section(".text"), binary.Section(".gopclntab")
+	if text == nil || pcln == nil {
+		return nil, errors.New("binary has no Go function table")
+	}
+	data, err := pcln.Data()
+	if err != nil {
+		return nil, err
+	}
+	table, err := gosym.NewTable(nil, gosym.NewLineTable(data, text.Addr))
+	if err != nil {
+		return nil, err
+	}
+	var modules []string
+	for _, f := range table.Funcs {
+		rest, ok := strings.CutPrefix(f.Name, customPrefix)
+		if name, _, found := strings.Cut(rest, "."); ok && found && f.Sym != nil && !slices.Contains(modules, name) {
+			modules = append(modules, name)
+		}
+	}
+	slices.Sort(modules)
+	return modules, nil
+}
+
+// taggedSource is what the checkout in the working directory adds to a
+// release build. A site repository adds its committed custom/modules, and
+// its build goes to that site's own track. A checkout of core adds nothing:
+// the tag holds core's own modules, and the build goes to the sites' tracks.
+type taggedSource struct {
+	commit  string
+	files   string // git ls-tree of custom/modules; empty for core
+	modules []string
+	core    bool
+}
+
+func readTaggedSource(ctx context.Context, app *sitectl.App) (taggedSource, error) {
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		cmd := sitectl.Cmd{Name: "git", Args: args, Stdout: &out, Stderr: app.Stderr}
+		if err := app.Exec(ctx, cmd); err != nil {
+			return "", fmt.Errorf("%s: %w", cmd, err)
+		}
+		return strings.TrimSpace(out.String()), nil
+	}
+	var src taggedSource
+	var err error
+	if src.commit, err = run("rev-parse", "--verify", "HEAD"); err != nil {
+		return src, err
+	}
+	gomod, err := run("ls-tree", "--name-only", src.commit, "--", "go.mod")
+	if err != nil {
+		return src, err
+	}
+	if gomod != "" {
+		data, err := run("show", src.commit+":go.mod")
+		if err != nil {
+			return src, err
+		}
+		first, _, _ := strings.Cut(data, "\n")
+		if src.core = strings.TrimSpace(first) == "module "+coreModule; src.core {
+			return src, nil
+		}
+	}
+	if src.files, err = run("ls-tree", "-r", src.commit, "--", "custom/modules"); err != nil {
+		return src, err
+	}
+	src.modules, err = taggedModuleNames(src.files)
+	return src, err
+}
+
 func runTaggedDeploy(ctx context.Context, app *sitectl.App, o sitectl.DeployOpts, tag, arch string, buildOnly bool) error {
 	if !releaseTag.MatchString(tag) || (arch != "amd64" && arch != "arm64") {
 		return errors.New("tagged deployment requires vMAJOR.MINOR.PATCH and architecture amd64 or arm64")
 	}
-	if o.All || len(o.Sites) != 1 || o.Themes || o.ThemesOnly || (o.DryRun && buildOnly) {
-		return errors.New("tagged deployment requires one named site and separate theme operations")
+	if o.Themes || o.ThemesOnly || (o.DryRun && buildOnly) {
+		return errors.New("tagged deployment requires separate theme operations")
 	}
-	o.Scoped = true
+	src, err := readTaggedSource(ctx, app)
+	if err != nil {
+		return err
+	}
+	if !src.core {
+		if o.All || len(o.Sites) != 1 {
+			return errors.New("a site's tagged deployment requires one named site")
+		}
+		o.Scoped = true
+	}
 	if o.DryRun {
-		_, _ = fmt.Fprintf(app.Stdout, "[dry-run] Build %s for linux/%s with this site's committed custom/modules\n", tag, arch)
+		what := "this site's committed custom/modules"
+		if src.core {
+			what = "core's own modules"
+		}
+		_, _ = fmt.Fprintf(app.Stdout, "[dry-run] Build %s for linux/%s with %s\n", tag, arch, what)
 		o.Binary = "tagged-build/" + app.Name + "-linux-" + arch
 		return app.Deploy(ctx, o)
 	}
@@ -82,7 +158,7 @@ func runTaggedDeploy(ctx context.Context, app *sitectl.App, o sitectl.DeployOpts
 		return err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	binary, err := buildTagged(ctx, app, work, tag, arch)
+	binary, err := buildTagged(ctx, app, src, work, tag, arch)
 	if err != nil || buildOnly {
 		return err
 	}
@@ -90,7 +166,7 @@ func runTaggedDeploy(ctx context.Context, app *sitectl.App, o sitectl.DeployOpts
 	return app.Deploy(ctx, o)
 }
 
-func buildTagged(ctx context.Context, app *sitectl.App, work, tag, arch string) (string, error) {
+func buildTagged(ctx context.Context, app *sitectl.App, src taggedSource, work, tag, arch string) (string, error) {
 	core, site := filepath.Join(work, "core"), filepath.Join(work, "site")
 	run := func(dir string, env []string, name string, args ...string) (string, error) {
 		var out bytes.Buffer
@@ -101,18 +177,7 @@ func buildTagged(ctx context.Context, app *sitectl.App, work, tag, arch string) 
 		}
 		return strings.TrimSpace(out.String()), nil
 	}
-	commit, err := run("", nil, "git", "rev-parse", "--verify", "HEAD")
-	if err != nil {
-		return "", err
-	}
-	files, err := run("", nil, "git", "ls-tree", "-r", commit, "--", "custom/modules")
-	if err != nil {
-		return "", err
-	}
-	modules, err := taggedModuleNames(files)
-	if err != nil {
-		return "", err
-	}
+	commit, files, modules := src.commit, src.files, src.modules
 	if err := os.Mkdir(site, 0o755); err != nil {
 		return "", err
 	}
@@ -153,7 +218,11 @@ func buildTagged(ctx context.Context, app *sitectl.App, work, tag, arch string) 
 	if err != nil || installed != version {
 		return "", fmt.Errorf("release %s requires templ %s (found %q)", tag, version, installed)
 	}
-	_, _ = fmt.Fprintf(app.Stdout, "Building %s (%s) with site %s and modules %v\n", tag, ref, commit, modules)
+	if src.core {
+		_, _ = fmt.Fprintf(app.Stdout, "Building %s (%s) with core's own modules\n", tag, ref)
+	} else {
+		_, _ = fmt.Fprintf(app.Stdout, "Building %s (%s) with site %s and modules %v\n", tag, ref, commit, modules)
+	}
 	for _, step := range []sitectl.Cmd{
 		{Name: "make", Dir: core, Args: []string{"assets"}},
 		{Name: "make", Dir: site, Args: []string{"build-linux-" + arch,

@@ -40,6 +40,8 @@ const usage = `ocmsctl deploys and operates oCMS sites.
 
 On your machine (host is an ssh destination: root@server or an ssh alias):
   ocmsctl bootstrap <host> [--tool-only]   install ocmsctl and prepare the server
+  ocmsctl migrate <host> [--plan]          install ocmsctl on a server the shell scripts
+        [--pin SITE]... [--require-module SITE:NAME]...   set up, and migrate it (below)
   ocmsctl deploy <host> <site>...|--all    build, upload, install, restart, health-check
         [--themes | --themes-only] [--no-build] [--binary FILE] [--arch amd64|arm64]
   ocmsctl deploy <host> <site> --release TAG [--build-only]
@@ -51,7 +53,14 @@ On your machine (host is an ssh destination: root@server or an ssh alias):
 On the server, as root:
   ocmsctl site add <domain> <user> [--port N] [--group G] [--dir PATH]
   ocmsctl site remove <site>               unregister; the site's data stays
+  ocmsctl migrate [--plan] [--pin SITE]... [--require-module SITE:NAME]...
+                                           give every site a managed launch of what it
+                                           runs (shared release or own track), move its
+                                           output to /var/log/ocms and replace the shell
+                                           scripts' cron jobs; no site restarts
   ocmsctl site pin <site> [--require-module NAME]  adopt the running executable
+  ocmsctl site share <site>                put a site running the shared release's bytes
+                                           back on the shared release
   ocmsctl site launch <site>               configured and running executable
   ocmsctl site log <site>...|--all         send the unit's output to /var/log/ocms/<site>/
   ocmsctl status [site...]                 unit state and health (all sites by default);
@@ -107,9 +116,12 @@ func newApp() *sitectl.App {
 		LookupEnv:      os.LookupEnv,
 		LockDatabase:   func(path string) (io.Closer, error) { return dbfile.Lock(path, true) },
 		VerifyModules:  verifyModules,
-		HealthTimeout:  30 * time.Second,
-		Settle:         3 * time.Second,
-		Now:            time.Now,
+		ListModules:    listModules,
+		// The shell scripts' cron jobs, which migrate retires.
+		LegacyScripts: []string{"backup-multi.sh", "healthcheck-multi.sh"},
+		HealthTimeout: 30 * time.Second,
+		Settle:        3 * time.Second,
+		Now:           time.Now,
 	}
 }
 
@@ -179,7 +191,7 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	all := fs.Bool("all", false, "every registered site")
 	dryRun := new(bool)
-	if command == "bootstrap" || command == "deploy" || command == "pull" {
+	if command == "bootstrap" || command == "deploy" || command == "pull" || command == "migrate" {
 		fs.BoolVar(dryRun, "dry-run", false, "print the commands instead of running them")
 	}
 	fs.DurationVar(&app.HealthTimeout, "health-timeout", app.HealthTimeout, "how long a restarted site gets to answer")
@@ -226,6 +238,9 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 		o.Host, o.Site, o.DryRun = rest[0], rest[1], *dryRun
 		o.DB, o.Uploads, o.Logs = !*noDB, !*noUploads, !*noLogs
 		return app.Pull(ctx, o)
+
+	case "migrate":
+		return runMigrate(ctx, app, fs, args[1:], dryRun)
 
 	case "init":
 		if rest, err := parse(fs, args[1:]); err != nil || len(rest) != 0 {
@@ -347,6 +362,50 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 	return fmt.Errorf("unknown command %q (see ocmsctl help)", command)
 }
 
+// runMigrate runs migrate on this server, or with a host, installs this
+// ocmsctl there and runs it on that server.
+func runMigrate(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []string, dryRun *bool) error {
+	o := sitectl.MigrateOpts{Required: map[string][]string{}}
+	var forward []string
+	fs.BoolVar(&o.Plan, "plan", false, "print the plan and change nothing")
+	fs.Func("pin", "a site that gets its own track whatever it runs (repeatable)", func(id string) error {
+		o.Pin = append(o.Pin, id)
+		forward = append(forward, "--pin", id)
+		return nil
+	})
+	fs.Func("require-module", "SITE:NAME, a module a pinned site requires (repeatable)", func(value string) error {
+		id, name, ok := strings.Cut(value, ":")
+		if !ok || id == "" || name == "" {
+			return fmt.Errorf("--require-module %q: want SITE:NAME", value)
+		}
+		o.Required[id] = append(o.Required[id], name)
+		forward = append(forward, "--require-module", value)
+		return nil
+	})
+	arch := fs.String("arch", "amd64", "server architecture")
+	binary := fs.String("ctl", "", "Linux build of ocmsctl (default bin/ocmsctl-linux-<arch>)")
+	rest, err := parse(fs, args)
+	if err != nil || len(rest) > 1 {
+		return errors.Join(err, errors.New("usage: ocmsctl migrate [<host>] [--plan] [--pin SITE] [--require-module SITE:NAME] (pin and require-module repeatable)"))
+	}
+	if len(rest) == 1 {
+		if o.Plan {
+			forward = append(forward, "--plan")
+		}
+		if *binary == "" {
+			*binary = "bin/ocmsctl-linux-" + *arch
+		}
+		return app.MigrateServer(ctx, rest[0], *binary, forward, *dryRun)
+	}
+	if *dryRun {
+		return errors.New("on the server, use --plan")
+	}
+	if err := needRoot(); err != nil {
+		return err
+	}
+	return app.Migrate(ctx, o)
+}
+
 func runBootstrap(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []string, dryRun *bool) error {
 	arch := fs.String("arch", "amd64", "server architecture")
 	binary := fs.String("ctl", "", "Linux build of ocmsctl (default bin/ocmsctl-linux-<arch>)")
@@ -407,7 +466,7 @@ func runDeployProtocol(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, 
 func runDeploy(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []string, all, dryRun *bool) error {
 	o := sitectl.DeployOpts{}
 	arch := fs.String("arch", "amd64", "server architecture")
-	tag := fs.String("release", "", "build an exact core release tag with this site's modules")
+	tag := fs.String("release", "", "build an exact core release tag (from a site checkout, with its modules)")
 	buildOnly := fs.Bool("build-only", false, "build and verify a tagged release without SSH")
 	build := fs.String("build", "", "build command (default: make build-linux-<arch>)")
 	noBuild := fs.Bool("no-build", false, "upload the binary as it is")
@@ -548,6 +607,15 @@ func runSite(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, all *bool,
 		}
 		spec.Domain, spec.User = rest[1], rest[2]
 		return app.AddSite(ctx, spec)
+	case len(rest) == 2 && rest[0] == "share":
+		if err := needRoot(); err != nil {
+			return err
+		}
+		site, err := app.Site(rest[1])
+		if err != nil {
+			return err
+		}
+		return app.ShareSite(ctx, site)
 	case len(rest) == 2 && rest[0] == "remove":
 		if err := needRoot(); err != nil {
 			return err
@@ -583,5 +651,5 @@ func runSite(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, all *bool,
 		}
 		return app.PinSite(ctx, site, required)
 	}
-	return errors.New("usage: ocmsctl site add <domain> <user> | site remove/show/paths/pin/launch <site> | site log <site>...|--all")
+	return errors.New("usage: ocmsctl site add <domain> <user> | site remove/show/paths/pin/share/launch <site> | site log <site>...|--all")
 }

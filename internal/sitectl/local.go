@@ -232,6 +232,22 @@ func (a *App) Bootstrap(ctx context.Context, host, ctlBinary string, dryRun bool
 	return a.bootstrap(ctx, host, ctlBinary, dryRun, false)
 }
 
+// MigrateServer installs this tool on a server the shell scripts set up and
+// runs its migrate there (Migrate) with args.
+func (a *App) MigrateServer(ctx context.Context, host, ctlBinary string, args []string, dryRun bool) error {
+	r, err := a.remote(host, dryRun)
+	if err != nil {
+		return err
+	}
+	if err := checkArgs(args...); err != nil {
+		return err
+	}
+	if err := a.bootstrap(ctx, host, ctlBinary, dryRun, true); err != nil {
+		return err
+	}
+	return r.ctl(ctx, "", nil, append([]string{"migrate"}, args...)...)
+}
+
 // UpdateController replaces the tool on an already configured server.
 func (a *App) UpdateController(ctx context.Context, host, ctlBinary string, dryRun bool) error {
 	return a.bootstrap(ctx, host, ctlBinary, dryRun, true)

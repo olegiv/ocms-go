@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -40,17 +41,25 @@ type fakeHost struct {
 	pids    map[string]int
 	nextPID int
 	launch  map[string]string
+	// followDropIns: a unit without a launch entry runs the last ExecStart
+	// of its drop-ins as systemd loaded them at the last daemon-reload.
+	followDropIns bool
+	loaded        map[string]string // unit -> its drop-ins at the last daemon-reload
+	crontab       *string           // root's crontab; nil: none
 }
 
 func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	line := c.String()
-	if c.Name != "systemctl" || !slices.Contains([]string{"is-active", "show", "cat"}, c.Args[0]) {
+	if c.Name != "systemctl" || !slices.Contains([]string{"is-active", "show", "cat", "list-units"}, c.Args[0]) {
 		h.calls = append(h.calls, line)
 	}
 	if h.fail[line] {
 		return errors.New("exit status 1")
+	}
+	if c.Name == "crontab" {
+		return h.crontabCmd(c)
 	}
 	if c.Name != "systemctl" {
 		if c.Name == "ssh" && slices.Contains(c.Args, "_deploy-check") {
@@ -60,6 +69,15 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 	}
 	unit := c.Args[len(c.Args)-1]
 	switch c.Args[0] {
+	case "daemon-reload":
+		if h.followDropIns {
+			if h.loaded == nil {
+				h.loaded = map[string]string{}
+			}
+			for name := range h.state {
+				h.loaded[name] = h.dropIns(name)
+			}
+		}
 	case "start", "restart":
 		h.state[unit] = "active"
 		h.nextPID++
@@ -96,6 +114,10 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 			config = h.dropIns(unit)
 		}
 		_, _ = fmt.Fprintln(c.Stdout, config)
+	case "list-units":
+		for name, state := range h.state {
+			_, _ = fmt.Fprintf(c.Stdout, "%s.service loaded %s running unit\n", name, state)
+		}
 	case "is-active":
 		state := h.state[unit]
 		if state == "" {
@@ -133,7 +155,46 @@ func (h *fakeHost) executable(unit string) string {
 	if path := h.launch[unit]; path != "" {
 		return path
 	}
+	if h.followDropIns {
+		config, ok := h.loaded[unit]
+		if !ok {
+			config = h.dropIns(unit)
+		}
+		if path := unitSetting(config, "ExecStart"); path != "" {
+			return path
+		}
+	}
 	return h.binary
+}
+
+// launchOnDisk is what the unit would launch after the next daemon-reload.
+func (h *fakeHost) launchOnDisk(unit string) string {
+	if path := unitSetting(h.dropIns(unit), "ExecStart"); path != "" {
+		return path
+	}
+	return h.binary
+}
+
+// crontabCmd answers `crontab -u root -l` and `crontab -u root -`.
+func (h *fakeHost) crontabCmd(c Cmd) error {
+	switch strings.Join(c.Args, " ") {
+	case "-u root -l":
+		if h.crontab == nil {
+			_, _ = fmt.Fprintln(c.Stderr, "no crontab for root")
+			return errors.New("exit status 1")
+		}
+		_, _ = io.WriteString(c.Stdout, *h.crontab)
+	case "-u root -":
+		data, err := io.ReadAll(c.Stdin)
+		if err != nil {
+			return err
+		}
+		text := string(data)
+		h.crontab = &text
+	default:
+		return fmt.Errorf("unexpected crontab %v", c.Args)
+	}
+	return nil
 }
 
 func (h *fakeHost) set(unit, state string) {
@@ -405,21 +466,10 @@ func TestInstallVerifiesTheUploadBeforeTouchingAnything(t *testing.T) {
 	}
 }
 
-func TestInstallAdoptsLegacyBinarySwitchesAndPrunes(t *testing.T) {
+func TestInstallSwitchesAndPrunes(t *testing.T) {
 	env := newTestEnv(t)
 	a, _ := env.addSite(t, "a")
 	b, _ := env.addSite(t, "b")
-
-	// The shell scripts left a plain file at bin/app.
-	if err := os.MkdirAll(env.binDir(), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(env.binary(), []byte("legacy"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(env.binary(), env.now.Add(-time.Hour), env.now.Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
 
 	if err := env.install(t, "v1", a, b); err != nil {
 		t.Fatal(err)
@@ -435,14 +485,11 @@ func TestInstallAdoptsLegacyBinarySwitchesAndPrunes(t *testing.T) {
 		t.Errorf("bin/app is not a symlink to a release: %v", err)
 	}
 	releases, _ := env.Releases()
-	if len(releases) != 2 || !strings.HasSuffix(releases[0], "-legacy") || releases[1] != env.Current() {
-		t.Fatalf("releases = %v, current %s; want the legacy binary then the new one", releases, env.Current())
-	}
-	if got := readFile(t, filepath.Join(env.releasesDir(), releases[0], "app")); got != "legacy" {
-		t.Errorf("legacy release holds %q", got)
+	if len(releases) != 1 || releases[0] != env.Current() {
+		t.Fatalf("releases = %v, current %s; want the new one", releases, env.Current())
 	}
 
-	for i := 2; i <= 5; i++ {
+	for i := 2; i <= 6; i++ {
 		env.now = env.now.Add(time.Minute)
 		if err := env.install(t, "v"+strconv.Itoa(i), a, b); err != nil {
 			t.Fatal(err)
@@ -450,7 +497,7 @@ func TestInstallAdoptsLegacyBinarySwitchesAndPrunes(t *testing.T) {
 	}
 	releases, _ = env.Releases()
 	if len(releases) != keepReleases || releases[len(releases)-1] != env.Current() {
-		t.Errorf("after five installs: releases %v, current %s; want the newest %d", releases, env.Current(), keepReleases)
+		t.Errorf("after six installs: releases %v, current %s; want the newest %d", releases, env.Current(), keepReleases)
 	}
 	// What pruning removes, it says.
 	if got := strings.Count(env.out.String(), "Removed release "); got != 3 {

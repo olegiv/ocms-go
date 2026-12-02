@@ -328,6 +328,10 @@ func (a *App) RemoveSite(ctx context.Context, site Site) error {
 // for backups and monitoring, and log rotation. It is safe to run again; it
 // does not replace an existing cron file.
 func (a *App) Init(ctx context.Context) error {
+	// Their cron jobs would run beside this tool's: two backups at once.
+	if active := a.activeLegacyScripts(); len(active) > 0 {
+		return fmt.Errorf("%s from the shell scripts are still in place; run %s migrate, which retires them and sets up this server", strings.Join(active, " and "), filepath.Base(a.ctl()))
+	}
 	for _, dir := range []string{a.binDir(), a.releasesDir(), a.ConfDir, a.LogDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err

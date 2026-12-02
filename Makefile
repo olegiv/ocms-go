@@ -1,4 +1,4 @@
-.PHONY: build-ctl deploy server-setup pull
+.PHONY: build-ctl deploy server-setup server-migrate pull
 .PHONY: run stop restart build build-prod build-linux-amd64 build-linux-arm64 build-darwin-arm64 build-all-platforms test coverage coverage-html clean clean-db migrate-up migrate-down migrate-status migrate-create assets dev sqlc templ commit-prepare commit-do code-quality security-audit commit-prepare-local commit-do-local code-quality-local security-audit-local install-hooks install-git-guard install-test-gate check-no-absolute-paths
 
 # Build variables
@@ -167,14 +167,20 @@ build-ctl:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(SERVER_ARCH) $(GO) build -ldflags="-s -w" -trimpath -o "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)" ./cmd/ocmsctl
 
 # Build, upload, install and restart the sites behind a health check.
-# Usage: make deploy HOST=root@server.example.com SITES="site1 site2" [DEPLOY_OPTS=--themes]
+# Usage: make deploy HOST=root@server.example.com SITES="site1 site2" [RELEASE=vX.Y.Z] [DEPLOY_OPTS=--themes]
 deploy: build-ctl
-	"$(BUILD_DIR)/ocmsctl" deploy $(HOST) $(SITES) --arch $(SERVER_ARCH) --binary "$(BUILD_DIR)/$(BINARY_NAME)-linux-$(SERVER_ARCH)" $(DEPLOY_OPTS)
+	"$(BUILD_DIR)/ocmsctl" deploy $(HOST) $(SITES) --arch $(SERVER_ARCH) \
+		$(if $(strip $(RELEASE)),--release "$(RELEASE)",--binary "$(BUILD_DIR)/$(BINARY_NAME)-linux-$(SERVER_ARCH)") $(DEPLOY_OPTS)
 
 # Install or update ocmsctl on a server and prepare it (unit, cron, logrotate).
 # Usage: make server-setup HOST=root@server.example.com
 server-setup: build-ctl
 	"$(BUILD_DIR)/ocmsctl" bootstrap $(HOST) --arch $(SERVER_ARCH) --ctl "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)"
+
+# Move a server the shell scripts set up onto ocmsctl; nothing restarts.
+# Usage: make server-migrate HOST=root@server.example.com [MIGRATE_OPTS=--plan]
+server-migrate: build-ctl
+	"$(BUILD_DIR)/ocmsctl" migrate $(HOST) --arch $(SERVER_ARCH) --ctl "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)" $(MIGRATE_OPTS)
 
 # Copy a scrubbed production snapshot into this checkout.
 # Usage: make pull HOST=root@server.example.com SITE=site1 [PULL_OPTS=--no-logs]

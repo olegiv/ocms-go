@@ -121,7 +121,7 @@ func (a *App) Send(ctx context.Context, site Site, args []string, stdin io.Reade
 	return a.Exec(ctx, Cmd{Name: "rsync", Args: args, Stdin: stdin, Stdout: a.Stdout, Stderr: a.Stderr, Cred: cred})
 }
 
-var siteOps = []string{"backup", "snapshot", "themes", "paths"}
+var siteOps = []string{"backup", "snapshot", "release-snapshot", "themes", "paths"}
 
 // SiteOp runs one site operation in dir with the caller's own rights.
 func (a *App) SiteOp(ctx context.Context, op, dir string, stdin io.Reader, stdout io.Writer) error {
@@ -138,6 +138,13 @@ func (a *App) SiteOp(ctx context.Context, op, dir string, stdin io.Reader, stdou
 	case "backup":
 		return a.backupSite(ctx, dir, paths)
 	case "snapshot":
+		return snapshotSite(ctx, dir, paths.DB, stdout)
+	case "release-snapshot":
+		// Before a release: a site that has not started yet has no
+		// database, and writes nothing.
+		if _, err := os.Stat(paths.DB); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return snapshotSite(ctx, dir, paths.DB, stdout)
 	case "themes":
 		return installThemes(paths.themes(a), stdin)

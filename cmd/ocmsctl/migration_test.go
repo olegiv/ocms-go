@@ -27,8 +27,8 @@ func TestDeploymentMakeTargetsUseGoCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range []string{"Makefile", "site.mk"} {
-		for _, command := range []string{"deploy", "pull", "server-setup", "deploy-binary"} {
-			if file == "site.mk" && command == "server-setup" {
+		for _, command := range []string{"deploy", "pull", "server-setup", "server-migrate", "deploy-binary"} {
+			if file == "site.mk" && strings.HasPrefix(command, "server-") {
 				continue
 			} // server setup belongs to the core checkout
 			t.Run(file+"/"+command, func(t *testing.T) {
@@ -49,8 +49,11 @@ func TestDeploymentMakeTargetsUseGoCLI(t *testing.T) {
 					t.Fatalf("make %s: %v\n%s", command, err, out)
 				}
 				verb := command
-				if command == "server-setup" {
+				switch command {
+				case "server-setup":
 					verb = "bootstrap"
+				case "server-migrate":
+					verb = "migrate"
 				}
 				if want := "/ocmsctl"; !strings.Contains(string(out), want) || !strings.Contains(string(out), verb+" root@server") {
 					t.Fatalf("not routed to Go CLI: %s", out)

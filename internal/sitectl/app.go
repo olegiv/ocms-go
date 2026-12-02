@@ -72,7 +72,12 @@ type App struct {
 	LookupEnv     func(key string) (string, bool)              // the process environment (pull); nil: none
 	LockDatabase  func(path string) (io.Closer, error)         // excludes local application use during pull
 	VerifyModules func(binary string, required []string) error // inspects a binary without running it
+	ListModules   func(binary string) ([]string, error)        // the custom modules a binary has, without running it
 	ProcDir       string                                       // defaults to /proc
+
+	// Scripts in Root that the previous implementation ran from cron.
+	// Migrate retires them; Init refuses to run beside them.
+	LegacyScripts []string
 
 	HealthTimeout time.Duration // how long a restarted site gets to answer
 	Settle        time.Duration // pause before a healthy site is asked again

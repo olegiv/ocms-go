@@ -23,23 +23,27 @@ installer line over SSH to install the server tool. Your `~/.ssh/config`, agent 
 2. Computes its SHA-256 and streams it to the server over ssh.
 3. The server verifies the digest and that the file is a Linux executable.
    A bad upload stops here: nothing was installed, nothing was stopped.
-4. Installs it as a new release, `/opt/ocms/releases/<time>-<digest>/ocms`, and
+4. Keeps a snapshot of each named site's database in
+   `/opt/ocms/site-releases/<site>/backups/` (root's, 0700; the newest three
+   per site). A site with no database yet has none; a snapshot that fails stops
+   the deploy here.
+5. Installs it as a new release, `/opt/ocms/releases/<time>-<digest>/ocms`, and
    switches the `/opt/ocms/bin/ocms` symlink to it by rename. Running sites keep
    the binary they started from.
-5. Stops the named sites, starts them (systemd gives each up to 60 seconds to
+6. Stops the named sites, starts them (systemd gives each up to 60 seconds to
    drain requests), and waits for each to answer `/health` (30 seconds; change
    with `--health-timeout 1m`).
-6. Asks every healthy site once more after 3 seconds. systemd restarts a binary
+7. Asks every healthy site once more after 3 seconds. systemd restarts a binary
    that exits, so a site that dies right after its first answer would otherwise
    pass.
-7. Reports each site `OK` or `FAILED` with the last lines of its log, and exits 1
+8. Reports each site `OK` or `FAILED` with the last lines of its log, and exits 1
    if any failed. A site that did not stop is not started (its old process may
    still hold the port); the other sites carry on. If the ssh connection drops,
    the server's ocmsctl carries on to the end.
 
 There is no automatic rollback: the new binary may already have migrated a
 database. The failed release stays installed and the output names the command
-that goes back (`ocmsctl rollback`).
+that goes back (`ocmsctl rollback`) and the snapshots taken before it.
 
 Sites you do not name keep running the old binary until they restart.
 After a deployment passes its health checks, the last 3 releases are kept.
@@ -52,6 +56,10 @@ so retries preserve the last working binary.
 /opt/ocms/bin/ocms -> ../releases/<release>/ocms    current release (symlink)
 /opt/ocms/bin/ocmsctl                               this tool
 /opt/ocms/releases/<release>/ocms                   retained releases
+/opt/ocms/site-releases/<site>/                     a site's own track (site pin) and,
+                                                    for every site, backups/: database
+                                                    snapshots from before each release
+/opt/ocms/pre-migration/                            what `migrate` replaced (root's alone)
 /etc/ocms/sites.conf                                site registry: ID DIR USER PORT
 /etc/ocms/alert                                     optional alert hook
 /etc/systemd/system/ocms@.service                   unit template
@@ -94,7 +102,9 @@ make server-setup HOST=root@server.example.com
 ```
 
 This builds `ocmsctl`, installs it as `/opt/ocms/bin/ocmsctl` and runs
-`ocmsctl init` on the server. It installs the systemd unit template and
+`ocmsctl init` on the server. On a server the shell scripts set up, `init`
+refuses while their cron scripts are in place: use
+[`make server-migrate`](#moving-from-the-shell-scripts) instead. It installs the systemd unit template and
 generates the logrotate configuration. It creates the site registry and cron
 file if they are missing. Run it again to update `ocmsctl` on the server
 after updating oCMS. Without a registry, commands for every site (`--all`, and `status`,
@@ -214,32 +224,31 @@ ocmsctl deploy root@server --all                       # every registered site
 ocmsctl deploy root@server example_com --themes        # also replace its themes
 ocmsctl deploy root@server example_com --themes-only   # themes and restart, no binary
 ocmsctl deploy root@server example_com --no-build --binary ocms   # a release download
-ocmsctl deploy root@server example_com --release v0.33.0
+ocmsctl deploy root@server example_com --release v0.33.0   # build that core tag
 ocmsctl deploy root@server example_com --dry-run       # print the commands only
 ```
 
 To deploy a published release instead of a local build, download and verify it
 (`gh attestation verify <archive> --repo olegiv/ocms-go`), then use
-`--no-build --binary <file>`.
+`--no-build --binary <file>`. Or build the tag: `--release vX.Y.Z` (from the
+core checkout, `make deploy ... RELEASE=vX.Y.Z`) builds that exact tag in a
+temporary directory for the named sites, on whichever track each one is.
 
 ### Site release tracks
 
-A site with custom Go modules can follow its own release track. Upgrade the
-controller on an existing host separately from any application deployment.
+Sites that run the same binary share `/opt/ocms/bin/ocms`. A site with custom
+Go modules follows its own release track instead. On a server the shell
+scripts set up, [`migrate`](#moving-from-the-shell-scripts) places every site
+on one or the other. Afterwards, move a single site with:
 
 ```bash
-make build-ctl
-bin/ocmsctl bootstrap root@server --tool-only
+/opt/ocms/bin/ocmsctl site launch tunisie_ru     # configured and running executable
+/opt/ocms/bin/ocmsctl site pin tunisie_ru --require-module weather   # own track
+/opt/ocms/bin/ocmsctl site share example_com     # back to the shared release
 ```
 
-On the host, inspect the effective launch command and adopt the running
-executable. For example, Tunisie requires Weather.
-
-```bash
-/opt/ocms/bin/ocmsctl site launch tunisie_ru
-/opt/ocms/bin/ocmsctl site pin tunisie_ru --require-module weather
-/opt/ocms/bin/ocmsctl site launch tunisie_ru
-```
+`site share` requires the site to run the shared release's bytes already,
+so its next start runs what runs now: deploy that release to it first.
 
 Adoption verifies the configured file is the same inode the process is using,
 checks all required modules, and records a checksum. It gives systemd one
@@ -248,15 +257,14 @@ after daemon reload. It also moves the unit's output out of the site's
 directory, where a legacy override often sends it, into
 `/var/log/ocms/<site>/ocms.log` (see the layout above). The process keeps
 writing to the old file until its next start; earlier lines stay there.
-Adopt each legacy override before its first managed binary deployment.
-
-Deploys and rollbacks refuse a site whose output goes to any other file, or
-whose log directory someone besides root could change. `ocmsctl site log
+Deploys and rollbacks refuse a site launched by a drop-in ocmsctl did not
+write (`migrate` adopts it), a plain `/opt/ocms/bin/ocms` (`migrate` replaces
+it), and a site whose output goes to any other file, or whose log directory
+someone besides root could change. `ocmsctl site log
 <site>...|--all` moves the output without touching the release track; run
 it once on a server whose sites ocmsctl v0.33.0 or earlier set up, which
-wrote their output into `logs/`. Shared batch operations reject targets with unmanaged
-overrides or scoped pins. Specify a scoped site by name for binary deploys
-and rollback.
+wrote their output into `logs/`. Shared batch operations reject targets with
+their own track: deploy and roll back such a site by name.
 
 From a site checkout, use `make deploy RELEASE=TAG` with the intended stable
 core tag. Core builds in temporary directories with the site's committed
@@ -265,11 +273,14 @@ custom module tests. Install the Go, templ and Node toolchain required by the
 chosen tag first. `DEPLOY_OPTS=--build-only` runs the actual build and checks
 without SSH. `DEPLOY_OPTS=--dry-run` prints the command plan.
 
+From the core checkout, `--release TAG` builds the tag with core's own modules
+only, for any named sites on their own tracks.
+
 Scoped deployments check the server's module policy against the ELF artifact
-before activation, including a prebuilt upload given with `--no-build`. They
-retain a SQLite snapshot, then switch and restart the named service. Successful
-activation checks readiness and the actual running executable. Use a separate
-`--themes-only` deploy for the site's themes.
+before activation, including a prebuilt upload given with `--no-build`. Like
+shared ones, they snapshot the database, then switch and restart the named
+service. Successful activation checks readiness and the actual running
+executable. Use a separate `--themes-only` deploy for the site's themes.
 
 ### Themes
 
@@ -304,8 +315,9 @@ ocmsctl rollback --all                     # the release before the current one
 ocmsctl rollback example_com --to 20261113T101500Z-3728df6f
 ```
 
-Rollback switches the selected track and restarts the named sites behind
-the same health and executable checks. Use a release listed for that track.
+Rollback snapshots the named sites' databases, switches the selected track and
+restarts them behind the same health and executable checks. Use a release
+listed for that track.
 A successful deploy keeps the newest three managed releases and any releases
 still needed by an effective unit, running process or scoped rollback pin.
 On deployment failure, inspect database compatibility and use the printed
@@ -322,6 +334,7 @@ On the server, as root:
 | `ocmsctl restart <site>...\|--all` | stop, start, require healthy (as a deploy does) |
 | `ocmsctl health <site>` | exit 0 when `/health` answers 200 |
 | `ocmsctl site log <site>...\|--all` | send the unit's output to `/var/log/ocms/<site>/ocms.log` from its next start (see the layout); the release track stays as it is |
+| `ocmsctl site pin <site>` / `site share <site>` | move a site to its own track, or back to the shared release (see [site release tracks](#site-release-tracks)) |
 | `ocmsctl logs <site> [-f] [--errors]` | the site's log file (`/var/log/ocms/<site>/ocms.log`), or the journal when it has none; `--errors`: the file `OCMS_ERROR_LOG_PATH` names. A file is read as the site user, and only a regular file |
 
 Sites run only under systemd. To debug one in the foreground, stop its unit and
@@ -523,37 +536,57 @@ restore a backup as shown under [Backups](#backups).
 
 ## Moving from the shell scripts
 
-The registry format and site directories from the previous implementation
-remain compatible. Switching an existing server requires these operator steps;
-updating the source checkout alone does not perform them.
+A server the shell scripts set up launches each site through drop-ins written
+by hand, keeps a plain binary at `/opt/ocms/bin/ocms`, sends each unit's
+output into the site's `logs/`, and runs `backup-multi.sh` and
+`healthcheck-multi.sh` from root's crontab. One command moves it over, and no
+site restarts:
 
-1. Before replacing the installed management tool, stop any sites running in
-   its former PID-file mode with that installed tool. Enabled systemd sites
-   can keep running during the tool update.
-2. From the core checkout, run `make server-setup HOST=root@server`. It replaces
-   `/opt/ocms/bin/ocmsctl` with the Go tool and creates `/etc/cron.d/ocms` if
-   missing. Review an existing cron file: initialization preserves it. Its
-   backup line should end with
-   `|| echo "/opt/ocms/bin/ocmsctl backup failed; see /var/log/ocms-backup.log"`,
-   so cron mails a failed backup; `server-setup` warns when it does not.
-   Retire the old `/etc/cron.d/ocms-multi` and any other old deployment cron
-   entries after checking the new backup and monitor jobs, so they do not run
-   twice. Remove former deployment scripts in `/opt/ocms` once nothing refers
-   to them; preserve unrelated scripts and any alert integrations.
-3. The first `ocmsctl deploy` keeps the plain file `/opt/ocms/bin/ocms` as
-   `/opt/ocms/releases/<time>-legacy/` and makes `bin/ocms` a symlink, so
-   `ocmsctl rollback` can return to it; if the new release fails, the output
-   names that release. `ocms.backup` is no longer written.
-4. For each site moved from PID-file mode, use
-   `systemctl enable --now ocms@<site>`. Check `ocmsctl status` and
-   `ocmsctl health <site>` after the move.
-5. The previous scripts sent each unit's output into the site's `logs/`.
-   `ocmsctl site pin` moves it to `/var/log/ocms/<site>/` for the sites it
-   adopts; run `ocmsctl site log --all` for the rest. Deploys and rollbacks
-   refuse a site until its output has moved.
+```bash
+make server-migrate HOST=root@server MIGRATE_OPTS=--plan   # print the plan only
+make server-migrate HOST=root@server
+```
 
-The source tree now contains only the Go deployment implementation. Update
-site Makefiles to include `core/site.mk` and set `DEPLOY_HOST` and
+It installs this `ocmsctl` (replacing the old script of that name) and runs
+`ocmsctl migrate` on the server, which:
+
+1. Reads what each site's process runs. Sites running the same executable
+   share it as `/opt/ocms/bin/ocms`; when several builds run, the one most
+   sites run is shared, and a tie needs `--pin`. Every other site gets its own
+   track, which requires the custom modules its build has beyond the shared
+   one (Tunisie: `weather`).
+2. Gives those sites their own track (`site pin`), then makes the shared
+   sites' executable a release and points `bin/ocms` at it. The plain file
+   goes to `/opt/ocms/pre-migration/bin/`: it is no release, and no rollback
+   returns to it. With no shared site it goes there too, and the first shared
+   deploy creates the link.
+3. Moves the hand-written ExecStart drop-ins to `/opt/ocms/pre-migration/systemd/`,
+   reloads systemd and checks that every unit still launches what it runs, at
+   the same PID. A drop-in that sets ExecStart along with other settings stops
+   the migration before any change.
+4. Sends each unit's output to `/var/log/ocms/<site>/ocms.log` from its next
+   start.
+5. Comments out root's crontab lines that run the two scripts, and replaces the
+   scripts with ones that do nothing, so a panel that writes the crontab back
+   cannot start a second backup. The originals stay in `/opt/ocms/pre-migration/`.
+   Then it runs `init`: unit template, `/etc/cron.d/ocms`, logrotate.
+
+It refuses before changing anything when a registered site is stopped, a
+running unit is not in the registry, a site runs an executable that is not
+root's alone, or a site's next start would not run what runs now. Interrupted
+or killed at any point, it leaves every site launching what it runs; run it
+again to finish. On a migrated server it finds everything done.
+
+Choices: `--pin <site>` gives a site its own track whatever it runs, and
+`--require-module <site>:<name>` sets that track's module policy. On the
+server itself: `ocmsctl migrate [--plan]`.
+
+Afterwards, check `ocmsctl status` and `ocmsctl releases`. The hand-named
+folders in `/opt/ocms/releases/` and the old scripts in `/opt/ocms` stay
+until you remove them; running sites may still use the former until their next
+start.
+
+Update site Makefiles to include `core/site.mk` and set `DEPLOY_HOST` and
 `DEPLOY_SITES`; replace old deployment wrappers with `make deploy` or
 `make pull`. The former deployment Make target and shell-specific flags are
 no longer supported. The server registry supplies site directories and owners.

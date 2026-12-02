@@ -101,27 +101,6 @@ func setReleaseLink(link, binary string) error {
 	return syncDir(dir)
 }
 
-// adoptLegacy turns a plain binary at <Root>/bin/<Name>, as the shell scripts
-// installed it, into the oldest release and makes it current, so the first
-// install keeps it for rollback and names it as the release to go back to.
-// The binary is linked into the release first: <Root>/bin/<Name> never goes
-// missing.
-func (a *App) adoptLegacy() error {
-	info, err := os.Lstat(a.binary())
-	if err != nil || !info.Mode().IsRegular() {
-		return nil
-	}
-	release := info.ModTime().UTC().Format(releaseStamp) + "-legacy"
-	dir := filepath.Join(a.releasesDir(), release)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if err := os.Link(a.binary(), filepath.Join(dir, a.Name)); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	return a.switchTo(release)
-}
-
 // release checks that name is an installed release.
 func (a *App) release(track releaseTrack, name string) error {
 	releases, err := listReleases(track.dir)
@@ -329,17 +308,14 @@ func (a *App) activateTrack(ctx context.Context, track releaseTrack, release str
 	if err := a.verifyReleaseArtifact(track, candidate); err != nil {
 		return err
 	}
-	backup := ""
 	if track.site == nil {
-		if err := a.adoptLegacy(); err != nil {
+		if err := a.checkReleaseLink(); err != nil {
 			return err
 		}
-	} else {
-		var err error
-		if backup, err = a.releaseSnapshot(ctx, track, release); err != nil {
-			return err
-		}
-		a.logf("Database snapshot for %s: %s", track.site.ID, backup)
+	}
+	snapshots, err := a.snapshotTargets(ctx, sites, release)
+	if err != nil {
+		return err
 	}
 	previous := linkedRelease(track.link)
 	if track.site != nil {
@@ -354,11 +330,11 @@ func (a *App) activateTrack(ctx context.Context, track releaseTrack, release str
 	}
 	a.logf("Installed release %s", release)
 
-	err := a.restart(ctx, sites, candidate)
+	err = a.restart(ctx, sites, candidate)
 	// Only a health-checked deployment may expire recovery releases. An
 	// install without sites has not demonstrated that the binary works.
 	if err == nil && len(sites) > 0 {
-		if pruneErr := a.prune(ctx, track); pruneErr != nil {
+		if pruneErr := errors.Join(a.prune(ctx, track), a.expireSnapshots(sites)); pruneErr != nil {
 			a.logf("warning: could not remove old releases: %v", pruneErr)
 		}
 	}
@@ -368,16 +344,47 @@ func (a *App) activateTrack(ctx context.Context, track releaseTrack, release str
 		target := "<site>..."
 		if track.site != nil {
 			target = track.site.ID
-			a.logf("Review migrations before using backup %s or rolling back.", backup)
+		}
+		if snapshots > 0 {
+			a.logf("Review migrations before using the database snapshots above or rolling back.")
 		}
 		a.logf("Release %s is still installed. To go back: %s rollback %s --to %s", release, filepath.Base(a.ctl()), target, previous)
 	}
 	return err
 }
 
-func (a *App) releaseSnapshot(ctx context.Context, track releaseTrack, release string) (string, error) {
-	dir := filepath.Join(filepath.Dir(track.dir), "backups")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+// snapshotTargets keeps the database of every site a switch to release
+// restarts, whatever its track: a newer binary may migrate it, and an older
+// one may not run on the result. It returns how many it kept.
+func (a *App) snapshotTargets(ctx context.Context, sites []Site, release string) (int, error) {
+	kept := 0
+	for _, site := range sites {
+		backup, err := a.releaseSnapshot(ctx, site, release)
+		if err != nil {
+			return kept, fmt.Errorf("%s: database snapshot: %w", site.ID, err)
+		}
+		if backup == "" {
+			a.logf("%s has no database yet: no snapshot", site.ID)
+			continue
+		}
+		a.logf("Database snapshot for %s: %s", site.ID, backup)
+		kept++
+	}
+	return kept, nil
+}
+
+// snapshotDir holds a site's database snapshots from before each release,
+// whichever track the site is on.
+func (a *App) snapshotDir(site Site) string {
+	return filepath.Join(filepath.Dir(a.siteTrack(site).dir), "backups")
+}
+
+// releaseSnapshot keeps a copy of the site's database from before release,
+// and returns "" when the site has no database yet.
+func (a *App) releaseSnapshot(ctx context.Context, site Site, release string) (string, error) {
+	dir := a.snapshotDir(site)
+	// The site's directory stays open: a track there runs as the site user.
+	if err := errors.Join(os.MkdirAll(filepath.Dir(dir), 0o755), os.MkdirAll(dir, 0o700)); err != nil {
 		return "", err
 	}
 	file, err := os.CreateTemp(dir, release+"-*.db.gz")
@@ -385,7 +392,7 @@ func (a *App) releaseSnapshot(ctx context.Context, track releaseTrack, release s
 		return "", err
 	}
 	path := file.Name()
-	if err := errors.Join(a.asSiteUser(ctx, *track.site, "snapshot", nil, file), file.Sync(), file.Close()); err != nil {
+	if err := errors.Join(a.asSiteUser(ctx, site, "release-snapshot", nil, file), file.Sync(), file.Close()); err != nil {
 		return "", errors.Join(err, os.Remove(path))
 	}
 	snapshot, err := os.Open(path)
@@ -393,6 +400,9 @@ func (a *App) releaseSnapshot(ctx context.Context, track releaseTrack, release s
 		return "", err
 	}
 	defer func() { _ = snapshot.Close() }()
+	if info, err := snapshot.Stat(); err != nil || info.Size() == 0 {
+		return "", errors.Join(err, os.Remove(path))
+	}
 	reader, err := gzip.NewReader(snapshot)
 	if err != nil {
 		return "", errors.Join(fmt.Errorf("validate SQLite snapshot: %w", err), os.Remove(path))
@@ -402,6 +412,47 @@ func (a *App) releaseSnapshot(ctx context.Context, track releaseTrack, release s
 		return "", errors.Join(errors.New("incomplete SQLite snapshot"), err, os.Remove(path))
 	}
 	return path, syncDir(dir)
+}
+
+var snapshotNameRe = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-(?:[0-9a-f]{8}|legacy)-[0-9]+\.db\.gz$`)
+
+// expireSnapshots keeps each site's newest keepReleases snapshots, as many
+// as there are releases to go back to. Newest by time written: a rollback's
+// snapshot carries the name of the older release it returns to.
+func (a *App) expireSnapshots(sites []Site) error {
+	var errs []error
+	for _, site := range sites {
+		entries, err := os.ReadDir(a.snapshotDir(site))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		var snapshots []os.FileInfo
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() || !snapshotNameRe.MatchString(entry.Name()) {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			snapshots = append(snapshots, info)
+		}
+		sort.Slice(snapshots, func(i, j int) bool {
+			if !snapshots[i].ModTime().Equal(snapshots[j].ModTime()) {
+				return snapshots[i].ModTime().Before(snapshots[j].ModTime())
+			}
+			return snapshots[i].Name() < snapshots[j].Name()
+		})
+		for _, old := range snapshots[:max(0, len(snapshots)-keepReleases)] {
+			errs = append(errs, os.Remove(filepath.Join(a.snapshotDir(site), old.Name())))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func readHead(path string, n int) ([]byte, error) {
@@ -450,6 +501,9 @@ func (a *App) Rollback(ctx context.Context, release string, sites []Site) error 
 	if err := a.verifyReleaseArtifact(track, candidate); err != nil {
 		return err
 	}
+	if _, err := a.snapshotTargets(ctx, sites, release); err != nil {
+		return err
+	}
 	if track.site != nil && current != release {
 		if err := setReleaseLink(track.previous, track.binary(current, a.Name)); err != nil {
 			return err
@@ -459,7 +513,13 @@ func (a *App) Rollback(ctx context.Context, release string, sites []Site) error 
 		return err
 	}
 	a.logf("Current release is now %s (was %s)", release, current)
-	return a.restart(ctx, sites, candidate)
+	if err := a.restart(ctx, sites, candidate); err != nil {
+		return err
+	}
+	if err := a.expireSnapshots(sites); err != nil {
+		a.logf("warning: could not remove old snapshots: %v", err)
+	}
+	return nil
 }
 
 // prune removes all but the newest releases; the current one always stays.

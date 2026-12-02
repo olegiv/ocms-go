@@ -202,7 +202,7 @@ func (a *App) releaseTargets(ctx context.Context, sites []Site, mode string) (re
 		case err != nil:
 			rejected = append(rejected, fmt.Errorf("%s: %w", site.ID, err))
 		case launch != t.link:
-			rejected = append(rejected, fmt.Errorf("%s uses unmanaged executable %s; use %s site pin %s", site.ID, launch, filepath.Base(a.ctl()), site.ID))
+			rejected = append(rejected, fmt.Errorf("%s uses unmanaged executable %s; run %s migrate, or %s site pin %s", site.ID, launch, filepath.Base(a.ctl()), filepath.Base(a.ctl()), site.ID))
 		case t.site != nil && (len(sites) != 1 || mode == "shared"):
 			rejected = append(rejected, fmt.Errorf("%s has a scoped release; deploy or roll it back by name", site.ID))
 		case t.site == nil && mode == "scoped":
@@ -216,7 +216,35 @@ func (a *App) releaseTargets(ctx context.Context, sites []Site, mode string) (re
 			selected = t
 		}
 	}
+	if selected.site == nil {
+		if err := a.checkReleaseLink(); err != nil {
+			rejected = append(rejected, err)
+		}
+	}
 	return selected, errors.Join(rejected...)
+}
+
+// checkReleaseLink refuses a plain bin/<Name>, as the shell scripts left
+// it: switching it to a release would change what the sites that still
+// launch it start, and it is no release to roll back to.
+func (a *App) checkReleaseLink() error {
+	if info, err := os.Lstat(a.binary()); err == nil && info.Mode().IsRegular() {
+		return fmt.Errorf("%s is a plain file from the shell scripts; run %s migrate first", a.binary(), filepath.Base(a.ctl()))
+	}
+	return nil
+}
+
+// checkRootFile requires a regular file that only root can change.
+func checkRootFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || int(stat.Uid) != os.Geteuid() || info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s", path)
+	}
+	return nil
 }
 
 func (a *App) PinSite(ctx context.Context, site Site, required []string) error {
@@ -259,24 +287,9 @@ func (a *App) pinSite(ctx context.Context, site Site, required []string) error {
 		return a.verifyRequired(existing, existing.link)
 	}
 	// Only the application's root-owned deploy tree can seed a managed track.
-	source, err := filepath.EvalSymlinks(configured)
+	source, err := a.adoptableExecutable(configured)
 	if err != nil {
 		return err
-	}
-	root, err := filepath.EvalSymlinks(a.Root)
-	if err != nil {
-		return err
-	}
-	if !strings.HasPrefix(source, root+string(os.PathSeparator)) || filepath.Base(source) != a.Name {
-		return fmt.Errorf("cannot adopt executable outside the application deploy tree: %s", source)
-	}
-	info, err := os.Stat(source)
-	if err != nil {
-		return err
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || int(stat.Uid) != os.Geteuid() || info.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("cannot adopt executable with unsafe ownership or mode: %s", source)
 	}
 
 	t := a.siteTrack(site)
@@ -290,7 +303,12 @@ func (a *App) pinSite(ctx context.Context, site Site, required []string) error {
 	}
 	release := a.releaseID(digest)
 	adopted := t.binary(release, a.Name)
+	// systemd starts the track's executable as the site user, who must
+	// reach it: the track's directories are open, its backups/ is not.
 	if err := os.MkdirAll(filepath.Dir(adopted), 0o755); err != nil {
+		return err
+	}
+	if err := os.Chmod(filepath.Dir(t.dir), 0o755); err != nil {
 		return err
 	}
 	if err := os.Link(source, adopted); err != nil && !errors.Is(err, os.ErrExist) {
@@ -313,7 +331,7 @@ func (a *App) pinSite(ctx context.Context, site Site, required []string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	dropIn := filepath.Join(dir, "zzzzzzzzzz-managed-release.conf")
+	dropIn := filepath.Join(dir, managedReleaseDropIn)
 	if _, err := os.Lstat(dropIn); !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("cannot adopt %s while %s already exists or cannot be checked", site.ID, dropIn)
 	}
