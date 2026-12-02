@@ -32,6 +32,7 @@ type fakeHost struct {
 	calls   []string
 	stdout  string            // configured systemd StandardOutput
 	config  string            // unit and drop-ins returned by systemctl cat
+	systemd string            // drop-ins answer show and cat when stdout and config are empty
 	state   map[string]string // unit -> what `systemctl is-active` prints
 	fail    map[string]bool   // exact command line -> fails
 	binary  string
@@ -45,7 +46,7 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	line := c.String()
-	if c.Name != "systemctl" || c.Args[0] != "is-active" && c.Args[0] != "show" {
+	if c.Name != "systemctl" || !slices.Contains([]string{"is-active", "show", "cat"}, c.Args[0]) {
 		h.calls = append(h.calls, line)
 	}
 	if h.fail[line] {
@@ -83,10 +84,18 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 		case "--property=MainPID":
 			_, _ = fmt.Fprintln(c.Stdout, h.pids[unit])
 		default:
-			_, _ = fmt.Fprintln(c.Stdout, h.stdout)
+			stdout := h.stdout
+			if stdout == "" && h.config == "" {
+				stdout, _, _ = strings.Cut(unitSetting(h.dropIns(unit), c.Args[2]), ":")
+			}
+			_, _ = fmt.Fprintln(c.Stdout, stdout)
 		}
 	case "cat":
-		_, _ = fmt.Fprintln(c.Stdout, h.config)
+		config := h.config
+		if config == "" {
+			config = h.dropIns(unit)
+		}
+		_, _ = fmt.Fprintln(c.Stdout, config)
 	case "is-active":
 		state := h.state[unit]
 		if state == "" {
@@ -98,6 +107,26 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 		}
 	}
 	return nil
+}
+
+// dropIns returns the unit's drop-ins on disk in systemd's order, as
+// `systemctl cat` shows them; none when the directory is missing.
+func (h *fakeHost) dropIns(unit string) string {
+	dir := filepath.Join(h.systemd, unit+".service.d")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var config strings.Builder
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return "unreadable drop-in " + entry.Name()
+		}
+		config.Write(data)
+		config.WriteString("\n")
+	}
+	return config.String()
 }
 
 func (h *fakeHost) executable(unit string) string {
@@ -152,6 +181,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		CronFile:       filepath.Join(root, "cron"),
 		LogrotateFile:  filepath.Join(root, "logrotate"),
 		StateDir:       filepath.Join(root, "run"),
+		LogDir:         filepath.Join(root, "log"),
 		ProcDir:        env.host.proc,
 		SitesBase:      filepath.Join(root, "vhosts"),
 		DefaultGroup:   currentGroup(t),
@@ -180,6 +210,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		Now:            func() time.Time { return env.now },
 	}
 	env.host.binary = env.binary()
+	env.host.systemd = env.SystemdDir
 	for _, dir := range []string{env.SystemdDir, env.SitesBase} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)

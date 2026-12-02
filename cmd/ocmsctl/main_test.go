@@ -9,6 +9,7 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -60,6 +61,7 @@ func newWorld(t *testing.T) *world {
 	w.server.CronFile = filepath.Join(root, "cron")
 	w.server.LogrotateFile = filepath.Join(root, "logrotate")
 	w.server.StateDir = filepath.Join(root, "run")
+	w.server.LogDir = filepath.Join(root, "log")
 	w.server.ProcDir = filepath.Join(root, "proc")
 	w.server.SitesBase = filepath.Join(root, "vhosts")
 	w.server.DefaultGroup = group.Name
@@ -81,7 +83,14 @@ func newWorld(t *testing.T) *world {
 				_, _ = fmt.Fprintf(c.Stdout, "{ path=%s ; argv[]=%s ; ignore_errors=no ; }\n", binary, binary)
 			case "--property=MainPID":
 				_, _ = fmt.Fprintln(c.Stdout, pid)
+			case "-p": // the output streams: their mode, as systemd prints it
+				mode, _, _ := strings.Cut(lastSetting(dropIns(t, w.server, c.Args[len(c.Args)-1]), c.Args[2]), ":")
+				_, _ = fmt.Fprintln(c.Stdout, mode)
 			}
+			return nil
+		}
+		if c.Args[0] == "cat" {
+			_, _ = fmt.Fprint(c.Stdout, dropIns(t, w.server, c.Args[len(c.Args)-1]))
 			return nil
 		}
 		w.systemctl = append(w.systemctl, strings.Join(c.Args, " "))
@@ -143,6 +152,35 @@ func newWorld(t *testing.T) *world {
 
 // canonicalTempDir returns a new temporary directory with symlinks resolved:
 // on macOS t.TempDir sits behind the /var -> /private/var symlink.
+// dropIns returns a unit's drop-ins on the test server, as `systemctl cat`
+// shows them.
+func dropIns(t *testing.T, server *sitectl.App, unit string) string {
+	dir := filepath.Join(server.SystemdDir, unit+".service.d")
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	} else if err != nil {
+		t.Error(err)
+		return ""
+	}
+	var config strings.Builder
+	for _, entry := range entries {
+		config.WriteString(read(t, filepath.Join(dir, entry.Name())) + "\n")
+	}
+	return config.String()
+}
+
+// lastSetting returns the last value config gives key.
+func lastSetting(config, key string) string {
+	var value string
+	for line := range strings.SplitSeq(config, "\n") {
+		if name, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok && name == key {
+			value = v
+		}
+	}
+	return value
+}
+
 func canonicalTempDir(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -269,17 +307,52 @@ func TestSiteAddWritesAStartableProductionConfig(t *testing.T) {
 		}
 	}
 
-	dropIn := read(t, filepath.Join(w.server.SystemdDir, "ocms@example_com.service.d", "instance.conf"))
-	for _, want := range []string{"EnvironmentFile=" + dir + "/.env", "ReadWritePaths=" + dir, "StandardOutput=append:" + dir + "/logs/ocms.log"} {
+	dropIns := filepath.Join(w.server.SystemdDir, "ocms@example_com.service.d")
+	dropIn := read(t, filepath.Join(dropIns, "instance.conf"))
+	for _, want := range []string{"EnvironmentFile=" + dir + "/.env", "ReadWritePaths=" + dir} {
 		if !strings.Contains(dropIn, want) {
 			t.Errorf("drop-in lacks %q:\n%s", want, dropIn)
 		}
+	}
+	// The unit's output goes to a file in root's log directory, created
+	// before systemd would create it readable by everyone.
+	logFile := filepath.Join(w.server.LogDir, "example_com", "ocms.log")
+	managed := read(t, filepath.Join(dropIns, "zzzzzzzzzz-managed-log.conf"))
+	for _, want := range []string{"StandardOutput=append:" + logFile, "StandardError=append:" + logFile} {
+		if !strings.Contains(managed, want) {
+			t.Errorf("managed log drop-in lacks %q:\n%s", want, managed)
+		}
+	}
+	if info, err := os.Lstat(logFile); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o640 {
+		t.Errorf("site log %s: %v, %v", logFile, info, err)
 	}
 	// nginx variables must survive the template untouched.
 	for _, want := range []string{"proxy_pass http://127.0.0.1:" + env["OCMS_SERVER_PORT"] + ";", "proxy_set_header Host $host;", `location ~ /\. {`} {
 		if !strings.Contains(w.out.String(), want) {
 			t.Errorf("nginx snippet lacks %q:\n%s", want, w.out.String())
 		}
+	}
+}
+
+// TestSiteLogMovesEverySiteOutOfItsTree: `site log --all` repairs a site
+// whose drop-ins send its output into its own tree, as v0.33.0's did.
+func TestSiteLogMovesEverySiteOutOfItsTree(t *testing.T) {
+	w := newWorld(t)
+	dir := w.addSite(t)
+	dropIns := filepath.Join(w.server.SystemdDir, "ocms@example_com.service.d")
+	managed := filepath.Join(dropIns, "zzzzzzzzzz-managed-log.conf")
+	if err := os.Remove(managed); err != nil {
+		t.Fatal(err)
+	}
+	inTree := "[Service]\nStandardOutput=append:" + dir + "/logs/ocms.log\n"
+	if err := os.WriteFile(filepath.Join(dropIns, "instance.conf"), []byte(inTree), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), w.server, []string{"site", "log", "--all"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, managed); !strings.Contains(got, "StandardOutput=append:"+filepath.Join(w.server.LogDir, "example_com", "ocms.log")) {
+		t.Errorf("managed log drop-in:\n%s", got)
 	}
 }
 

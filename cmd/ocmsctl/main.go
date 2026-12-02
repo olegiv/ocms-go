@@ -53,6 +53,7 @@ On the server, as root:
   ocmsctl site remove <site>               unregister; the site's data stays
   ocmsctl site pin <site> [--require-module NAME]  adopt the running executable
   ocmsctl site launch <site>               configured and running executable
+  ocmsctl site log <site>...|--all         send the unit's output to /var/log/ocms/<site>/
   ocmsctl status [site...]                 unit state and health (all sites by default);
                                            exits 1 while a site is down
   ocmsctl start|stop <site>...|--all
@@ -79,6 +80,7 @@ func newApp() *sitectl.App {
 		CronFile:      "/etc/cron.d/ocms",
 		LogrotateFile: "/etc/logrotate.d/ocms",
 		StateDir:      "/run/ocms",
+		LogDir:        "/var/log/ocms",
 		SitesBase:     "/var/www/vhosts",
 		DefaultGroup:  "psaserv",
 		BasePort:      8081,
@@ -93,7 +95,7 @@ func newApp() *sitectl.App {
 		EnvFileEnv:     "OCMS_ENV_FILE",
 		ThemesPath:     "themes",
 		ThemeFile:      "theme.json",
-		LogsPath:       "logs", // templates/dropin.tmpl
+		LogsPath:       "logs", // templates/env.tmpl: OCMS_ERROR_LOG_PATH
 		Unit:           unitTemplate,
 		EnvTemplate:    envTemplate,
 		DropInTemplate: dropInTemplate,
@@ -235,7 +237,7 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 		return app.Init(ctx)
 
 	case "site":
-		return runSite(ctx, app, fs, args[1:])
+		return runSite(ctx, app, fs, all, args[1:])
 
 	case "status", "list":
 		rest, err := parse(fs, args[1:])
@@ -516,7 +518,7 @@ func runLifecycle(ctx context.Context, app *sitectl.App, command string, fs *fla
 }
 
 // runSite handles registration and per-site provisioning commands.
-func runSite(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []string) error {
+func runSite(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, all *bool, args []string) error {
 	spec := sitectl.SiteSpec{}
 	var required []string
 	fs.Func("require-module", "required custom module for the pin (repeatable)", func(name string) error {
@@ -531,6 +533,15 @@ func runSite(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []str
 		return err
 	}
 	switch {
+	case len(rest) >= 1 && rest[0] == "log":
+		if err := needRoot(); err != nil {
+			return err
+		}
+		sites, err := app.Pick(rest[1:], *all)
+		if err != nil {
+			return err
+		}
+		return app.MoveSiteLogs(ctx, sites)
 	case len(rest) == 3 && rest[0] == "add":
 		if err := needRoot(); err != nil {
 			return err
@@ -572,5 +583,5 @@ func runSite(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []str
 		}
 		return app.PinSite(ctx, site, required)
 	}
-	return errors.New("usage: ocmsctl site add <domain> <user> | site remove/show/paths/pin/launch <site>")
+	return errors.New("usage: ocmsctl site add <domain> <user> | site remove/show/paths/pin/launch <site> | site log <site>...|--all")
 }

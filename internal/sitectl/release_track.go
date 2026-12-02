@@ -208,6 +208,11 @@ func (a *App) releaseTargets(ctx context.Context, sites []Site, mode string) (re
 		case t.site == nil && mode == "scoped":
 			rejected = append(rejected, fmt.Errorf("%s needs a managed pin; use %s site pin %s", site.ID, filepath.Base(a.ctl()), site.ID))
 		default:
+			// Every target restarts, and systemd then opens its log as root.
+			if err := a.checkSiteLog(ctx, site); err != nil {
+				rejected = append(rejected, err)
+				continue
+			}
 			selected = t
 		}
 	}
@@ -220,7 +225,14 @@ func (a *App) PinSite(ctx context.Context, site Site, required []string) error {
 	}
 	slices.Sort(required)
 	required = slices.Compact(required)
-	return a.WithDeployLock(func() error { return a.pinSite(ctx, site, required) })
+	return a.WithDeployLock(func() error {
+		if err := a.pinSite(ctx, site, required); err != nil {
+			return err
+		}
+		// Also for a site pinned already: the managed launch and its
+		// output move together, from the next start on.
+		return a.moveSiteLog(ctx, site)
+	})
 }
 
 func (a *App) pinSite(ctx context.Context, site Site, required []string) error {

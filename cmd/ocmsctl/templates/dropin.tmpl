@@ -8,5 +8,4 @@ WorkingDirectory={{.Dir}}
 EnvironmentFile={{.Dir}}/.env
 ReadWritePaths={{.Dir}}
 SyslogIdentifier=ocms-{{.ID}}
-StandardOutput=append:{{.Dir}}/logs/ocms.log
-StandardError=append:{{.Dir}}/logs/ocms.log
+# Output: the managed log drop-in, which ocmsctl writes beside this one.

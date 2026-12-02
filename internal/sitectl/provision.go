@@ -206,7 +206,8 @@ func (a *App) AddSite(ctx context.Context, spec SiteSpec) error {
 	if err := writeFileAtomic(filepath.Join(dropInDir, "instance.conf"), dropIn, 0o644); err != nil {
 		return err
 	}
-	if err := a.systemctl(ctx, "daemon-reload"); err != nil {
+	// Reloads systemd once the unit's output has its place.
+	if err := a.ensureSiteLog(ctx, site, uid, gid); err != nil {
 		return err
 	}
 	if err := a.register(site); err != nil {
@@ -327,7 +328,7 @@ func (a *App) RemoveSite(ctx context.Context, site Site) error {
 // for backups and monitoring, and log rotation. It is safe to run again; it
 // does not replace an existing cron file.
 func (a *App) Init(ctx context.Context) error {
-	for _, dir := range []string{a.binDir(), a.releasesDir(), a.ConfDir} {
+	for _, dir := range []string{a.binDir(), a.releasesDir(), a.ConfDir, a.LogDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
@@ -382,6 +383,8 @@ func (a *App) checkCron() error {
 
 // writeLogrotate regenerates the logrotate configuration from the registry.
 // copytruncate, because systemd keeps the log file open across a rotation.
+// The site's own logs rotate as the site user; the units' output, in root's
+// LogDir, as root.
 func (a *App) writeLogrotate() error {
 	sites, err := a.Sites()
 	if err != nil {
@@ -393,6 +396,7 @@ func (a *App) writeLogrotate() error {
 	for _, site := range sites {
 		fmt.Fprintf(&out, "\n%s/*.log {\n    su %s %s\n    daily\n%s    copytruncate\n}\n", filepath.Join(site.Dir, a.LogsPath), site.User, a.groupOf(site.Dir), options)
 	}
+	fmt.Fprintf(&out, "\n%s {\n    daily\n%s    copytruncate\n}\n", filepath.Join(a.LogDir, "*", "*.log"), options)
 	fmt.Fprintf(&out, "\n/var/log/%s-backup.log {\n    weekly\n%s}\n", a.Name, options)
 	return writeFileAtomic(a.LogrotateFile, []byte(out.String()), 0o644)
 }

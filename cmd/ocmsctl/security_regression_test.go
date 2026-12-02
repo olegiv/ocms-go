@@ -8,10 +8,38 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
+
+// TestTemplatesNeverSendUnitOutputToAFile: systemd opens a unit's output file
+// as root, before the unit drops to the site user. Only the managed log
+// drop-in names one, in a directory only root can change. A template naming
+// one in the site's tree let the site user turn that root write against any
+// file on the server.
+func TestTemplatesNeverSendUnitOutputToAFile(t *testing.T) {
+	entries, err := os.ReadDir("templates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join("templates", entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if !ok || (key != "StandardOutput" && key != "StandardError") {
+				continue
+			}
+			if mode, _, _ := strings.Cut(value, ":"); mode == "append" || mode == "file" || mode == "truncate" {
+				t.Errorf("templates/%s:%d sends unit output to a file: %s", entry.Name(), i+1, line)
+			}
+		}
+	}
+}
 
 func TestRootProvisioningKeepsSiteAccountOutsideRootPaths(t *testing.T) {
 	uid, gid := rootAndNobody(t)

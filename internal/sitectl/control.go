@@ -347,32 +347,39 @@ func (a *App) Logs(ctx context.Context, site Site, lines int, follow, errorsOnly
 }
 
 func (a *App) logDestination(ctx context.Context, site Site) (kind, path string, err error) {
+	return a.unitDestination(ctx, site, "StandardOutput")
+}
+
+// unitDestination returns where the unit sends one of its output streams
+// (StandardOutput or StandardError): the mode, and the file for a file mode.
+func (a *App) unitDestination(ctx context.Context, site Site, key string) (kind, path string, err error) {
 	unit := a.unit(site.ID)
-	target, err := a.systemctlOutput(ctx, "show", "-p", "StandardOutput", "--value", unit)
+	target, err := a.systemctlOutput(ctx, "show", "-p", key, "--value", unit)
 	if err != nil {
-		return "", "", fmt.Errorf("log destination for %s: %w", site.ID, err)
+		return "", "", fmt.Errorf("%s for %s: %w", key, site.ID, err)
 	}
 	kind, path, _ = strings.Cut(target, ":")
-	if path != "" || (kind != "append" && kind != "file" && kind != "truncate") {
+	if path != "" || !fileDestination(kind) {
 		return kind, path, nil
 	}
 
 	// The D-Bus property reports only the mode. Read the unit and its
-	// drop-ins in systemd's order to find the file named by StandardOutput.
+	// drop-ins in systemd's order to find the file named by the key.
 	config, err := a.systemctlOutput(ctx, "cat", "--no-pager", unit)
 	if err != nil {
-		return "", "", fmt.Errorf("reading log destination for %s: %w", site.ID, err)
+		return "", "", fmt.Errorf("reading %s for %s: %w", key, site.ID, err)
 	}
-	mode, path, _ := strings.Cut(unitStandardOutput(config), ":")
+	mode, path, _ := strings.Cut(unitSetting(config, key), ":")
 	if mode != kind || !filepath.IsAbs(path) {
-		return "", "", fmt.Errorf("cannot find the %s log file for %s in its unit configuration", kind, unit)
+		return "", "", fmt.Errorf("cannot find the %s file of %s for %s in its unit configuration", kind, key, unit)
 	}
 	path = strings.NewReplacer("%%", "%", "%n", unit+".service", "%N", unit,
 		"%i", site.ID, "%I", site.ID, "%p", a.Name, "%P", a.Name).Replace(path)
 	return kind, path, nil
 }
 
-func unitStandardOutput(config string) string {
+// unitSetting returns the last value the [Service] sections give key.
+func unitSetting(config, key string) string {
 	var section, output, pending string
 	for line := range strings.SplitSeq(config, "\n") {
 		line = strings.TrimSpace(line)
@@ -387,8 +394,8 @@ func unitStandardOutput(config string) string {
 		if strings.HasPrefix(line, "[") {
 			section = line
 		}
-		key, value, found := strings.Cut(line, "=")
-		if section == "[Service]" && found && strings.TrimSpace(key) == "StandardOutput" {
+		name, value, found := strings.Cut(line, "=")
+		if section == "[Service]" && found && strings.TrimSpace(name) == key {
 			output = strings.TrimSpace(value)
 		}
 	}

@@ -56,17 +56,26 @@ so retries preserve the last working binary.
 /etc/ocms/alert                                     optional alert hook
 /etc/systemd/system/ocms@.service                   unit template
 /etc/systemd/system/ocms@<site>.service.d/instance.conf   per-site user, directory, env file
+/etc/systemd/system/ocms@<site>.service.d/zzzzzzzzzz-managed-log.conf   unit output
 /etc/cron.d/ocms                                    nightly backup, health check every 5 min
 /etc/logrotate.d/ocms                               generated from the registry
+/var/log/ocms/<site>/ocms.log                       application log (site user, 0640)
 
 /var/www/vhosts/<domain>/ocms/                      one site
 ├── .env                 configuration and secrets (0600)
 ├── data/ocms.db         SQLite database
 ├── uploads/             media
 ├── custom/themes/       custom themes (core themes are in the binary)
-├── logs/ocms.log        application log; logs/error.log errors only
+├── logs/error.log       errors only
 └── backups/             backups (0700)
 ```
+
+The application log is outside the site's directory on purpose. systemd opens
+a unit's output file as root, before the site user takes over. In a directory
+the site user can write to, that user could replace the file with a link and
+have root write to any file on the server. `/var/log/ocms` and each site's
+directory in it are root's alone; ocmsctl creates the log owned by the site
+user, so `ocmsctl logs` and the site user can still read it.
 
 These are the defaults. A site's `.env` may move its database
 (`OCMS_DB_PATH`), uploads (`OCMS_UPLOADS_DIR`), custom files
@@ -121,8 +130,8 @@ site whose user is root is refused too. Options: `--port N`
 vhost).
 
 It creates the directories, a `.env` with four generated secrets, the systemd
-drop-in and the registry entry, regenerates logrotate, and prints the Nginx
-snippet. The site ID is the domain with `.` and `-` replaced by `_`.
+drop-ins, the application log in `/var/log/ocms/<site>/` and the registry
+entry, regenerates logrotate, and prints the Nginx snippet. The site ID is the domain with `.` and `-` replaced by `_`.
 
 Then:
 
@@ -235,8 +244,17 @@ executable. For example, Tunisie requires Weather.
 Adoption verifies the configured file is the same inode the process is using,
 checks all required modules, and records a checksum. It gives systemd one
 managed drop-in that points at the scoped executable and verifies the PID
-after daemon reload. Adopt each legacy override before its first managed
-binary deployment. Shared batch operations reject targets with unmanaged
+after daemon reload. It also moves the unit's output out of the site's
+directory, where a legacy override often sends it, into
+`/var/log/ocms/<site>/ocms.log` (see the layout above). The process keeps
+writing to the old file until its next start; earlier lines stay there.
+Adopt each legacy override before its first managed binary deployment.
+
+Deploys and rollbacks refuse a site whose output goes to any other file, or
+whose log directory someone besides root could change. `ocmsctl site log
+<site>...|--all` moves the output without touching the release track; run
+it once on a server whose sites ocmsctl v0.33.0 or earlier set up, which
+wrote their output into `logs/`. Shared batch operations reject targets with unmanaged
 overrides or scoped pins. Specify a scoped site by name for binary deploys
 and rollback.
 
@@ -303,7 +321,8 @@ On the server, as root:
 | `ocmsctl start\|stop <site>...\|--all` | `systemctl start\|stop ocms@<site>` |
 | `ocmsctl restart <site>...\|--all` | stop, start, require healthy (as a deploy does) |
 | `ocmsctl health <site>` | exit 0 when `/health` answers 200 |
-| `ocmsctl logs <site> [-f] [--errors]` | the site's log file, or the journal when it has none; `--errors`: the file `OCMS_ERROR_LOG_PATH` names. A file is read as the site user, and only a regular file |
+| `ocmsctl site log <site>...\|--all` | send the unit's output to `/var/log/ocms/<site>/ocms.log` from its next start (see the layout); the release track stays as it is |
+| `ocmsctl logs <site> [-f] [--errors]` | the site's log file (`/var/log/ocms/<site>/ocms.log`), or the journal when it has none; `--errors`: the file `OCMS_ERROR_LOG_PATH` names. A file is read as the site user, and only a regular file |
 
 Sites run only under systemd. To debug one in the foreground, stop its unit and
 run `/opt/ocms/bin/ocms` as the site user from the site directory.
@@ -434,8 +453,9 @@ this checkout.
 Production keeps running. The database arrives as an online snapshot and is
 scrubbed before it replaces the local one; the uploads are mirrored (files are
 compared by content, and local files the server lacks are deleted), the
-unit's `logs/` is copied, and `--themes` copies the themes without deleting
-local ones. Uploads are copied live, so a file uploaded during the pull may be
+site's `logs/` is copied (its error log; the application log stays on the
+server, read it with `ocmsctl logs`), and `--themes` copies the themes without
+deleting local ones. Uploads are copied live, so a file uploaded during the pull may be
 missing from the database copy or the reverse.
 
 Only directories and regular files arrive: a symlink or special file on the
@@ -527,6 +547,10 @@ updating the source checkout alone does not perform them.
 4. For each site moved from PID-file mode, use
    `systemctl enable --now ocms@<site>`. Check `ocmsctl status` and
    `ocmsctl health <site>` after the move.
+5. The previous scripts sent each unit's output into the site's `logs/`.
+   `ocmsctl site pin` moves it to `/var/log/ocms/<site>/` for the sites it
+   adopts; run `ocmsctl site log --all` for the rest. Deploys and rollbacks
+   refuse a site until its output has moved.
 
 The source tree now contains only the Go deployment implementation. Update
 site Makefiles to include `core/site.mk` and set `DEPLOY_HOST` and

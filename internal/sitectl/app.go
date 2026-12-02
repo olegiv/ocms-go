@@ -40,6 +40,7 @@ type App struct {
 	CronFile      string // e.g. /etc/cron.d/ocms
 	LogrotateFile string // e.g. /etc/logrotate.d/ocms
 	StateDir      string // monitor state, cleared on reboot, e.g. /run/ocms
+	LogDir        string // each unit's output, <LogDir>/<site>/<Name>.log; root's alone, e.g. /var/log/ocms
 	SitesBase     string // parent of every site: <SitesBase>/<domain>/...
 
 	DefaultGroup string // group of a new site's files
@@ -57,7 +58,7 @@ type App struct {
 	EnvFileEnv string  // variable naming a checkout's env file instead of .env
 	ThemesPath string  // themes directory, relative to Custom
 	ThemeFile  string  // file every theme directory holds, e.g. theme.json
-	LogsPath   string  // where the unit writes its output, relative to the site directory
+	LogsPath   string  // the site's own logs (its error log), relative to the site directory
 
 	Unit           []byte // systemd template unit <Name>@.service
 	EnvTemplate    string // a new site's .env (text/template)
