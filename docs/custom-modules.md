@@ -151,7 +151,11 @@ over your tree could still find it), and two sites that pick the same module
 name get an error instead of silently overwriting one another.
 
 When building a shared binary from a fresh core checkout, run
-`make sync-modules` from each site on the shared track that owns modules.
+`make sync-modules` from each site on the shared track that owns modules. For
+an exact tag, build it from core with those sites' committed modules instead:
+`make deploy HOST=… SITES=--shared-sites RELEASE=vX.Y.Z MODULES_FROM=../site`
+(see [layouts](deploy-ubuntu-plesk.md#layouts)). The server refuses a shared
+release that lacks a module a site on the shared file requires.
 
 `sync-modules` refuses outright to overwrite a module that ships with oCMS, so a
 site module named `bookmarks` is an error rather than a silent clobber. Both it

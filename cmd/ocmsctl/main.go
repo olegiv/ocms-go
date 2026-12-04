@@ -42,9 +42,15 @@ On your machine (host is an ssh destination: root@server or an ssh alias):
   ocmsctl bootstrap <host> [--tool-only]   install ocmsctl and prepare the server
   ocmsctl migrate <host> [--plan]          install ocmsctl on a server the shell scripts
         [--pin SITE]... [--require-module SITE:NAME]...   set up, and migrate it (below)
-  ocmsctl deploy <host> <site>...|--all    build, upload, install, restart, health-check
+        [--layout separate|shared [--shared-from SITE] [--restart]]
+  ocmsctl layout <host> separate|shared    install ocmsctl on a migrated server and move
+        [--pin SITE]... [--shared-from SITE] [--require-module SITE:NAME]...
+        [--restart] [--plan]               it to that layout (below)
+  ocmsctl deploy <host> <site>...|--all|--shared-sites   build, upload, install, restart,
+                                           health-check
         [--themes | --themes-only] [--no-build] [--binary FILE] [--arch amd64|arm64]
   ocmsctl deploy <host> <site> --release TAG [--build-only]
+        (from core: <site>...|--shared-sites [--modules-from SITE_CHECKOUT]...)
   ocmsctl pull <host> <site>               copy a scrubbed production snapshot here
         [--no-db] [--no-uploads] [--no-logs] [--themes] [--yes] [--db FILE] [--port N]
         (paths and port as this checkout's server reads them: environment, .env)
@@ -54,10 +60,18 @@ On the server, as root:
   ocmsctl site add <domain> <user> [--port N] [--group G] [--dir PATH]
   ocmsctl site remove <site>               unregister; the site's data stays
   ocmsctl migrate [--plan] [--pin SITE]... [--require-module SITE:NAME]...
+        [--layout separate|shared [--shared-from SITE] [--restart]]
                                            give every site a managed launch of what it
                                            runs (shared release or own track), move its
                                            output to /var/log/ocms and replace the shell
-                                           scripts' cron jobs; no site restarts
+                                           scripts' cron jobs; no site restarts; then,
+                                           with --layout, run layout (below)
+  ocmsctl layout separate|shared [--pin SITE]... [--shared-from SITE]
+        [--require-module SITE:NAME]... [--restart] [--plan]
+                                           separate: every site its own track; shared:
+                                           every site but the pinned ones on bin/ocms,
+                                           the release --shared-from SITE runs if named;
+                                           restarts only with --restart, after snapshots
   ocmsctl site pin <site> [--require-module NAME]  adopt the running executable
   ocmsctl site share <site>                put a site running the shared release's bytes
                                            back on the shared release
@@ -70,7 +84,7 @@ On the server, as root:
   ocmsctl health <site>
   ocmsctl logs <site> [-f] [--errors]
   ocmsctl releases [site]                  installed releases, * marks the current one
-  ocmsctl rollback <site>...|--all [--to RELEASE]
+  ocmsctl rollback <site>...|--all|--shared-sites [--to RELEASE]
   ocmsctl backup [site...]                 all sites by default
   ocmsctl check [site...]                  monitor for cron; restarts unhealthy sites
 
@@ -190,8 +204,9 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 	command := args[0]
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
 	all := fs.Bool("all", false, "every registered site")
+	sharedSites := fs.Bool("shared-sites", false, "every site on the shared file")
 	dryRun := new(bool)
-	if command == "bootstrap" || command == "deploy" || command == "pull" || command == "migrate" {
+	if command == "bootstrap" || command == "deploy" || command == "pull" || command == "migrate" || command == "layout" {
 		fs.BoolVar(dryRun, "dry-run", false, "print the commands instead of running them")
 	}
 	fs.DurationVar(&app.HealthTimeout, "health-timeout", app.HealthTimeout, "how long a restarted site gets to answer")
@@ -216,10 +231,10 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 		return runBootstrap(ctx, app, fs, args[1:], dryRun)
 
 	case "deploy":
-		return runDeploy(ctx, app, fs, args[1:], all, dryRun)
+		return runDeploy(ctx, app, fs, args[1:], all, sharedSites, dryRun)
 
 	case "_deploy-check", "_deploy-themes":
-		return runDeployProtocol(ctx, app, fs, command, args[1:], all, stdin)
+		return runDeployProtocol(ctx, app, fs, command, args[1:], all, sharedSites, stdin)
 
 	case "pull":
 		o := sitectl.PullOpts{Confirm: stdin}
@@ -241,6 +256,9 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 
 	case "migrate":
 		return runMigrate(ctx, app, fs, args[1:], dryRun)
+
+	case "layout":
+		return runLayout(ctx, app, fs, args[1:], dryRun)
 
 	case "init":
 		if rest, err := parse(fs, args[1:]); err != nil || len(rest) != 0 {
@@ -266,7 +284,7 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 		return app.List(ctx, picked)
 
 	case "start", "stop", "restart", "rollback", "install":
-		return runLifecycle(ctx, app, command, fs, all, args[1:], stdin)
+		return runLifecycle(ctx, app, command, fs, all, sharedSites, args[1:], stdin)
 
 	case "releases":
 		rest, err := parse(fs, args[1:])
@@ -368,26 +386,22 @@ func runMigrate(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []
 	o := sitectl.MigrateOpts{Required: map[string][]string{}}
 	var forward []string
 	fs.BoolVar(&o.Plan, "plan", false, "print the plan and change nothing")
-	fs.Func("pin", "a site that gets its own track whatever it runs (repeatable)", func(id string) error {
-		o.Pin = append(o.Pin, id)
-		forward = append(forward, "--pin", id)
+	pinFlag(fs, "a site that gets its own track whatever it runs (repeatable)", &o.Pin, &forward)
+	requireModuleFlag(fs, o.Required, &forward)
+	fs.Func("layout", "separate or shared: the layout to move to after the adoption", func(target string) error {
+		o.Target = target
+		forward = append(forward, "--layout", target)
 		return nil
 	})
-	fs.Func("require-module", "SITE:NAME, a module a pinned site requires (repeatable)", func(value string) error {
-		id, name, ok := strings.Cut(value, ":")
-		if !ok || id == "" || name == "" {
-			return fmt.Errorf("--require-module %q: want SITE:NAME", value)
-		}
-		o.Required[id] = append(o.Required[id], name)
-		forward = append(forward, "--require-module", value)
-		return nil
-	})
+	var layout sitectl.LayoutOpts
+	layoutFlags(fs, &layout, &forward)
 	arch := fs.String("arch", "amd64", "server architecture")
 	binary := fs.String("ctl", "", "Linux build of ocmsctl (default bin/ocmsctl-linux-<arch>)")
 	rest, err := parse(fs, args)
 	if err != nil || len(rest) > 1 {
-		return errors.Join(err, errors.New("usage: ocmsctl migrate [<host>] [--plan] [--pin SITE] [--require-module SITE:NAME] (pin and require-module repeatable)"))
+		return errors.Join(err, errors.New("usage: ocmsctl migrate [<host>] [--plan] [--pin SITE]... [--require-module SITE:NAME]... [--layout separate|shared [--shared-from SITE] [--restart]]"))
 	}
+	o.SharedFrom, o.Restart = layout.SharedFrom, layout.Restart
 	if len(rest) == 1 {
 		if o.Plan {
 			forward = append(forward, "--plan")
@@ -404,6 +418,78 @@ func runMigrate(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []
 		return err
 	}
 	return app.Migrate(ctx, o)
+}
+
+// layoutFlags registers the flags layout and migrate --layout share; each
+// set flag is also added to forward, for the server.
+func layoutFlags(fs *flag.FlagSet, o *sitectl.LayoutOpts, forward *[]string) {
+	fs.Func("shared-from", "site whose running executable becomes the shared release", func(id string) error {
+		o.SharedFrom = id
+		*forward = append(*forward, "--shared-from", id)
+		return nil
+	})
+	fs.BoolFunc("restart", "allow the restarts the layout needs", func(string) error {
+		o.Restart = true
+		*forward = append(*forward, "--restart")
+		return nil
+	})
+}
+
+// requireModuleFlag registers --require-module SITE:NAME (repeatable).
+func requireModuleFlag(fs *flag.FlagSet, required map[string][]string, forward *[]string) {
+	fs.Func("require-module", "SITE:NAME, a module a site requires (repeatable)", func(value string) error {
+		id, name, ok := strings.Cut(value, ":")
+		if !ok || id == "" || name == "" {
+			return fmt.Errorf("--require-module %q: want SITE:NAME", value)
+		}
+		required[id] = append(required[id], name)
+		*forward = append(*forward, "--require-module", value)
+		return nil
+	})
+}
+
+// pinFlag registers --pin SITE (repeatable).
+func pinFlag(fs *flag.FlagSet, usage string, pins *[]string, forward *[]string) {
+	fs.Func("pin", usage, func(id string) error {
+		*pins = append(*pins, id)
+		*forward = append(*forward, "--pin", id)
+		return nil
+	})
+}
+
+// runLayout runs layout on this server, or with a host, installs this
+// ocmsctl there and runs it on that server.
+func runLayout(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []string, dryRun *bool) error {
+	o := sitectl.LayoutOpts{Required: map[string][]string{}}
+	var forward []string
+	fs.BoolVar(&o.Plan, "plan", false, "print the plan and change nothing")
+	pinFlag(fs, "with shared: a site that keeps or gets its own track (repeatable)", &o.Pin, &forward)
+	requireModuleFlag(fs, o.Required, &forward)
+	layoutFlags(fs, &o, &forward)
+	arch := fs.String("arch", "amd64", "server architecture")
+	binary := fs.String("ctl", "", "Linux build of ocmsctl (default bin/ocmsctl-linux-<arch>)")
+	rest, err := parse(fs, args)
+	usage := errors.New("usage: ocmsctl layout [<host>] separate|shared [--pin SITE]... [--shared-from SITE] [--require-module SITE:NAME]... [--restart] [--plan]")
+	if err != nil || len(rest) < 1 || len(rest) > 2 || rest[len(rest)-1] != "separate" && rest[len(rest)-1] != "shared" {
+		return errors.Join(err, usage)
+	}
+	if len(rest) == 2 {
+		if o.Plan {
+			forward = append(forward, "--plan")
+		}
+		if *binary == "" {
+			*binary = "bin/ocmsctl-linux-" + *arch
+		}
+		return app.LayoutServer(ctx, rest[0], *binary, append([]string{rest[1]}, forward...), *dryRun)
+	}
+	if *dryRun {
+		return errors.New("on the server, use --plan")
+	}
+	if err := needRoot(); err != nil {
+		return err
+	}
+	o.Target = rest[0]
+	return app.Layout(ctx, o)
 }
 
 func runBootstrap(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []string, dryRun *bool) error {
@@ -423,7 +509,7 @@ func runBootstrap(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args 
 	return app.Bootstrap(ctx, rest[0], *binary, *dryRun)
 }
 
-func runDeployProtocol(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, command string, args []string, all *bool, stdin io.Reader) error {
+func runDeployProtocol(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, command string, args []string, all, sharedSites *bool, stdin io.Reader) error {
 	rest, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -432,7 +518,7 @@ func runDeployProtocol(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, 
 		return err
 	}
 	if command == "_deploy-themes" {
-		if *all || len(rest) == 0 {
+		if *all || *sharedSites || len(rest) == 0 {
 			return errors.New("theme deployment requires named sites")
 		}
 		return app.WithDeployLock(func() error {
@@ -443,16 +529,16 @@ func runDeployProtocol(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, 
 			return app.DeployThemes(ctx, sites, stdin)
 		})
 	}
-	if len(rest) == 0 || len(rest) == 1 && !*all {
+	if len(rest) == 0 || len(rest) == 1 && !*all && !*sharedSites {
 		return errors.New("deployment preflight requires a mode and targets")
 	}
-	sites, err := app.Pick(rest[1:], *all)
+	sites, err := pickTargets(ctx, app, rest[1:], *all, *sharedSites)
 	if err != nil {
 		return err
 	}
 	switch rest[0] {
-	case "auto", "shared", "scoped":
-		if err := app.CheckReleaseTargets(ctx, sites, rest[0]); err != nil {
+	case "auto", "shared", "scoped", "binary-themes":
+		if err := app.CheckDeployTargets(ctx, sites, rest[0]); err != nil {
 			return err
 		}
 	case "themes":
@@ -463,10 +549,15 @@ func runDeployProtocol(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, 
 	return err
 }
 
-func runDeploy(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []string, all, dryRun *bool) error {
+func runDeploy(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []string, all, sharedSites, dryRun *bool) error {
 	o := sitectl.DeployOpts{}
 	arch := fs.String("arch", "amd64", "server architecture")
 	tag := fs.String("release", "", "build an exact core release tag (from a site checkout, with its modules)")
+	var modulesFrom []string
+	fs.Func("modules-from", "with --release from core: also build in this site checkout's committed modules (repeatable)", func(dir string) error {
+		modulesFrom = append(modulesFrom, dir)
+		return nil
+	})
 	buildOnly := fs.Bool("build-only", false, "build and verify a tagged release without SSH")
 	build := fs.String("build", "", "build command (default: make build-linux-<arch>)")
 	noBuild := fs.Bool("no-build", false, "upload the binary as it is")
@@ -476,9 +567,9 @@ func runDeploy(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []s
 	timeout := app.HealthTimeout
 	rest, err := parse(fs, args)
 	if err != nil || len(rest) == 0 {
-		return errors.Join(err, errors.New("usage: ocmsctl deploy <host> <site>...|--all [--themes|--themes-only] [--no-build]"))
+		return errors.Join(err, errors.New("usage: ocmsctl deploy <host> <site>...|--all|--shared-sites [--themes|--themes-only] [--no-build]"))
 	}
-	o.Host, o.Sites, o.All, o.DryRun = rest[0], rest[1:], *all, *dryRun
+	o.Host, o.Sites, o.All, o.Shared, o.DryRun = rest[0], rest[1:], *all, *sharedSites, *dryRun
 	if app.HealthTimeout != timeout {
 		o.HealthTimeout = app.HealthTimeout
 	}
@@ -486,10 +577,10 @@ func runDeploy(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []s
 		if *build != "" || *noBuild || o.Binary != "" {
 			return errors.New("--release supplies its own build and binary")
 		}
-		return runTaggedDeploy(ctx, app, o, *tag, *arch, *buildOnly)
+		return runTaggedDeploy(ctx, app, o, *tag, *arch, *buildOnly, modulesFrom)
 	}
-	if *buildOnly {
-		return errors.New("--build-only requires --release")
+	if *buildOnly || len(modulesFrom) > 0 {
+		return errors.New("--build-only and --modules-from require --release")
 	}
 	if o.Binary == "" {
 		o.Binary = "bin/ocms-linux-" + *arch
@@ -504,7 +595,7 @@ func runDeploy(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []s
 }
 
 // runLifecycle handles server commands that install or switch running binaries.
-func runLifecycle(ctx context.Context, app *sitectl.App, command string, fs *flag.FlagSet, all *bool, args []string, stdin io.Reader) error {
+func runLifecycle(ctx context.Context, app *sitectl.App, command string, fs *flag.FlagSet, all, sharedSites *bool, args []string, stdin io.Reader) error {
 	release := fs.String("to", "", "release to roll back to (default: the one before the current)")
 	sum := fs.String("sha256", "", "SHA-256 of the binary on standard input")
 	stage := fs.Bool("stage", false, "install: verify and keep the binary, switch to nothing")
@@ -523,19 +614,19 @@ func runLifecycle(ctx context.Context, app *sitectl.App, command string, fs *fla
 		return errors.New("theme archive installation requires a staged shared binary and named sites")
 	}
 	if command == "install" && *stage {
-		if len(rest) > 0 || *all || *staged || *scoped || *shared {
+		if len(rest) > 0 || *all || *sharedSites || *staged || *scoped || *shared {
 			return errors.New("install --stage takes no site")
 		}
 		return app.WithDeployLock(func() error { return app.Stage(stdin, *sum) })
 	}
-	// install may name no site: the binary is installed and running
-	// sites keep the old one until they restart.
+	// install may name no site while none runs the shared file: the
+	// binary becomes the shared release for the sites added later.
 	var picked []sitectl.Site
-	if command != "install" || len(rest) > 0 || *all {
-		if len(rest) == 0 && !*all {
-			return errors.New("name at least one site, or use --all")
+	if command != "install" || len(rest) > 0 || *all || *sharedSites {
+		if len(rest) == 0 && !*all && !*sharedSites {
+			return errors.New("name at least one site, or use --all or --shared-sites")
 		}
-		if picked, err = app.Pick(rest, *all); err != nil {
+		if picked, err = pickTargets(ctx, app, rest, *all, *sharedSites); err != nil {
 			return err
 		}
 	}
@@ -554,7 +645,7 @@ func runLifecycle(ctx context.Context, app *sitectl.App, command string, fs *fla
 				return errors.New("scoped installation requires one named site")
 			}
 			mode = "scoped"
-		} else if *shared || *all || *withThemes {
+		} else if *shared || *all || *sharedSites || *withThemes {
 			mode = "shared"
 		}
 		if mode != "" {
@@ -574,6 +665,22 @@ func runLifecycle(ctx context.Context, app *sitectl.App, command string, fs *fla
 		}
 		return app.Install(ctx, stdin, *sum, picked)
 	})
+}
+
+// pickTargets resolves a command's sites: those named, every registered
+// site (--all) or every site on the shared file (--shared-sites).
+func pickTargets(ctx context.Context, app *sitectl.App, rest []string, all, shared bool) ([]sitectl.Site, error) {
+	if shared {
+		if all || len(rest) > 0 {
+			return nil, errors.New("--shared-sites takes no site and no --all")
+		}
+		group, err := app.SharedGroup(ctx)
+		if err == nil && len(group) == 0 {
+			err = errors.New("no site runs the shared file")
+		}
+		return group, err
+	}
+	return app.Pick(rest, all)
 }
 
 // runSite handles registration and per-site provisioning commands.

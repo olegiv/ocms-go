@@ -56,6 +56,9 @@ go run ./cmd/ocms mfa-reset [-db ./data/ocms.db] admin@example.com
 make build-ctl                                   # bin/ocmsctl + bin/ocmsctl-linux-amd64
 make server-setup HOST=root@server               # Install/update ocmsctl on a server
 make deploy HOST=root@server SITES="site1 site2" # Build, upload, install, restart, health-check
+make deploy HOST=root@server SITES=--shared-sites RELEASE=vX.Y.Z MODULES_FROM=../site  # Shared file, exact tag
+make server-migrate HOST=root@server LAYOUT=shared PIN=site1   # Shell-script server onto ocmsctl, then a layout
+make server-layout HOST=root@server LAYOUT=separate|shared     # Move every site: own tracks or one shared file
 make pull HOST=root@server SITE=site1            # Scrubbed production snapshot into this checkout
 ```
 

@@ -82,6 +82,7 @@ type DeployOpts struct {
 	Host       string   // ssh destination, e.g. root@server or an ssh config alias
 	Sites      []string // sites to restart on the new binary
 	All        bool     // restart every registered site
+	Shared     bool     // restart every site on the shared file
 	Scoped     bool     // require a managed per-site release track
 	Binary     string   // Linux binary to upload
 	Build      []string // command that builds Binary; empty skips the build
@@ -104,13 +105,12 @@ func (a *App) PreflightDeploy(ctx context.Context, o DeployOpts) error {
 		mode = "themes"
 	case o.Scoped:
 		mode = "scoped"
-	case o.All || o.Themes:
+	case o.Themes:
+		mode = "binary-themes"
+	case o.All || o.Shared:
 		mode = "shared"
 	}
-	targets := o.Sites
-	if o.All {
-		targets = []string{"--all"}
-	}
+	targets := o.targets()
 	var out bytes.Buffer
 	if err := r.ctl(ctx, "", &out, append([]string{"_deploy-check", mode}, targets...)...); err != nil {
 		return fmt.Errorf("deployment preflight failed (server must support %s): %w", DeployProtocol, err)
@@ -121,6 +121,17 @@ func (a *App) PreflightDeploy(ctx context.Context, o DeployOpts) error {
 	return nil
 }
 
+// targets is how the server's commands name the sites.
+func (o DeployOpts) targets() []string {
+	switch {
+	case o.All:
+		return []string{"--all"}
+	case o.Shared:
+		return []string{"--shared-sites"}
+	}
+	return o.Sites
+}
+
 // Deploy builds the binary, uploads it and has the server install it and
 // restart the sites behind the health gate. The upload is verified against
 // the SHA-256 computed here before the server touches anything.
@@ -129,21 +140,18 @@ func (a *App) Deploy(ctx context.Context, o DeployOpts) error {
 	if err != nil {
 		return err
 	}
-	if len(o.Sites) == 0 && !o.All {
-		return errors.New("name at least one site, or use --all")
+	if len(o.Sites) == 0 && !o.All && !o.Shared {
+		return errors.New("name at least one site, or use --all or --shared-sites")
 	}
-	targets := o.Sites
-	if o.All {
-		if len(o.Sites) > 0 {
-			return errors.New("name sites or use --all, not both")
-		}
-		targets = []string{"--all"}
+	if len(o.Sites) > 0 && o.All || len(o.Sites) > 0 && o.Shared || o.All && o.Shared {
+		return errors.New("name sites, or use --all or --shared-sites, only one of them")
 	}
+	targets := o.targets()
 	if o.HealthTimeout > 0 {
 		targets = append([]string{"--health-timeout=" + o.HealthTimeout.String()}, targets...)
 	}
 	themes := o.Themes || o.ThemesOnly
-	if themes && (o.All || len(o.Sites) == 0) {
+	if themes && (o.All || o.Shared || len(o.Sites) == 0) {
 		return errors.New("name the sites whose themes to replace")
 	}
 	if themes && o.ThemesDir == "" {
@@ -235,6 +243,16 @@ func (a *App) Bootstrap(ctx context.Context, host, ctlBinary string, dryRun bool
 // MigrateServer installs this tool on a server the shell scripts set up and
 // runs its migrate there (Migrate) with args.
 func (a *App) MigrateServer(ctx context.Context, host, ctlBinary string, args []string, dryRun bool) error {
+	return a.installAndRun(ctx, host, ctlBinary, append([]string{"migrate"}, args...), dryRun)
+}
+
+// LayoutServer installs this tool on a migrated server and runs its layout
+// there (Layout) with args.
+func (a *App) LayoutServer(ctx context.Context, host, ctlBinary string, args []string, dryRun bool) error {
+	return a.installAndRun(ctx, host, ctlBinary, append([]string{"layout"}, args...), dryRun)
+}
+
+func (a *App) installAndRun(ctx context.Context, host, ctlBinary string, args []string, dryRun bool) error {
 	r, err := a.remote(host, dryRun)
 	if err != nil {
 		return err
@@ -245,7 +263,7 @@ func (a *App) MigrateServer(ctx context.Context, host, ctlBinary string, args []
 	if err := a.bootstrap(ctx, host, ctlBinary, dryRun, true); err != nil {
 		return err
 	}
-	return r.ctl(ctx, "", nil, append([]string{"migrate"}, args...)...)
+	return r.ctl(ctx, "", nil, args...)
 }
 
 // UpdateController replaces the tool on an already configured server.

@@ -378,7 +378,7 @@ func TestDeploySendsTheDigestOfTheBinaryItUploads(t *testing.T) {
 		}
 		return exec(ctx, c)
 	}
-	o := DeployOpts{Host: "root@server", Sites: []string{"a", "b"}, Binary: binary, Build: []string{"make", "build-linux-amd64"}, Themes: true, ThemesDir: filepath.Join(dir, "themes")}
+	o := DeployOpts{Host: "root@server", Sites: []string{"a"}, Binary: binary, Build: []string{"make", "build-linux-amd64"}, Themes: true, ThemesDir: filepath.Join(dir, "themes")}
 	if err := env.Deploy(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
@@ -388,9 +388,9 @@ func TestDeploySendsTheDigestOfTheBinaryItUploads(t *testing.T) {
 	}
 	// The binary is verified and kept before the themes change.
 	want := []string{
-		"ssh -C root@server " + ctl + " _deploy-check shared a b",
+		"ssh -C root@server " + ctl + " _deploy-check binary-themes a",
 		"ssh -C root@server " + ctl + " install --sha256 " + sum + " --stage",
-		"ssh -C root@server " + ctl + " install --sha256 " + sum + " --staged --shared --with-themes a b",
+		"ssh -C root@server " + ctl + " install --sha256 " + sum + " --staged --shared --with-themes a",
 	}
 	if got := sshCalls(env); !slices.Equal(got, want) {
 		t.Errorf("ssh calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

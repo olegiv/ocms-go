@@ -117,7 +117,7 @@ func (a *App) release(track releaseTrack, name string) error {
 // where it was built, makes it the current release and restarts the sites on
 // it. Nothing is stopped until the binary is verified and in place.
 func (a *App) Install(ctx context.Context, r io.Reader, wantSHA string, sites []Site) error {
-	track, err := a.releaseTargets(ctx, sites, "")
+	track, err := a.switchTargets(ctx, sites, "")
 	if err != nil {
 		return err
 	}
@@ -167,9 +167,12 @@ func (a *App) PlaceStaged(wantSHA string) (string, error) {
 
 // InstallStaged applies the same target and module policy as a direct upload.
 func (a *App) InstallStaged(ctx context.Context, wantSHA string, sites []Site, themes io.Reader) error {
-	track, err := a.releaseTargets(ctx, sites, "")
+	track, err := a.switchTargets(ctx, sites, "")
 	if err != nil {
 		return err
+	}
+	if themes != nil && track.site == nil && len(sites) > 1 {
+		return themesForGroupError(len(sites))
 	}
 	path, sum, err := a.verifiedStage(wantSHA)
 	if err != nil {
@@ -283,6 +286,16 @@ func (a *App) newRelease(track releaseTrack, path, sum string) (string, error) {
 	return release, nil
 }
 
+// switchTargets checks the sites a release switch restarts: the release
+// checks, and on the shared track, every site that runs the shared file.
+func (a *App) switchTargets(ctx context.Context, sites []Site, mode string) (releaseTrack, error) {
+	track, err := a.releaseTargets(ctx, sites, mode)
+	if err != nil {
+		return track, err
+	}
+	return track, a.checkSharedGroup(ctx, track, sites)
+}
+
 func (a *App) installVerified(ctx context.Context, track releaseTrack, path, sum string, sites []Site) error {
 	release, err := a.newRelease(track, path, sum)
 	if err != nil {
@@ -293,7 +306,7 @@ func (a *App) installVerified(ctx context.Context, track releaseTrack, path, sum
 
 // Activate makes an installed release current and restarts the sites on it.
 func (a *App) Activate(ctx context.Context, release string, sites []Site) error {
-	track, err := a.releaseTargets(ctx, sites, "shared")
+	track, err := a.switchTargets(ctx, sites, "shared")
 	if err != nil {
 		return err
 	}
@@ -469,7 +482,7 @@ func readHead(path string, n int) ([]byte, error) {
 // Rollback makes an earlier release current and restarts the sites on it.
 // With no release named, it is the one installed before the current one.
 func (a *App) Rollback(ctx context.Context, release string, sites []Site) error {
-	track, err := a.releaseTargets(ctx, sites, "")
+	track, err := a.switchTargets(ctx, sites, "")
 	if err != nil {
 		return err
 	}
@@ -485,13 +498,8 @@ func (a *App) Rollback(ctx context.Context, release string, sites []Site) error 
 		}
 	}
 	if release == "" {
-		for _, name := range releases {
-			if name < current {
-				release = name
-			}
-		}
-		if release == "" {
-			return fmt.Errorf("no release older than the current one (%s)", current)
+		if release, err = a.previousRelease(track, releases, current); err != nil {
+			return err
 		}
 	}
 	if err := a.release(track, release); err != nil {
@@ -520,6 +528,27 @@ func (a *App) Rollback(ctx context.Context, release string, sites []Site) error 
 		a.logf("warning: could not remove old snapshots: %v", err)
 	}
 	return nil
+}
+
+// previousRelease is the newest release older than current that carries
+// the track's required modules; it names those it passes over.
+func (a *App) previousRelease(track releaseTrack, releases []string, current string) (string, error) {
+	older := 0
+	for _, name := range slices.Backward(releases) {
+		if name >= current {
+			continue
+		}
+		older++
+		if err := a.verifyRequired(track, track.binary(name, a.Name)); err != nil {
+			a.logf("Passing over release %s: %v", name, err)
+			continue
+		}
+		return name, nil
+	}
+	if older > 0 {
+		return "", fmt.Errorf("no release older than the current one (%s) carries the required modules %v", current, track.required)
+	}
+	return "", fmt.Errorf("no release older than the current one (%s)", current)
 }
 
 // prune removes all but the newest releases; the current one always stays.

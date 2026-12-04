@@ -76,27 +76,69 @@ func listModules(path string) ([]string, error) {
 	return modules, nil
 }
 
-// taggedSource is what the checkout in the working directory adds to a
-// release build. A site repository adds its committed custom/modules, and
-// its build goes to that site's own track. A checkout of core adds nothing:
-// the tag holds core's own modules, and the build goes to the sites' tracks.
+// taggedSource is what a checkout adds to a release build. A site
+// repository adds its committed custom/modules, and a build from it goes to
+// that site's own track. A checkout of core adds nothing: the tag holds
+// core's own modules, and the build goes to the sites' tracks, with the
+// committed modules of the site checkouts --modules-from names (extra).
 type taggedSource struct {
+	dir     string // the checkout; "" is the working directory
 	commit  string
 	files   string // git ls-tree of custom/modules; empty for core
 	modules []string
 	core    bool
+	extra   []taggedSource
 }
 
-func readTaggedSource(ctx context.Context, app *sitectl.App) (taggedSource, error) {
+// allModules returns the modules a build from src carries beyond core's.
+func (src taggedSource) allModules() []string {
+	all := slices.Clone(src.modules)
+	for _, extra := range src.extra {
+		all = append(all, extra.modules...)
+	}
+	slices.Sort(all)
+	return all
+}
+
+// withModulesFrom adds the committed modules of site checkouts to a build
+// from core. A module name may come from one of them only.
+func (src *taggedSource) withModulesFrom(ctx context.Context, app *sitectl.App, dirs []string) error {
+	if len(dirs) == 0 {
+		return nil
+	}
+	if !src.core {
+		return errors.New("--modules-from builds from a checkout of core")
+	}
+	from := map[string]string{}
+	for _, dir := range dirs {
+		extra, err := readTaggedSource(ctx, app, dir)
+		if err != nil {
+			return fmt.Errorf("%s: %w", dir, err)
+		}
+		if extra.core {
+			return fmt.Errorf("--modules-from %s: a checkout of core, not of a site", dir)
+		}
+		for _, name := range extra.modules {
+			if other, ok := from[name]; ok {
+				return fmt.Errorf("module %s comes from both %s and %s", name, other, dir)
+			}
+			from[name] = dir
+		}
+		src.extra = append(src.extra, extra)
+	}
+	return nil
+}
+
+func readTaggedSource(ctx context.Context, app *sitectl.App, dir string) (taggedSource, error) {
 	run := func(args ...string) (string, error) {
 		var out bytes.Buffer
-		cmd := sitectl.Cmd{Name: "git", Args: args, Stdout: &out, Stderr: app.Stderr}
+		cmd := sitectl.Cmd{Name: "git", Args: args, Dir: dir, Stdout: &out, Stderr: app.Stderr}
 		if err := app.Exec(ctx, cmd); err != nil {
 			return "", fmt.Errorf("%s: %w", cmd, err)
 		}
 		return strings.TrimSpace(out.String()), nil
 	}
-	var src taggedSource
+	src := taggedSource{dir: dir}
 	var err error
 	if src.commit, err = run("rev-parse", "--verify", "HEAD"); err != nil {
 		return src, err
@@ -122,15 +164,18 @@ func readTaggedSource(ctx context.Context, app *sitectl.App) (taggedSource, erro
 	return src, err
 }
 
-func runTaggedDeploy(ctx context.Context, app *sitectl.App, o sitectl.DeployOpts, tag, arch string, buildOnly bool) error {
+func runTaggedDeploy(ctx context.Context, app *sitectl.App, o sitectl.DeployOpts, tag, arch string, buildOnly bool, modulesFrom []string) error {
 	if !releaseTag.MatchString(tag) || (arch != "amd64" && arch != "arm64") {
 		return errors.New("tagged deployment requires vMAJOR.MINOR.PATCH and architecture amd64 or arm64")
 	}
 	if o.Themes || o.ThemesOnly || (o.DryRun && buildOnly) {
 		return errors.New("tagged deployment requires separate theme operations")
 	}
-	src, err := readTaggedSource(ctx, app)
+	src, err := readTaggedSource(ctx, app, "")
 	if err != nil {
+		return err
+	}
+	if err := src.withModulesFrom(ctx, app, modulesFrom); err != nil {
 		return err
 	}
 	if !src.core {
@@ -141,7 +186,10 @@ func runTaggedDeploy(ctx context.Context, app *sitectl.App, o sitectl.DeployOpts
 	}
 	if o.DryRun {
 		what := "this site's committed custom/modules"
-		if src.core {
+		switch {
+		case len(src.extra) > 0:
+			what = fmt.Sprintf("core's own modules and %v from %s", src.allModules(), strings.Join(modulesFrom, ", "))
+		case src.core:
 			what = "core's own modules"
 		}
 		_, _ = fmt.Fprintf(app.Stdout, "[dry-run] Build %s for linux/%s with %s\n", tag, arch, what)
@@ -177,7 +225,7 @@ func buildTagged(ctx context.Context, app *sitectl.App, src taggedSource, work, 
 		}
 		return strings.TrimSpace(out.String()), nil
 	}
-	commit, files, modules := src.commit, src.files, src.modules
+	modules := src.allModules()
 	if err := os.Mkdir(site, 0o755); err != nil {
 		return "", err
 	}
@@ -186,9 +234,12 @@ func buildTagged(ctx context.Context, app *sitectl.App, src taggedSource, work, 
 	if err := os.WriteFile(filepath.Join(site, "Makefile"), []byte("include ../core/site.mk\n"), 0o600); err != nil {
 		return "", err
 	}
-	if files != "" {
-		archive := filepath.Join(work, "site-custom-modules.tar")
-		if _, err := run("", nil, "git", "archive", "--output", archive, commit, "custom/modules"); err != nil {
+	for i, from := range append([]taggedSource{src}, src.extra...) {
+		if from.files == "" {
+			continue
+		}
+		archive := filepath.Join(work, fmt.Sprintf("site-custom-modules-%d.tar", i))
+		if _, err := run(from.dir, nil, "git", "archive", "--output", archive, from.commit, "custom/modules"); err != nil {
 			return "", err
 		}
 		if _, err := run(site, nil, "tar", "-xf", archive); err != nil {
@@ -218,10 +269,13 @@ func buildTagged(ctx context.Context, app *sitectl.App, src taggedSource, work, 
 	if err != nil || installed != version {
 		return "", fmt.Errorf("release %s requires templ %s (found %q)", tag, version, installed)
 	}
-	if src.core {
+	switch {
+	case len(src.extra) > 0:
+		_, _ = fmt.Fprintf(app.Stdout, "Building %s (%s) with core's own modules and modules %v\n", tag, ref, modules)
+	case src.core:
 		_, _ = fmt.Fprintf(app.Stdout, "Building %s (%s) with core's own modules\n", tag, ref)
-	} else {
-		_, _ = fmt.Fprintf(app.Stdout, "Building %s (%s) with site %s and modules %v\n", tag, ref, commit, modules)
+	default:
+		_, _ = fmt.Fprintf(app.Stdout, "Building %s (%s) with site %s and modules %v\n", tag, ref, src.commit, modules)
 	}
 	for _, step := range []sitectl.Cmd{
 		{Name: "make", Dir: core, Args: []string{"assets"}},

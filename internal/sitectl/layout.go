@@ -1,0 +1,501 @@
+// Copyright (c) 2025-2026 Oleg Ivanchenko
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package sitectl
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// A layout says which sites run the shared file bin/<Name>; every other site
+// has its own track. Layout moves a migrated server to a chosen layout:
+// "separate" gives every site its own track, "shared" puts every site on the
+// shared file except those named with Pin. A site leaves the shared file
+// without a restart. A site joins it without one when it runs the shared
+// release's bytes; otherwise it restarts onto them first, and so do the
+// sites on the shared file when a new release becomes the shared file.
+// Restarts happen only with Restart, after a database snapshot and behind
+// the health gate.
+
+// LayoutOpts selects the layout and how to reach it.
+type LayoutOpts struct {
+	Target     string              // "separate" or "shared"
+	Pin        []string            // with "shared": sites that keep or get their own track
+	SharedFrom string              // site whose running executable becomes the shared release
+	Required   map[string][]string // a site's required modules instead of the recorded ones
+	Restart    bool                // allow the restarts the layout needs
+	Plan       bool                // print the plan and change nothing
+}
+
+// layoutSite is one site as Layout sees it.
+type layoutSite struct {
+	site     Site
+	managed  string   // "shared" or "own"
+	digest   string   // SHA-256 of what it runs
+	required []string // what it requires: its own policy, or the shared policy's entry
+	file     string   // the file its launch resolves to now
+	// unfinished: a share or pin stopped with the site on the shared file
+	// and its own policy left behind; Layout finishes the share first.
+	unfinished bool
+}
+
+// layoutPlan is what Layout does, in order.
+type layoutPlan struct {
+	sites    []*layoutSite
+	leave    []*layoutSite       // shared -> own track, no restart
+	join     []*layoutSite       // own track -> shared file
+	stay     []*layoutSite       // remain where they are
+	required map[string][]string // final requirement of every site on the shared file
+	source   string              // file that becomes the shared release; "" keeps the current one
+	digest   string              // the shared release's digest afterwards
+	sharedBy string              // the site whose executable it is, for messages
+	restart  []*layoutSite       // sites on the shared file restarted onto the new release
+	restarts []string            // every site that restarts
+}
+
+// Layout moves the server to the layout o names.
+func (a *App) Layout(ctx context.Context, o LayoutOpts) error {
+	if o.Plan {
+		sites, err := a.surveyLayout(ctx)
+		if err != nil {
+			return err
+		}
+		current, err := a.currentShared()
+		if err != nil {
+			return err
+		}
+		p, err := a.planLayout(sites, o, current)
+		if err != nil {
+			return err
+		}
+		a.printLayout(p, o, true)
+		return a.checkRestartLogs(ctx, p)
+	}
+	return a.WithDeployLock(func() error {
+		if err := a.systemctl(ctx, "daemon-reload"); err != nil {
+			return err
+		}
+		return a.layout(ctx, o)
+	})
+}
+
+// layout is Layout inside the deployment lock.
+func (a *App) layout(ctx context.Context, o LayoutOpts) error {
+	sites, err := a.surveyLayout(ctx)
+	if err != nil {
+		return err
+	}
+	current, err := a.currentShared()
+	if err != nil {
+		return err
+	}
+	p, err := a.planLayout(sites, o, current)
+	if err != nil {
+		return err
+	}
+	a.printLayout(p, o, false)
+	if len(p.restarts) > 0 && !o.Restart {
+		return fmt.Errorf("this layout restarts %s; run it again with --restart", strings.Join(p.restarts, ", "))
+	}
+	if err := a.checkRestartLogs(ctx, p); err != nil {
+		return err
+	}
+	return a.applyLayout(ctx, p)
+}
+
+// checkRestartLogs holds the sites a layout restarts to a deploy's rule:
+// systemd opens a unit's output as root at its start, so it must go to the
+// root-owned log directory, not into the site's tree.
+func (a *App) checkRestartLogs(ctx context.Context, p *layoutPlan) error {
+	var errs []error
+	for _, s := range p.sites {
+		if slices.Contains(p.restarts, s.site.ID) {
+			errs = append(errs, a.checkSiteLog(ctx, s.site))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// surveyLayout reads every site of a migrated server.
+func (a *App) surveyLayout(ctx context.Context) ([]*layoutSite, error) {
+	registered, err := a.Sites()
+	if err != nil {
+		return nil, err
+	}
+	shared, err := a.readSharedPolicy()
+	if err != nil {
+		return nil, err
+	}
+	var sites []*layoutSite
+	var errs []error
+	for _, site := range registered {
+		g, err := a.surveySite(ctx, site)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		switch {
+		case g.restart && g.managed != "shared":
+			errs = append(errs, fmt.Errorf("%s: an earlier pin stopped halfway; run %s migrate to finish it", site.ID, filepath.Base(a.ctl())))
+			continue
+		case g.managed == "":
+			errs = append(errs, fmt.Errorf("%s has no managed launch; run %s migrate first", site.ID, filepath.Base(a.ctl())))
+			continue
+		}
+		s := &layoutSite{site: site, managed: g.managed, digest: g.digest, unfinished: g.restart}
+		if g.managed == "own" || g.restart {
+			track, err := a.track(site)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			s.required = track.required
+		}
+		if g.managed == "shared" {
+			s.required = unionModules(s.required, shared[site.ID])
+		}
+		if s.file, err = filepath.EvalSymlinks(g.launch); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		sites = append(sites, s)
+	}
+	return sites, errors.Join(errs...)
+}
+
+// sharedRelease is the shared release a layout starts from: its digest and
+// file, or none.
+type sharedRelease struct{ digest, file string }
+
+// currentShared returns the release bin/<Name> links to, if any.
+func (a *App) currentShared() (sharedRelease, error) {
+	info, err := os.Lstat(a.binary())
+	if errors.Is(err, os.ErrNotExist) || err == nil && info.Mode()&os.ModeSymlink == 0 {
+		return sharedRelease{}, nil
+	}
+	if err != nil {
+		return sharedRelease{}, err
+	}
+	file, err := filepath.EvalSymlinks(a.binary())
+	if err != nil {
+		return sharedRelease{}, err
+	}
+	digest, err := fileSHA256(file)
+	return sharedRelease{digest: digest, file: file}, err
+}
+
+// planLayout decides what moves where; it changes nothing.
+func (a *App) planLayout(sites []*layoutSite, o LayoutOpts, current sharedRelease) (*layoutPlan, error) {
+	known := func(id string) *layoutSite {
+		for _, s := range sites {
+			if s.site.ID == id {
+				return s
+			}
+		}
+		return nil
+	}
+	switch o.Target {
+	case "separate":
+		if len(o.Pin) > 0 || o.SharedFrom != "" {
+			return nil, errors.New("layout separate takes no --pin and no --shared-from: every site gets its own track")
+		}
+	case "shared":
+	default:
+		return nil, fmt.Errorf("unknown layout %q: want separate or shared", o.Target)
+	}
+	for _, id := range o.Pin {
+		if known(id) == nil {
+			return nil, fmt.Errorf("--pin %s: no such site", id)
+		}
+	}
+	if o.SharedFrom != "" && known(o.SharedFrom) == nil {
+		return nil, fmt.Errorf("--shared-from %s: no such site", o.SharedFrom)
+	}
+	own := func(s *layoutSite) bool { return o.Target == "separate" || slices.Contains(o.Pin, s.site.ID) }
+	for id, names := range o.Required {
+		s := known(id)
+		if s == nil {
+			return nil, fmt.Errorf("--require-module %s: no such site", id)
+		}
+		if err := validateModuleNames(names); err != nil {
+			return nil, err
+		}
+		if s.managed == "own" && !slices.Equal(normalModules(names), s.required) {
+			return nil, fmt.Errorf("--require-module %s: it has its own track requiring %v; change that with site pin", id, s.required)
+		}
+	}
+	requirement := func(s *layoutSite) []string {
+		if names, ok := o.Required[s.site.ID]; ok {
+			return normalModules(names)
+		}
+		return s.required
+	}
+
+	p := &layoutPlan{sites: sites, required: map[string][]string{}}
+	var target []*layoutSite
+	for _, s := range sites {
+		switch {
+		case own(s) && s.managed == "shared":
+			s.required = requirement(s)
+			p.leave = append(p.leave, s)
+		case own(s):
+			p.stay = append(p.stay, s)
+		default:
+			target = append(target, s)
+			if s.managed == "own" {
+				p.join = append(p.join, s)
+			} else {
+				p.stay = append(p.stay, s)
+			}
+			p.required[s.site.ID] = requirement(s)
+		}
+	}
+	// A leaving site keeps running what it runs, adopted from bin/<Name>:
+	// that must be the shared release's bytes.
+	var errs []error
+	for _, s := range p.leave {
+		if s.digest != current.digest {
+			errs = append(errs, fmt.Errorf("%s runs %s, not the shared release: restart it before it leaves the shared file", s.site.ID, s.digest[:8]))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	if len(target) == 0 {
+		return p, nil
+	}
+
+	file := ""
+	switch {
+	case o.SharedFrom != "":
+		from := known(o.SharedFrom)
+		sum, err := fileSHA256(from.file)
+		if err != nil {
+			return nil, err
+		}
+		if sum != from.digest {
+			return nil, fmt.Errorf("--shared-from %s: it does not run what it launches (%s, runs %s); restart it first", from.site.ID, sum[:8], from.digest[:8])
+		}
+		file, p.digest, p.sharedBy = from.file, from.digest, from.site.ID
+	case current.digest != "":
+		file, p.digest = current.file, current.digest
+	default:
+		return nil, errors.New("there is no shared release yet: name the site whose executable becomes it with --shared-from")
+	}
+	if p.digest != current.digest {
+		p.source = file
+	}
+	check := releaseTrack{required: unionModules(mapValues(p.required)...)}
+	if err := a.verifyRequired(check, file); err != nil {
+		return nil, fmt.Errorf("the shared release would lack what its sites require: %w", err)
+	}
+	for _, s := range p.join {
+		if _, mixed, err := a.launchDropIns(s.site); err != nil {
+			errs = append(errs, err)
+		} else if len(mixed) > 0 {
+			errs = append(errs, fmt.Errorf("%s: %s set ExecStart along with other settings; move ExecStart into a drop-in of its own", s.site.ID, strings.Join(mixed, ", ")))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	// A site on the shared file that runs other bytes would start the
+	// shared release unchecked at its next start: it restarts now.
+	for _, s := range target {
+		if s.digest != p.digest {
+			if s.managed == "shared" {
+				p.restart = append(p.restart, s)
+			}
+			p.restarts = append(p.restarts, s.site.ID)
+		}
+	}
+	return p, nil
+}
+
+// applyLayout carries out a plan inside the deployment lock.
+func (a *App) applyLayout(ctx context.Context, p *layoutPlan) error {
+	for _, s := range p.sites {
+		if s.unfinished {
+			if err := a.shareSite(ctx, s.site); err != nil {
+				return err
+			}
+		}
+		// An entry of a site on its own track holds the shared file back
+		// for nothing: a pin stopped before it cleared it.
+		if s.managed == "own" {
+			if err := a.setSharedRequirement(s.site.ID, nil); err != nil {
+				return err
+			}
+		}
+	}
+	for _, s := range p.leave {
+		if err := a.pinCarrying(ctx, s.site, s.required); err != nil {
+			return err
+		}
+		if err := a.moveSiteLog(ctx, s.site); err != nil {
+			return err
+		}
+	}
+	// What the sites already on the shared file require guards the switch.
+	for _, s := range p.stay {
+		if names, ok := p.required[s.site.ID]; ok {
+			if err := a.setSharedRequirement(s.site.ID, names); err != nil {
+				return err
+			}
+		}
+	}
+	if p.source != "" || len(p.restart) > 0 {
+		if err := a.placeSharedRelease(ctx, p); err != nil {
+			return err
+		}
+	}
+	for _, s := range p.join {
+		if s.digest != p.digest {
+			if err := a.restartOntoShared(ctx, s, p); err != nil {
+				return err
+			}
+		}
+		if err := a.shareSite(ctx, s.site); err != nil {
+			return err
+		}
+	}
+	var errs []error
+	for _, s := range p.sites {
+		errs = append(errs, a.CheckReleaseTargets(ctx, []Site{s.site}, ""))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	group, err := a.SharedGroup(ctx)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for _, site := range group {
+		ids = append(ids, site.ID)
+	}
+	switch {
+	case len(ids) == 0:
+		a.logf("Layout separate: every site has its own track.")
+	default:
+		a.logf("Layout shared: %s run %s, release %s.", strings.Join(ids, ", "), a.binary(), a.Current())
+	}
+	return nil
+}
+
+// placeSharedRelease makes the plan's executable the shared release. The
+// sites on the shared file that run other bytes restart onto it; the rest
+// already run it.
+func (a *App) placeSharedRelease(ctx context.Context, p *layoutPlan) error {
+	release, err := a.sharedReleaseOf(p.digest, p.source)
+	if err != nil {
+		return err
+	}
+	if len(p.restart) == 0 {
+		if err := a.switchTo(release); err != nil {
+			return err
+		}
+		a.logf("%s is now release %s, what %s runs", a.binary(), release, p.sharedBy)
+		return nil
+	}
+	track, err := a.loadedSharedTrack()
+	if err != nil {
+		return err
+	}
+	track.required = unionModules(mapValues(p.required)...)
+	var sites []Site
+	for _, s := range p.restart {
+		sites = append(sites, s.site)
+	}
+	return a.activateTrack(ctx, track, release, sites)
+}
+
+// restartOntoShared restarts a site on its own track onto the shared
+// release's bytes, so it can then join the shared file without a restart.
+// A failed start is left as any failed deploy on its track: rollback goes
+// back.
+func (a *App) restartOntoShared(ctx context.Context, s *layoutSite, p *layoutPlan) error {
+	source, err := filepath.EvalSymlinks(a.binary())
+	if err != nil {
+		return err
+	}
+	if sum, err := fileSHA256(source); err != nil || sum != p.digest {
+		return errors.Join(err, fmt.Errorf("%s is not the planned release %s", a.binary(), p.digest[:8]))
+	}
+	track, err := a.track(s.site)
+	if err != nil {
+		return err
+	}
+	release := a.releaseID(p.digest)
+	binary := track.binary(release, a.Name)
+	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+		return err
+	}
+	if err := linkOnce(source, binary); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(filepath.Join(filepath.Dir(binary), "sha256"), []byte(p.digest+"\n"), 0o644); err != nil {
+		return err
+	}
+	if err := errors.Join(syncDir(filepath.Dir(binary)), syncDir(track.dir)); err != nil {
+		return err
+	}
+	return a.activateTrack(ctx, track, release, []Site{s.site})
+}
+
+func (a *App) printLayout(p *layoutPlan, o LayoutOpts, plan bool) {
+	if plan {
+		a.logf("Layout plan (nothing changes until you run it without --plan):")
+	}
+	restarting := func(s *layoutSite) bool { return slices.Contains(p.restarts, s.site.ID) }
+	for _, s := range p.sites {
+		var what string
+		switch {
+		case slices.Contains(p.leave, s):
+			what = fmt.Sprintf("leaves the shared file for its own track, requiring modules %v", s.required)
+		case slices.Contains(p.join, s) && restarting(s):
+			what = fmt.Sprintf("restarts onto %s on its own track, then joins the shared file", p.digest[:8])
+		case slices.Contains(p.join, s):
+			what = "joins the shared file"
+		case s.managed == "shared" && restarting(s):
+			what = fmt.Sprintf("restarts onto the new shared release %s", p.digest[:8])
+		case s.managed == "shared":
+			what = "stays on the shared file"
+		default:
+			what = fmt.Sprintf("keeps its own track, requiring modules %v", s.required)
+		}
+		if names := p.required[s.site.ID]; len(names) > 0 && s.managed == "shared" {
+			what += fmt.Sprintf(", requiring modules %v", names)
+		}
+		if s.unfinished {
+			what += "; finishes a share that stopped halfway"
+		}
+		a.logf("  %-20s runs %s: %s", s.site.ID, s.digest[:8], what)
+	}
+	if p.source != "" {
+		a.logf("  %s becomes %s, what %s runs", a.binary(), p.digest[:8], p.sharedBy)
+	}
+	switch {
+	case len(p.restarts) == 0:
+		a.logf("  No site restarts.")
+	case o.Restart:
+		a.logf("  Restarts %s, each after a database snapshot and behind the health check.", strings.Join(p.restarts, ", "))
+	default:
+		a.logf("  Restarts %s, each after a database snapshot and behind the health check: needs --restart.", strings.Join(p.restarts, ", "))
+	}
+}
+
+func mapValues(m map[string][]string) [][]string {
+	var values [][]string
+	for _, key := range slices.Sorted(maps.Keys(m)) {
+		values = append(values, m[key])
+	}
+	return values
+}

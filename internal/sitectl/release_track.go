@@ -18,7 +18,7 @@ import (
 )
 
 // DeployProtocol is the reply a client requires before sending uploads.
-const DeployProtocol = "ocmsctl-release-v1"
+const DeployProtocol = "ocmsctl-release-v2"
 
 var (
 	ErrDeployBusy = errors.New("another deployment or service operation is running")
@@ -53,7 +53,7 @@ func (a *App) track(site Site) (releaseTrack, error) {
 	t := a.siteTrack(site)
 	data, err := os.ReadFile(t.policy())
 	if errors.Is(err, os.ErrNotExist) {
-		return a.sharedTrack(), nil
+		return a.loadedSharedTrack()
 	}
 	if err != nil {
 		return t, err
@@ -83,20 +83,22 @@ func (a *App) verifyRequired(track releaseTrack, binary string) error {
 	return a.VerifyModules(binary, track.required)
 }
 
+// verifyReleaseArtifact checks an installed release before it becomes
+// current again: a site track's against the checksum recorded at install,
+// either track's against its module policy.
 func (a *App) verifyReleaseArtifact(track releaseTrack, binary string) error {
-	if track.site == nil {
-		return nil
-	}
-	expected, err := os.ReadFile(filepath.Join(filepath.Dir(binary), "sha256"))
-	if err != nil {
-		return err
-	}
-	actual, err := fileSHA256(binary)
-	if err != nil {
-		return err
-	}
-	if actual != strings.TrimSpace(string(expected)) {
-		return fmt.Errorf("retained release checksum changed: %s", binary)
+	if track.site != nil {
+		expected, err := os.ReadFile(filepath.Join(filepath.Dir(binary), "sha256"))
+		if err != nil {
+			return err
+		}
+		actual, err := fileSHA256(binary)
+		if err != nil {
+			return err
+		}
+		if actual != strings.TrimSpace(string(expected)) {
+			return fmt.Errorf("retained release checksum changed: %s", binary)
+		}
 	}
 	return a.verifyRequired(track, binary)
 }
@@ -190,7 +192,10 @@ func (a *App) CheckReleaseTargets(ctx context.Context, sites []Site, mode string
 }
 
 func (a *App) releaseTargets(ctx context.Context, sites []Site, mode string) (releaseTrack, error) {
-	selected := a.sharedTrack()
+	selected, err := a.loadedSharedTrack()
+	if err != nil {
+		return selected, err
+	}
 	var rejected []error
 	for _, site := range sites {
 		t, err := a.track(site)
@@ -251,16 +256,33 @@ func (a *App) PinSite(ctx context.Context, site Site, required []string) error {
 	if err := validateModuleNames(required); err != nil {
 		return err
 	}
-	slices.Sort(required)
-	required = slices.Compact(required)
 	return a.WithDeployLock(func() error {
-		if err := a.pinSite(ctx, site, required); err != nil {
+		if err := a.pinCarrying(ctx, site, required); err != nil {
 			return err
 		}
 		// Also for a site pinned already: the managed launch and its
 		// output move together, from the next start on.
 		return a.moveSiteLog(ctx, site)
 	})
+}
+
+// pinCarrying gives a site its own track. A site leaving the shared file
+// takes what the shared policy records for it, unless required names
+// modules; the shared policy then forgets it.
+func (a *App) pinCarrying(ctx context.Context, site Site, required []string) error {
+	current, err := a.track(site)
+	if err != nil {
+		return err
+	}
+	if len(required) == 0 && current.site == nil {
+		if required, err = a.sharedRequirement(site.ID); err != nil {
+			return err
+		}
+	}
+	if err := a.pinSite(ctx, site, normalModules(required)); err != nil {
+		return err
+	}
+	return a.setSharedRequirement(site.ID, nil)
 }
 
 func (a *App) pinSite(ctx context.Context, site Site, required []string) error {
@@ -272,7 +294,7 @@ func (a *App) pinSite(ctx context.Context, site Site, required []string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.sameExecutable(pid, configured); err != nil {
+	if err := a.runsBytesOf(pid, configured); err != nil {
 		return fmt.Errorf("cannot adopt %s: %w", site.ID, err)
 	}
 
@@ -314,7 +336,7 @@ func (a *App) pinSite(ctx context.Context, site Site, required []string) error {
 	if err := os.Link(source, adopted); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	if err := a.sameExecutable(pid, adopted); err != nil {
+	if err := a.runsBytesOf(pid, adopted); err != nil {
 		return err
 	}
 	if err := writeFileAtomic(filepath.Join(filepath.Dir(adopted), "sha256"), []byte(digest+"\n"), 0o644); err != nil {
@@ -375,7 +397,27 @@ func (a *App) confirmAdoption(ctx context.Context, site Site, expected string, p
 	if launch != expected || now != pid {
 		return fmt.Errorf("%s changed process or a systemd override still controls ExecStart", site.ID)
 	}
-	return a.sameExecutable(now, expected)
+	return a.runsBytesOf(now, expected)
+}
+
+// runsBytesOf requires the process to run path's file, or a root-owned
+// file with the same bytes: a site that joined the shared file without a
+// restart still runs its own track's copy of the shared release.
+func (a *App) runsBytesOf(pid int, path string) error {
+	err := a.sameExecutable(pid, path)
+	if err == nil || pid == 0 {
+		return err
+	}
+	proc := a.procExecutable(pid)
+	if checkRootFile(proc) != nil {
+		return err
+	}
+	running, runErr := fileSHA256(proc)
+	want, wantErr := fileSHA256(path)
+	if runErr != nil || wantErr != nil || running != want {
+		return err
+	}
+	return nil
 }
 
 func (a *App) LaunchStatus(ctx context.Context, site Site) error {

@@ -90,7 +90,7 @@ func TestEveryDeployTargetGetsASnapshot(t *testing.T) {
 		}
 	}
 	before := snapshotsOf(t, env, a)
-	if err := env.Rollback(ctx, releases[0], []Site{a, b}); err != nil {
+	if err := env.Rollback(ctx, releases[0], []Site{a, b, fresh}); err != nil {
 		t.Fatal(err)
 	}
 	after := snapshotsOf(t, env, a)
@@ -109,7 +109,7 @@ func TestEveryDeployTargetGetsASnapshot(t *testing.T) {
 	}
 	current, calls := env.Current(), len(env.host.systemctlCalls())
 	env.now = env.now.Add(time.Minute)
-	if err := env.install(t, "broken", a, b); err == nil || !strings.Contains(err.Error(), "b: database snapshot") {
+	if err := env.install(t, "broken", a, b, fresh); err == nil || !strings.Contains(err.Error(), "b: database snapshot") {
 		t.Fatalf("deploy over an unreadable database: %v", err)
 	}
 	if env.Current() != current || len(env.host.systemctlCalls()) != calls {

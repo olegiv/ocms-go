@@ -402,6 +402,52 @@ func TestDeployInstallsOverSSHAndRestartsBehindTheHealthGate(t *testing.T) {
 	}
 }
 
+// TestDeployToTheSharedSites: --shared-sites names every site on the shared
+// file, as the server sees it, and a deploy to some of them is refused.
+func TestDeployToTheSharedSites(t *testing.T) {
+	w := newWorld(t)
+	w.addSite(t)
+	health := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(health.Close)
+	u, err := url.Parse(health.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(w.server.SitesBase, "example.org"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), w.server, []string{"site", "add", "example.org", me.Username, "--port", u.Port()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	chdirTemp(t)
+	if err := os.MkdirAll("bin", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("bin/ocms-linux-amd64", []byte("\x7fELFshared build"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.systemctl = nil
+	err = run(context.Background(), w.local, []string{"deploy", "root@server", "example_com", "--no-build"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "also runs example_org") || len(w.systemctl) != 0 {
+		t.Fatalf("deploy to part of the shared file: %v, systemctl %v", err, w.systemctl)
+	}
+	if err := run(context.Background(), w.local, []string{"deploy", "root@server", "--shared-sites", "--no-build"}, nil); err != nil {
+		t.Fatalf("%v\n%s", err, w.out.String())
+	}
+	for _, unit := range []string{"ocms@example_com", "ocms@example_org"} {
+		if !slices.Contains(w.systemctl, "start "+unit) {
+			t.Errorf("%s did not restart: %v", unit, w.systemctl)
+		}
+	}
+	if err := run(context.Background(), w.local, []string{"deploy", "root@server", "--shared-sites", "example_com"}, nil); err == nil {
+		t.Error("--shared-sites with a named site was accepted")
+	}
+}
+
 // The real scrub policy must clear what a development copy must not carry.
 func TestPullDeliversAScrubbedSnapshot(t *testing.T) {
 	w := newWorld(t)

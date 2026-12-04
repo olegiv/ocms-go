@@ -1,4 +1,4 @@
-.PHONY: build-ctl deploy server-setup server-migrate pull
+.PHONY: build-ctl deploy server-setup server-migrate server-layout pull
 .PHONY: run stop restart build build-prod build-linux-amd64 build-linux-arm64 build-darwin-arm64 build-all-platforms test coverage coverage-html clean clean-db migrate-up migrate-down migrate-status migrate-create assets dev sqlc templ commit-prepare commit-do code-quality security-audit commit-prepare-local commit-do-local code-quality-local security-audit-local install-hooks install-git-guard install-test-gate check-no-absolute-paths
 
 # Build variables
@@ -167,20 +167,33 @@ build-ctl:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(SERVER_ARCH) $(GO) build -ldflags="-s -w" -trimpath -o "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)" ./cmd/ocmsctl
 
 # Build, upload, install and restart the sites behind a health check.
-# Usage: make deploy HOST=root@server.example.com SITES="site1 site2" [RELEASE=vX.Y.Z] [DEPLOY_OPTS=--themes]
+# SITES=--shared-sites names every site on the shared file; with RELEASE,
+# MODULES_FROM="../site-repo ..." adds those checkouts' committed modules.
+# Usage: make deploy HOST=root@server.example.com SITES="site1 site2" [RELEASE=vX.Y.Z [MODULES_FROM=DIR...]] [DEPLOY_OPTS=--themes]
 deploy: build-ctl
 	"$(BUILD_DIR)/ocmsctl" deploy $(HOST) $(SITES) --arch $(SERVER_ARCH) \
-		$(if $(strip $(RELEASE)),--release "$(RELEASE)",--binary "$(BUILD_DIR)/$(BINARY_NAME)-linux-$(SERVER_ARCH)") $(DEPLOY_OPTS)
+		$(if $(strip $(RELEASE)),--release "$(RELEASE)" $(foreach dir,$(MODULES_FROM),--modules-from "$(dir)"),--binary "$(BUILD_DIR)/$(BINARY_NAME)-linux-$(SERVER_ARCH)") $(DEPLOY_OPTS)
 
 # Install or update ocmsctl on a server and prepare it (unit, cron, logrotate).
 # Usage: make server-setup HOST=root@server.example.com
 server-setup: build-ctl
 	"$(BUILD_DIR)/ocmsctl" bootstrap $(HOST) --arch $(SERVER_ARCH) --ctl "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)"
 
-# Move a server the shell scripts set up onto ocmsctl; nothing restarts.
-# Usage: make server-migrate HOST=root@server.example.com [MIGRATE_OPTS=--plan]
+# Move a server the shell scripts set up onto ocmsctl; the adoption restarts
+# nothing. LAYOUT=separate|shared then moves it to that layout (see
+# server-layout); its restarts need MIGRATE_OPTS=--restart.
+# Usage: make server-migrate HOST=root@server.example.com [LAYOUT=… [PIN="site…"] [SHARED_FROM=site]] [MIGRATE_OPTS="--plan --require-module site:module"]
 server-migrate: build-ctl
-	"$(BUILD_DIR)/ocmsctl" migrate $(HOST) --arch $(SERVER_ARCH) --ctl "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)" $(MIGRATE_OPTS)
+	"$(BUILD_DIR)/ocmsctl" migrate $(HOST) --arch $(SERVER_ARCH) --ctl "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)" \
+		$(if $(strip $(LAYOUT)),--layout $(LAYOUT)) $(foreach site,$(PIN),--pin $(site)) $(if $(strip $(SHARED_FROM)),--shared-from $(SHARED_FROM)) $(MIGRATE_OPTS)
+
+# Move a migrated server to a layout: separate (every site its own track) or
+# shared (every site but the PIN ones on one shared file, the executable
+# SHARED_FROM runs if named). Restarts need LAYOUT_OPTS=--restart.
+# Usage: make server-layout HOST=root@server.example.com LAYOUT=separate|shared [PIN="site…"] [SHARED_FROM=site] [LAYOUT_OPTS="--plan|--restart"]
+server-layout: build-ctl
+	"$(BUILD_DIR)/ocmsctl" layout $(HOST) $(LAYOUT) --arch $(SERVER_ARCH) --ctl "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)" \
+		$(foreach site,$(PIN),--pin $(site)) $(if $(strip $(SHARED_FROM)),--shared-from $(SHARED_FROM)) $(LAYOUT_OPTS)
 
 # Copy a scrubbed production snapshot into this checkout.
 # Usage: make pull HOST=root@server.example.com SITE=site1 [PULL_OPTS=--no-logs]

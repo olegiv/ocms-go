@@ -56,6 +56,8 @@ so retries preserve the last working binary.
 /opt/ocms/bin/ocms -> ../releases/<release>/ocms    current release (symlink)
 /opt/ocms/bin/ocmsctl                               this tool
 /opt/ocms/releases/<release>/ocms                   retained releases
+/opt/ocms/policy.json                               modules the shared file must carry,
+                                                    per site on it (see layouts)
 /opt/ocms/site-releases/<site>/                     a site's own track (site pin) and,
                                                     for every site, backups/: database
                                                     snapshots from before each release
@@ -208,20 +210,27 @@ include core/site.mk
 
 ```bash
 make deploy                        # binary
-make deploy DEPLOY_OPTS=--themes   # binary and custom/themes
+make deploy DEPLOY_OPTS=--themes   # binary and custom/themes (a site alone on its track or the shared file)
+make deploy DEPLOY_OPTS=--themes-only   # custom/themes and restart, any layout
 make deploy RELEASE=v0.33.0 DEPLOY_OPTS=--build-only
 ```
 
-`--dry-run` is supported by the local `bootstrap`, `deploy` and `pull` commands.
-Server commands reject it before changing anything. Deploy requires named sites
-or `--all`.
+A binary deploy reaches the site's track. When several sites share the shared
+file, name them all (`DEPLOY_SITES=--shared-sites`), or deploy them from core:
+see [layouts](#layouts).
+
+`--dry-run` is supported by the local `bootstrap`, `deploy`, `pull`, `migrate`
+and `layout` commands. Server commands reject it before changing anything.
+Deploy requires named sites, `--all` or `--shared-sites` (every site on the
+shared file).
 
 Or call the tool directly (`make build-ctl` builds `bin/ocmsctl`):
 
 ```bash
 ocmsctl deploy root@server example_com blog_example_com
 ocmsctl deploy root@server --all                       # every registered site
-ocmsctl deploy root@server example_com --themes        # also replace its themes
+ocmsctl deploy root@server --shared-sites              # every site on the shared file
+ocmsctl deploy root@server example_com --themes        # also replace its themes (one site)
 ocmsctl deploy root@server example_com --themes-only   # themes and restart, no binary
 ocmsctl deploy root@server example_com --no-build --binary ocms   # a release download
 ocmsctl deploy root@server example_com --release v0.33.0   # build that core tag
@@ -248,10 +257,12 @@ on one or the other. Afterwards, move a single site with:
 ```
 
 `site share` requires the site to run the shared release's bytes already,
-so its next start runs what runs now: deploy that release to it first.
+so its next start runs what runs now: deploy that release to it first. To move
+several sites at once, use [layouts](#layouts).
 
-Adoption verifies the configured file is the same inode the process is using,
-checks all required modules, and records a checksum. It gives systemd one
+Adoption verifies that the configured file is the inode the process uses, or a
+root-owned file with the same bytes (a site that joined the shared file
+without a restart), checks all required modules, and records a checksum. It gives systemd one
 managed drop-in that points at the scoped executable and verifies the PID
 after daemon reload. It also moves the unit's output out of the site's
 directory, where a legacy override often sends it, into
@@ -273,14 +284,66 @@ custom module tests. Install the Go, templ and Node toolchain required by the
 chosen tag first. `DEPLOY_OPTS=--build-only` runs the actual build and checks
 without SSH. `DEPLOY_OPTS=--dry-run` prints the command plan.
 
-From the core checkout, `--release TAG` builds the tag with core's own modules
-only, for any named sites on their own tracks.
+From the core checkout, `--release TAG` builds the tag with core's own
+modules, for the named sites on whichever track each one is. Add
+`--modules-from <site checkout>` (repeatable; `MODULES_FROM=` in `make deploy`)
+to build in those checkouts' committed `custom/modules` too: that is how one
+exact tag becomes a shared file for a site with modules. A module name may come
+from one checkout only.
 
 Scoped deployments check the server's module policy against the ELF artifact
 before activation, including a prebuilt upload given with `--no-build`. Like
 shared ones, they snapshot the database, then switch and restart the named
 service. Successful activation checks readiness and the actual running
 executable. Use a separate `--themes-only` deploy for the site's themes.
+
+### Layouts
+
+A layout says which sites run the shared file `/opt/ocms/bin/ocms`; every
+other site has its own track. `ocmsctl layout` moves a migrated server to any
+of these, and back:
+
+| Layout | Move there | Deploy |
+|---|---|---|
+| Every site on its own | `make server-layout HOST=root@server LAYOUT=separate` | each site from its repository: `make deploy RELEASE=vX.Y.Z` |
+| One site on its own, the others together | `make server-layout HOST=root@server LAYOUT=shared PIN=tunisie_ru` | tunisie_ru from its repository; the others from core: `make deploy HOST=root@server SITES=--shared-sites RELEASE=vX.Y.Z` |
+| All sites on one shared file | `make server-layout HOST=root@server LAYOUT=shared SHARED_FROM=tunisie_ru LAYOUT_OPTS=--restart` | from core: `make deploy HOST=root@server SITES=--shared-sites RELEASE=vX.Y.Z MODULES_FROM=../ocms-go.tunisie` |
+
+`LAYOUT=shared` puts every site on the shared file except those `PIN` names
+(`--pin`, repeatable). `SHARED_FROM=<site>` (`--shared-from`) makes that
+site's running executable the shared release; without it the current shared
+release stays. `LAYOUT_OPTS=--plan` prints every move and restart and changes
+nothing. On the server: `ocmsctl layout separate|shared [--pin SITE]...
+[--shared-from SITE] [--require-module SITE:NAME]... [--restart] [--plan]`.
+
+- Leaving the shared file never restarts a site: it keeps running what it
+  runs, now on its own track.
+- A site joins the shared file without a restart when it runs the shared
+  release's bytes. Otherwise it first restarts onto them on its own track.
+- When `--shared-from` brings a new shared release, the sites already on the
+  shared file that run other bytes restart onto it together, as in a deploy.
+- Every restart comes after a database snapshot and is followed by the health
+  check, and happens only with `--restart`. Without it the command lists the
+  sites it would restart and changes nothing.
+- Every site must be running: a site that stays on its own track is adopted
+  from its process. Interrupted at any point, the command can be run again to
+  finish. A site that fails to start is left as a failed deploy leaves it:
+  start it or roll it back, then run the layout again.
+
+The shared file carries a module policy, `/opt/ocms/policy.json`: what each
+site on it requires (tunisie_ru: `weather`). A deploy, rollback or layout
+change refuses a shared release without those modules, and a rollback without
+`--to` passes over older releases that lack them. A site takes its requirement
+along when it moves between its own track and the shared file;
+`--require-module <site>:<name>` sets it.
+
+A deploy or rollback on the shared track names every site on the shared file,
+or uses `--shared-sites`. Naming some of them is refused: the others would
+start the new release at their next start, without a database snapshot or a
+health check. A stopped site whose unit launches the shared file counts too;
+the deploy starts it. For the same reason `--themes` is refused while the shared file
+serves several sites, since one checkout's themes would replace all of theirs:
+deploy the binary, then each site's themes with `--themes-only`.
 
 ### Themes
 
@@ -311,13 +374,15 @@ On the server:
 ```bash
 ocmsctl releases                           # * marks the current one
 ocmsctl releases example_com               # the named site's release track
-ocmsctl rollback --all                     # the release before the current one
+ocmsctl rollback --shared-sites            # the shared file's release before the current one
 ocmsctl rollback example_com --to 20261113T101500Z-3728df6f
 ```
 
 Rollback snapshots the named sites' databases, switches the selected track and
 restarts them behind the same health and executable checks. Use a release
-listed for that track.
+listed for that track. On the shared track, name every site on the shared file
+(`--shared-sites`, or `--all` when every site is on it); a release without the
+modules the shared policy requires is refused.
 A successful deploy keeps the newest three managed releases and any releases
 still needed by an effective unit, running process or scoped rollback pin.
 On deployment failure, inspect database compatibility and use the printed
@@ -335,6 +400,7 @@ On the server, as root:
 | `ocmsctl health <site>` | exit 0 when `/health` answers 200 |
 | `ocmsctl site log <site>...\|--all` | send the unit's output to `/var/log/ocms/<site>/ocms.log` from its next start (see the layout); the release track stays as it is |
 | `ocmsctl site pin <site>` / `site share <site>` | move a site to its own track, or back to the shared release (see [site release tracks](#site-release-tracks)) |
+| `ocmsctl layout separate\|shared [--pin SITE]... [--shared-from SITE] [--restart] [--plan]` | move every site at once (see [layouts](#layouts)) |
 | `ocmsctl logs <site> [-f] [--errors]` | the site's log file (`/var/log/ocms/<site>/ocms.log`), or the journal when it has none; `--errors`: the file `OCMS_ERROR_LOG_PATH` names. A file is read as the site user, and only a regular file |
 
 Sites run only under systemd. To debug one in the foreground, stop its unit and
@@ -571,6 +637,21 @@ It installs this `ocmsctl` (replacing the old script of that name) and runs
    cannot start a second backup. The originals stay in `/opt/ocms/pre-migration/`.
    Then it runs `init`: unit template, `/etc/cron.d/ocms`, logrotate.
 
+To end in a chosen [layout](#layouts), add `LAYOUT` (with `PIN` or
+`SHARED_FROM`):
+
+```bash
+make server-migrate HOST=root@server LAYOUT=separate
+make server-migrate HOST=root@server LAYOUT=shared PIN=tunisie_ru
+make server-migrate HOST=root@server LAYOUT=shared SHARED_FROM=tunisie_ru \
+  MIGRATE_OPTS="--require-module tunisie_ru:weather --restart"
+```
+
+The adoption still restarts nothing; then `migrate` moves the server to the
+layout. When the layout needs restarts and `--restart` is missing, it stops
+after the adoption and names the sites it would restart. `--plan` prints both
+parts.
+
 It refuses before changing anything when a registered site is stopped, a
 running unit is not in the registry, a site runs an executable that is not
 root's alone, or a site's next start would not run what runs now. Interrupted
@@ -578,8 +659,11 @@ or killed at any point, it leaves every site launching what it runs; run it
 again to finish. On a migrated server it finds everything done.
 
 Choices: `--pin <site>` gives a site its own track whatever it runs, and
-`--require-module <site>:<name>` sets that track's module policy. On the
-server itself: `ocmsctl migrate [--plan]`.
+`--require-module <site>:<name>` sets a site's module policy: its own track's,
+or its entry in the shared one. Without it, a site with its own track requires
+the modules its build has beyond the shared build's, or, when no site shares,
+beyond what every site's build has. On the server itself:
+`ocmsctl migrate [--plan] [--layout separate|shared ...]`.
 
 Afterwards, check `ocmsctl status` and `ocmsctl releases`. The hand-named
 folders in `/opt/ocms/releases/` and the old scripts in `/opt/ocms` stay

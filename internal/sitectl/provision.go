@@ -317,6 +317,10 @@ func (a *App) RemoveSite(ctx context.Context, site Site) error {
 	if err := a.unregister(site.ID); err != nil {
 		return err
 	}
+	// What it required no longer holds the shared release back.
+	if err := a.setSharedRequirement(site.ID, nil); err != nil {
+		return err
+	}
 	if err := a.writeLogrotate(); err != nil {
 		return err
 	}
