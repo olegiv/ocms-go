@@ -129,7 +129,9 @@ Environment variables are set in `fly.toml` under `[env]` (excerpt):
   OCMS_UPLOADS_DIR = '/app/data/uploads'
 ```
 
-The file also sets `OCMS_ACTIVE_THEME` (`developer`), `OCMS_SITE_URL`, and switches off the production `OCMS_REQUIRE_*` checks that need configuration the demo does not have (trusted proxies, API CIDRs, form captcha and so on). It sets `OCMS_MIGRATOR_ALLOWED_DB_HOSTS` to the unresolvable `db.invalid` to satisfy the Migrator startup audit.
+The file also sets `OCMS_ACTIVE_THEME` (`developer`), `OCMS_SITE_URL`, and switches off the production `OCMS_REQUIRE_*` checks that need configuration the demo does not have (API CIDRs, form captcha and so on). It sets `OCMS_MIGRATOR_ALLOWED_DB_HOSTS` to the unresolvable `db.invalid` to satisfy the Migrator startup audit.
+
+`OCMS_TRUSTED_PROXIES` lists Fly's proxy peer for the demo machine and the app's own public addresses, so each visitor resolves to their own IP and the production trusted-proxy check stays on. Without it every visitor shares the proxy's address: on 6 December 2026 a single Sentinel auto-ban on that address locked the whole demo out. The peer belongs to machine `7846235f2e1538`. If the machine is replaced, find the new peer with the probe procedure in [MCP staging on Fly](mcp-staging-fly.md) (section 7) and update `fly.toml`. A stale entry does not take the demo down, because Sentinel never auto-bans proxy or private addresses, but visitors share one address again.
 
 Secrets (set via `fly secrets set`):
 
@@ -146,6 +148,8 @@ Secrets (set via `fly secrets set`):
 # Deploy with database reset (re-seeds fresh content)
 ./.fly/scripts/deploy.sh --reset
 ```
+
+After deploying, the script requests the public homepage for up to a minute and fails unless it answers 200. Fly's own health checks reach the machine from another address, so they do not notice a ban that blocks visitors.
 
 ### Demo Reset
 

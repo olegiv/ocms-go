@@ -461,6 +461,17 @@ func IsRequestFromTrustedProxy(r *http.Request) bool {
 	return isTrustedProxy(remoteIP)
 }
 
+// IsTrustedProxyAddress reports whether ip, a bare IPv4 or IPv6 address, is in
+// the configured trusted-proxy list. Code holding a resolved client IP uses it
+// to recognise an address that stands for a proxy rather than for one visitor.
+func IsTrustedProxyAddress(ip string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return false
+	}
+	return isTrustedProxy(addr.Unmap())
+}
+
 type trustedProxyCtxKey struct{}
 
 // AnnotateTrustedProxy records whether the original r.RemoteAddr belongs to a

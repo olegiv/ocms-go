@@ -36,9 +36,19 @@ kill_timeout = 60
   # keeps it correct across redeploys and demo resets.
   OCMS_SITE_URL = 'https://ocms-demo.fly.dev'
   OCMS_UPLOADS_DIR = '/app/data/uploads'
+  # Fly's proxy forwards every visitor. Without trusting it, oCMS sees one
+  # address for all of them: Sentinel then auto-banned that address after a
+  # scanner hit /.env/.env and locked the whole demo out (6 December 2026).
+  # Entries: the proxy peer of machine 7846235f2e1538 (machine address
+  # 172.19.6.106; staging shows the same 172.16/172.19 pairing), then the
+  # app's dedicated IPv6 and shared IPv4, which can be the rightmost
+  # X-Forwarded-For hop (docs/mcp-staging-fly.md, section 7). The peer changes
+  # if the machine is replaced: verify it again then. A stale entry only makes
+  # visitors share one address again; Sentinel never auto-bans proxy or
+  # private addresses, so the demo stays up.
+  OCMS_TRUSTED_PROXIES = '172.16.6.106,2a09:8280:1::cf:f0e6:0,66.241.124.107'
   # Disable production security enforcement checks for demo instance
   OCMS_REQUIRE_API_ALLOWED_CIDRS = 'false'
-  OCMS_REQUIRE_TRUSTED_PROXIES = 'false'
   OCMS_REQUIRE_BLOCK_SUSPICIOUS_PAGE_HTML = 'false'
   OCMS_REQUIRE_API_KEY_SOURCE_CIDRS = 'false'
   OCMS_REQUIRE_API_KEY_EXPIRY = 'false'

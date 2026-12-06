@@ -25,6 +25,7 @@ When `OCMS_DEMO_MODE=true` is set, the following restrictions apply:
 | Cache clearing | Full access | **Blocked** |
 | Scheduler management | Full access | **Blocked** |
 | SQL execution (DB Manager) | Full access | **Blocked** |
+| Sentinel bans, auto-ban paths and whitelist (one visitor's entry would lock out the others) | Full access | **Blocked** |
 | Data export | Full access | **Blocked** |
 | Data import | Full access | **Blocked** |
 | Delete tags/categories | Allowed | **Blocked** |

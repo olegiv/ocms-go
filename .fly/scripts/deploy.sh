@@ -100,6 +100,24 @@ if [[ "$DO_RESET" == true ]]; then
     echo "==> Reset complete. Fresh seeding occurred on startup."
 fi
 
+# A deploy only counts when a visitor can load the site. Fly's health checks
+# reach the machine from a different address, so they kept passing while
+# Sentinel answered every visitor with 403 (6 December 2026).
+PUBLIC_URL="https://${APP_NAME}.fly.dev/"
+echo "==> Checking the public homepage..."
+PUBLIC_STATUS=""
+for ((attempt = 1; attempt <= 12; attempt++)); do
+    PUBLIC_STATUS=$(curl --silent --output /dev/null --max-time 10 \
+        --write-out '%{http_code}' "$PUBLIC_URL" || true)
+    [[ "$PUBLIC_STATUS" == "200" ]] && break
+    sleep 5
+done
+if [[ "$PUBLIC_STATUS" != "200" ]]; then
+    echo "ERROR: ${PUBLIC_URL} answered HTTP ${PUBLIC_STATUS:-000} after the deploy" >&2
+    echo "       A 403 'Access denied' is a Sentinel ban: check OCMS_TRUSTED_PROXIES in fly.toml." >&2
+    exit 1
+fi
+
 echo ""
 echo "==> Deployment complete!"
 echo "    App URL: https://${APP_NAME}.fly.dev"

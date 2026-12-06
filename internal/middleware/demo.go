@@ -71,6 +71,11 @@ const (
 	// RestrictionScheduler blocks scheduler management in demo mode.
 	RestrictionScheduler DemoRestriction = "scheduler"
 
+	// RestrictionSentinel blocks Sentinel bans, auto-ban paths, whitelist
+	// entries and settings in demo mode: the admin login is published, and
+	// one visitor's entry would apply to every other visitor.
+	RestrictionSentinel DemoRestriction = "sentinel"
+
 	// RestrictionTwoFactor blocks two-factor enrollment in demo mode: the
 	// seeded accounts are shared, so one visitor's authenticator would lock
 	// every other visitor out.
@@ -110,6 +115,7 @@ func DemoModeMessageDetailed(restriction DemoRestriction) string {
 		RestrictionClearCache:       "Clearing cache is disabled in demo mode",
 		RestrictionSQLExecution:     "SQL execution is disabled in demo mode",
 		RestrictionScheduler:        "Scheduler management is disabled in demo mode",
+		RestrictionSentinel:         "Sentinel is read-only in demo mode",
 		RestrictionTwoFactor:        "Two-factor authentication is disabled in demo mode",
 	}
 

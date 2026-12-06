@@ -45,7 +45,6 @@ type demoGate struct {
 // the step that was skipped when OCMS_REQUIRE_MIGRATOR_ALLOWED_DB_HOSTS landed.
 var demoGates = map[string]demoGate{
 	"OCMS_REQUIRE_FORM_CAPTCHA":                 {how: disabledInDemo},
-	"OCMS_REQUIRE_TRUSTED_PROXIES":              {how: disabledInDemo},
 	"OCMS_REQUIRE_API_ALLOWED_CIDRS":            {how: disabledInDemo},
 	"OCMS_REQUIRE_API_KEY_EXPIRY":               {how: disabledInDemo},
 	"OCMS_REQUIRE_API_KEY_SOURCE_CIDRS":         {how: disabledInDemo},
@@ -54,6 +53,13 @@ var demoGates = map[string]demoGate{
 	"OCMS_REQUIRE_BLOCK_SUSPICIOUS_PAGE_HTML":   {how: disabledInDemo},
 	"OCMS_REQUIRE_MFA":                          {how: disabledInDemo},
 
+	"OCMS_REQUIRE_TRUSTED_PROXIES": {
+		how:       satisfiedInDemo,
+		companion: "OCMS_TRUSTED_PROXIES",
+		why: "without it every visitor resolves to Fly's proxy, so one Sentinel " +
+			"auto-ban locked the whole demo out on 6 December 2026; fly.toml " +
+			"names the verified proxy peer and the app's own addresses",
+	},
 	"OCMS_REQUIRE_MIGRATOR_ALLOWED_DB_HOSTS": {
 		how:       satisfiedInDemo,
 		companion: "OCMS_MIGRATOR_ALLOWED_DB_HOSTS",

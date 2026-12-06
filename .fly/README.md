@@ -57,6 +57,7 @@ Configured in `fly.toml`:
 | `OCMS_ENV` | `production` | Production mode |
 | `OCMS_DO_SEED` | `true` | Enable demo seeding |
 | `OCMS_DEMO_MODE` | `true` | Demo mode indicator |
+| `OCMS_TRUSTED_PROXIES` | Fly proxy peer, app IPv6 and IPv4 | Resolve each visitor's own IP. The peer belongs to the machine: verify it again if the machine is replaced (see `docs/demo-deployment.md`) |
 
 ### Volumes
 
@@ -83,6 +84,10 @@ fly status
 # View logs
 fly logs
 ```
+
+The script ends by requesting the public homepage for up to a minute and
+fails unless it answers 200. Fly's health checks reach the machine from
+another address and do not notice a ban that blocks visitors.
 
 For a manual remote build, extract `git archive HEAD` into an empty directory
 and run `fly deploy` there to use the committed source and Fly configuration.

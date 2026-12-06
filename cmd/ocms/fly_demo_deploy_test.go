@@ -81,6 +81,7 @@ func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
 		{name: "reset and logs", args: []string{"--reset", "--logs"}},
 		{name: "build failure", failure: "build", want: 23},
 		{name: "archive failure", failure: "archive", want: 17},
+		{name: "public check failure", failure: "public", want: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := t.TempDir()
@@ -116,7 +117,12 @@ set -e
 # and the script must still stop before it starts Docker.
 if [ "$FAILURE" = archive ] && [ "${3:-}" = archive ]; then exit 17; fi
 `,
-				"curl":  "#!/bin/sh\nexit 0\n",
+				// The public homepage check passes unless the case fails it.
+				"curl": `#!/bin/sh
+for url do :; done
+printf '%s\n' "$url" >> "$FIXTURE/curl-calls"
+if [ "$FAILURE" = public ]; then printf 403; else printf 200; fi
+`,
 				"sleep": "#!/bin/sh\nexit 0\n",
 			})
 			cmd := exec.Command(bash, append([]string{filepath.Join(checkout, script)}, tc.args...)...) // #nosec G204 -- repository script in a disposable checkout
@@ -141,7 +147,7 @@ if [ "$FAILURE" = archive ] && [ "${3:-}" = archive ]; then exit 17; fi
 			if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
 				t.Errorf("temporary build context was left behind: %v, %v", entries, err)
 			}
-			if tc.failure != "" {
+			if tc.failure == "build" || tc.failure == "archive" {
 				requireWorkflowFileAbsent(t, filepath.Join(fixture, "fly-calls"))
 			}
 			if tc.failure == "archive" {
@@ -171,6 +177,18 @@ if [ "$FAILURE" = archive ] && [ "${3:-}" = archive ]; then exit 17; fi
 			}
 			if got := readWorkflowFile(t, filepath.Join(fixture, "deploy-config")); string(got) != "app = 'ocms-demo'\n" {
 				t.Errorf("Fly saw modified config: %q", got)
+			}
+			curls := strings.Split(strings.TrimSpace(string(readWorkflowFile(t, filepath.Join(fixture, "curl-calls")))), "\n")
+			if last := curls[len(curls)-1]; last != "https://ocms-demo.fly.dev/" {
+				t.Errorf("deploy did not end by checking the public homepage; last curl was %q", last)
+			}
+			if tc.failure == "public" {
+				if len(curls) != 12 || !strings.Contains(string(out), "answered HTTP 403") {
+					t.Errorf("failing public check: %d attempts, output:\n%s", len(curls), out)
+				}
+				if strings.Contains(string(out), "Deployment complete") {
+					t.Errorf("a failing public check still reported success:\n%s", out)
+				}
 			}
 			calls := "deploy --local-only --image ocms-test\n"
 			if reset {

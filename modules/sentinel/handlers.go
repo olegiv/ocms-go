@@ -201,6 +201,11 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 // handleBanAjax handles POST /admin/sentinel/ban - AJAX endpoint to ban an IP.
 // Returns JSON response for use from the events page.
 func (m *Module) handleBanAjax(w http.ResponseWriter, r *http.Request) {
+	if middleware.IsDemoMode() {
+		writeJSONError(w, middleware.DemoModeMessageDetailed(middleware.RestrictionSentinel), http.StatusForbidden)
+		return
+	}
+
 	user := requireUser(w, r)
 	if user == nil {
 		return
