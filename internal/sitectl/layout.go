@@ -84,7 +84,7 @@ func (a *App) Layout(ctx context.Context, o LayoutOpts) error {
 		}
 		a.markUnready(ctx, p)
 		a.printLayout(p, o, true)
-		return a.checkRestartLogs(ctx, p)
+		return a.checkLayoutUnits(ctx, p)
 	}
 	return a.WithDeployLock(func() error {
 		if err := a.systemctl(ctx, "daemon-reload"); err != nil {
@@ -113,20 +113,35 @@ func (a *App) layout(ctx context.Context, o LayoutOpts) error {
 	if len(p.restarts) > 0 && !o.Restart {
 		return fmt.Errorf("this layout restarts %s; run it again with --restart", strings.Join(p.restarts, ", "))
 	}
-	if err := a.checkRestartLogs(ctx, p); err != nil {
+	if err := a.checkLayoutUnits(ctx, p); err != nil {
 		return err
 	}
 	return a.applyLayout(ctx, p)
 }
 
-// checkRestartLogs holds the sites a layout restarts to a deploy's rule:
-// systemd opens a unit's output as root at its start, so it must go to the
-// root-owned log directory, not into the site's tree.
-func (a *App) checkRestartLogs(ctx context.Context, p *layoutPlan) error {
+// checkLayoutUnits holds every site of a layout, before anything changes,
+// to what its apply needs. A site it restarts meets a deploy's rule: systemd
+// opens a unit's output, and an environment file, as root at its start, so
+// the output goes to the root-owned log directory and there is no
+// environment file. A site the apply gives the managed drop-in (leaving,
+// joining, or finishing a share), which hands its .env to the application,
+// moves only if that changes nothing. Every other site already passes the
+// deploy checks the apply ends with on every site.
+func (a *App) checkLayoutUnits(ctx context.Context, p *layoutPlan) error {
+	converted := map[string]bool{}
+	for _, s := range slices.Concat(p.leave, p.join) {
+		converted[s.site.ID] = true
+	}
 	var errs []error
 	for _, s := range p.sites {
-		if slices.Contains(p.restarts, s.site.ID) {
+		switch {
+		case slices.Contains(p.restarts, s.site.ID):
 			errs = append(errs, a.checkSiteLog(ctx, s.site))
+		case converted[s.site.ID] || s.unfinished:
+			errs = append(errs, a.checkEnvMove(ctx, s.site))
+		default:
+			// What the apply's last step checks for every site.
+			errs = append(errs, a.CheckReleaseTargets(ctx, []Site{s.site}, ""))
 		}
 	}
 	return errors.Join(errs...)

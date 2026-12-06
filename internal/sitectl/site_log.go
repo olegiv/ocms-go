@@ -15,8 +15,10 @@ import (
 	"syscall"
 )
 
-// managedLogDropIn routes a unit's output to its site log. Like the release
-// pin's drop-in, it sorts after the drop-ins a site was set up with.
+// managedLogDropIn routes a unit's output to its site log and resets its
+// environment files (see site_env.go): what systemd would open as root on
+// the site's behalf. Like the release pin's drop-in, it sorts after the
+// drop-ins a site was set up with.
 const managedLogDropIn = "zzzzzzzzzz-managed-log.conf"
 
 // siteLog is the file a site's unit writes its output to. systemd opens it
@@ -32,6 +34,14 @@ func (a *App) siteLog(site Site) string {
 // routes the unit's output there. It is safe to run again. A running unit
 // keeps writing where it did until it next starts.
 func (a *App) ensureSiteLog(ctx context.Context, site Site, uid, gid int) error {
+	if err := a.checkLogDropIn(site); err != nil {
+		return err
+	}
+	// From the unit's next start, the application reads the site's .env
+	// itself: only if that changes nothing, checked before anything here.
+	if err := a.checkEnvMove(ctx, site); err != nil {
+		return err
+	}
 	path := a.siteLog(site)
 	if !filepath.IsAbs(a.LogDir) {
 		return fmt.Errorf("log directory %q is not an absolute path", a.LogDir)
@@ -95,30 +105,108 @@ func (a *App) ensureSiteLog(ctx context.Context, site Site, uid, gid int) error 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	config := fmt.Sprintf("# Written by %s. systemd opens this file as root, so it stays out of\n"+
-		"# the site's tree, in a directory only root can change.\n"+
-		"[Service]\nStandardOutput=append:%[2]s\nStandardError=append:%[2]s\n", filepath.Base(a.ctl()), path)
-	if err := writeFileAtomic(filepath.Join(dir, managedLogDropIn), []byte(config), 0o644); err != nil {
+	dropIn := filepath.Join(dir, managedLogDropIn)
+	// An older version's drop-in, without the reset (a plain file, checked
+	// above), is what a refusal below puts back, with its mode.
+	previous, err := os.ReadFile(dropIn) // #nosec G304 -- root's own drop-in
+	existed := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := a.systemctl(ctx, "daemon-reload"); err != nil {
+	mode := os.FileMode(0o644)
+	if existed {
+		info, err := os.Lstat(dropIn)
+		if err != nil {
+			return err
+		}
+		mode = info.Mode().Perm()
+	}
+	// Only this drop-in goes back; what ran before it stays.
+	putBack := func(cause error) error {
+		var undo error
+		if existed {
+			undo = writeFileAtomic(dropIn, previous, mode)
+		} else {
+			undo = os.Remove(dropIn)
+		}
+		if undo == nil {
+			undo = a.systemctl(ctx, "daemon-reload")
+		}
+		if undo != nil {
+			return errors.Join(cause, fmt.Errorf("putting back %s: %w; check it, then run systemctl daemon-reload", dropIn, undo))
+		}
+		return fmt.Errorf("%w; %s is back as it was (what ran before it stays)", cause, managedLogDropIn)
+	}
+	config := fmt.Sprintf("# Written by %s. systemd opens this file as root, so it stays out of\n"+
+		"# the site's tree, in a directory only root can change. It reads no\n"+
+		"# environment file as root: the application reads the site's .env.\n"+
+		"[Service]\nStandardOutput=append:%[2]s\nStandardError=append:%[2]s\nEnvironmentFile=\n", filepath.Base(a.ctl()), path)
+	if err := writeFileAtomic(dropIn, []byte(config), 0o644); err != nil {
 		return err
+	}
+	// systemd would otherwise load the drop-in at a later reload, or start
+	// the unit with it and whatever overrides it.
+	if err := a.systemctl(ctx, "daemon-reload"); err != nil {
+		return putBack(err)
 	}
 	if err := a.checkSiteLog(ctx, site); err != nil {
-		return fmt.Errorf("%w (a drop-in after %s may override it)", err, managedLogDropIn)
+		return putBack(fmt.Errorf("%w (a drop-in after %s may override it)", err, managedLogDropIn))
 	}
-	return a.writeLogrotate()
+	if err := a.writeLogrotate(); err != nil {
+		return fmt.Errorf("%s is converted, but its log rotation is not: %w", site.ID, err)
+	}
+	return nil
+}
+
+// checkLogDropIn refuses a managed log drop-in that is not a plain file, as
+// this tool writes it: a refusal puts back what it replaced, and a link
+// would come back as a copy of its target.
+func (a *App) checkLogDropIn(site Site) error {
+	path := filepath.Join(a.SystemdDir, a.unit(site.ID)+".service.d", managedLogDropIn)
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%s is not a plain file, as %s writes it: make it one, or remove it, first", path, filepath.Base(a.ctl()))
+	}
+	return nil
 }
 
 // MoveSiteLogs sends each site's output to its site log and leaves its
 // release track as it is. A running site writes there from its next start.
+// Every site is checked before any changes, against the units as systemd
+// loads them now: a conversion reloads systemd, and an edit to a unit
+// waiting for a reload would otherwise take effect unchecked.
 func (a *App) MoveSiteLogs(ctx context.Context, sites []Site) error {
+	if len(sites) == 0 {
+		return errors.New("no site to convert: name sites, or use --all")
+	}
 	return a.WithDeployLock(func() error {
+		if err := a.systemctl(ctx, "daemon-reload"); err != nil {
+			return err
+		}
+		if err := a.each(sites, func(site Site) error {
+			if _, _, err := a.siteLogOwner(site); err != nil {
+				return err
+			}
+			if err := a.checkLogDropIn(site); err != nil {
+				return err
+			}
+			if info, err := os.Lstat(a.siteLog(site)); err == nil && !info.Mode().IsRegular() {
+				return fmt.Errorf("%s is not a regular file", a.siteLog(site))
+			}
+			return a.checkEnvMove(ctx, site)
+		}); err != nil {
+			return fmt.Errorf("%w\nno site was converted", err)
+		}
 		return a.each(sites, func(site Site) error {
 			if err := a.moveSiteLog(ctx, site); err != nil {
 				return err
 			}
-			a.logf("%s: output goes to %s from its next start", site.ID, a.siteLog(site))
+			a.logf("%s: output goes to %s, and the application reads its .env itself, from its next start", site.ID, a.siteLog(site))
 			return nil
 		})
 	})
@@ -154,11 +242,15 @@ func (a *App) siteLogOwner(site Site) (uid, gid int, err error) {
 }
 
 // checkSiteLog refuses a unit that writes its output to any file but its
-// site log, or whose site log another user could swap: systemd opens that
-// file as root when the unit next starts. Output to the journal passes. It
-// checks only what the site user cannot change, so that user cannot block a
-// deploy or a rollback.
+// site log, or whose site log another user could swap, and one for which
+// systemd reads an environment file: systemd opens those files as root when
+// the unit next starts. Output to the journal passes. It checks only what
+// the site user cannot change, so that user cannot block a deploy or a
+// rollback.
 func (a *App) checkSiteLog(ctx context.Context, site Site) error {
+	if err := a.checkEnvFiles(ctx, site); err != nil {
+		return err
+	}
 	want := a.siteLog(site)
 	hint := fmt.Sprintf("use %s site log %s", filepath.Base(a.ctl()), site.ID)
 	used := false

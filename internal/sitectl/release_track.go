@@ -247,11 +247,16 @@ func (a *App) mainPID(ctx context.Context, site Site) (int, error) {
 }
 
 func (a *App) procExecutable(pid int) string {
+	return a.procFile(pid, "exe")
+}
+
+// procFile is a file of a process in /proc (ProcDir).
+func (a *App) procFile(pid int, name string) string {
 	dir := a.ProcDir
 	if dir == "" {
 		dir = "/proc"
 	}
-	return filepath.Join(dir, strconv.Itoa(pid), "exe")
+	return filepath.Join(dir, strconv.Itoa(pid), name)
 }
 
 func (a *App) sameExecutable(pid int, expected string) error {
@@ -356,6 +361,9 @@ func (a *App) PinSite(ctx context.Context, site Site, required []string) error {
 		// What systemd launches next is what it has loaded: a share that
 		// stopped before its reload left the two apart.
 		if err := a.systemctl(ctx, "daemon-reload"); err != nil {
+			return err
+		}
+		if err := a.checkEnvMove(ctx, site); err != nil {
 			return err
 		}
 		if err := a.pinCarrying(ctx, site, required); err != nil {

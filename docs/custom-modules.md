@@ -205,7 +205,7 @@ func (m *Module) AllowedEnvs() []string {
 }
 ```
 
-Each instance has its own `.env` (systemd `EnvironmentFile=`), so only the sites
+Each instance has its own `.env` (which oCMS reads from its working directory), so only the sites
 that opt in register it active. Pair it with `ActivationGuard.CheckActivation`
 to refuse a manual toggle from the admin UI elsewhere — `AllowedEnvs` only sets
 the default at first registration; after that the `modules` table wins.

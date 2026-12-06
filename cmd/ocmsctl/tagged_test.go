@@ -384,3 +384,30 @@ func TestBuiltinModulesAreCoresOwn(t *testing.T) {
 		}
 	}
 }
+
+// TestTemplatesNameNoEnvironmentFile: systemd reads a unit's environment
+// files as root, before it drops to the site user; oCMS reads the site's
+// .env itself. No unit or drop-in template may name one again.
+func TestTemplatesNameNoEnvironmentFile(t *testing.T) {
+	entries, err := os.ReadDir("templates")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join("templates", entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.SplitSeq(string(data), "\n") {
+			key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if ok && strings.TrimSpace(key) == "EnvironmentFile" && strings.TrimSpace(value) != "" {
+				t.Errorf("%s names an environment file: %s", entry.Name(), line)
+			}
+		}
+		checked++
+	}
+	if checked < 2 {
+		t.Fatalf("only %d templates read", checked)
+	}
+}

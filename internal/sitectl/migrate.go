@@ -337,6 +337,14 @@ func (a *App) surveyMigration(ctx context.Context, o MigrateOpts) (*migration, e
 	if err := a.planMigration(m, o); err != nil {
 		return nil, err
 	}
+	// Every site's unit gets the managed drop-in, which hands its .env to
+	// the application: refused here, before anything changes.
+	for _, g := range m.sites {
+		errs = append(errs, a.checkEnvMove(ctx, g.site))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
 	m.scripts = a.activeLegacyScripts()
 	return m, nil
 }
@@ -868,6 +876,9 @@ func (a *App) shareSite(ctx context.Context, site Site) error {
 	if err != nil {
 		return err
 	}
+	if err := a.checkEnvMove(ctx, site); err != nil {
+		return err
+	}
 	own, unfinished := g.managed == "own", g.restart
 	var required []string
 	if own || unfinished {
@@ -1111,6 +1122,6 @@ func (a *App) printMigration(m *migration, plan, warn bool) {
 	if warn {
 		a.logUnprotected(unprotected)
 	}
-	a.logf("  Every unit's output goes to %s/<site>/ from its next start; %s and %s take over cron.", a.LogDir, a.CronFile, a.LogrotateFile)
+	a.logf("  Every unit's output goes to %s/<site>/, and the application reads its .env itself, from its next start; %s and %s take over cron.", a.LogDir, a.CronFile, a.LogrotateFile)
 	a.logf("  No site restarts: each one's next start runs what it runs now.")
 }

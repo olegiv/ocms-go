@@ -56,6 +56,7 @@ type App struct {
 	ErrorLog   Setting // the application's error-only log; no Default: none
 	Port       Setting // port a development checkout's server listens on
 	EnvFileEnv string  // variable naming a checkout's env file instead of .env
+	EnvPrefix  string  // prefix of every variable a site's .env may set: the application's own
 	ThemesPath string  // themes directory, relative to Custom
 	ThemeFile  string  // file every theme directory holds, e.g. theme.json
 	LogsPath   string  // the site's own logs (its error log), relative to the site directory

@@ -66,8 +66,8 @@ so retries preserve the last working binary.
 /etc/ocms/sites.conf                                site registry: ID DIR USER PORT
 /etc/ocms/alert                                     optional alert hook
 /etc/systemd/system/ocms@.service                   unit template
-/etc/systemd/system/ocms@<site>.service.d/instance.conf   per-site user, directory, env file
-/etc/systemd/system/ocms@<site>.service.d/zzzzzzzzzz-managed-log.conf   unit output
+/etc/systemd/system/ocms@<site>.service.d/instance.conf   per-site user and directory
+/etc/systemd/system/ocms@<site>.service.d/zzzzzzzzzz-managed-log.conf   unit output, no environment file
 /etc/cron.d/ocms                                    nightly backup, health check every 5 min
 /etc/logrotate.d/ocms                               generated from the registry
 /var/log/ocms/<site>/ocms.log                       application log (site user, 0640)
@@ -87,6 +87,83 @@ the site user can write to, that user could replace the file with a link and
 have root write to any file on the server. `/var/log/ocms` and each site's
 directory in it are root's alone; ocmsctl creates the log owned by the site
 user, so `ocmsctl logs` and the site user can still read it.
+
+For the same reason systemd reads no `.env`. An `EnvironmentFile=` is read
+as root at each start, and a link the site user put in place of `.env`
+would hand that site another site's secrets, or any root-only file of
+`KEY=VALUE` lines. oCMS reads `.env` from its working directory itself, as
+the site user, so such a link fails on the file's own permissions. The
+managed drop-in resets `EnvironmentFile=` for units set up with one.
+
+systemd and oCMS parse a `.env` differently, and oCMS keeps what systemd
+sets. So before a unit set up with one is converted (`migrate`, `layout`,
+`site pin`, `site share`, `site log`, each before it changes anything),
+ocmsctl reads its `.env` as the site user and requires every line to be in
+a form both read alike:
+
+- a blank line, or a comment with `#` in the first column, in printable
+  ASCII without a backslash
+- `OCMS_NAME=value`: only oCMS's own variables, no space around `=`, each
+  set once, and not `OCMS_ENV_FILE`; the value plain (letters, digits and
+  `_.,:/+=@%~?&*!^()[]{}|<>;-`), or in single quotes without `'` or `\`, or
+  in double quotes without `"`, `\`, `$` or a backtick
+- nothing else: no carriage return, NUL or other control character, and no
+  text beyond ASCII, even in a comment
+
+`.env` must be the file itself, not a link (the check runs outside the
+unit's sandbox, and the unit has its own `/tmp`), and at most 1 MiB; a
+larger `.env` also stops the site's backups. Other variables (`TZ`,
+`GOMEMLIMIT`, ...) belong in the unit, as `Environment=` in a drop-in. The
+unit must run in the site's directory; its `Environment=` and the service
+manager's environment must name no `OCMS_` variable, and it must set no
+`PassEnvironment=` or `UnsetEnvironment=`. While the site runs, ocmsctl
+also compares `.env` with the process's environment, both ways (a `.env`
+changed since the last start needs a restart first), and checks that the
+site sees the same `.env` file as the server: a mount in the unit, such as
+`BindPaths=`, could show it another, which oCMS would read. No refusal
+shows a value. Problems in `.env` are named by line number (a file oCMS
+cannot parse at all gets one general error); only the comparison with the
+running process names variables: those of a file that passed whole (until
+then, a name-shaped part of a line may belong to a value), and those the
+process has that `.env` does not set. A stopped site is checked, not
+compared, and says so. Neither a mount the unit gained since its process
+started nor a mount source replaced since then is checked: the site sees
+those only from its next start. To clear a mount refusal, remove the mount
+from the unit, reload systemd and restart the site. A running site whose
+directory is reached through an absolute symbolic link is refused, even
+when both views hold the same file.
+
+The checks see each unit as systemd has it loaded. Every conversion reloads
+systemd first, under the deployment lock, so an edit to a unit still waiting
+for a reload is checked as well; if a per-site check refuses `site log`,
+systemd has already reloaded. `migrate --plan` and `layout --plan` do
+not reload: they check what systemd has loaded. `site log` needs at least
+one site, named or from the registry with `--all`, and checks every site
+before it converts any; a log directory someone besides root could change
+is found only when a site's conversion reaches it. A managed log drop-in
+that is not a plain file is refused: by `site log` before anything
+changes, by the other conversions when they reach it. If the conversion's
+reload fails, or once the managed drop-in is loaded systemd would still
+read an environment file (a drop-in sorting after it names one), ocmsctl
+puts that drop-in back as it was (removed, or an older version's file with
+its permissions), reloads systemd and refuses. If putting it back or that
+reload fails too, it says so: check the drop-in, then run
+`systemctl daemon-reload`. Nothing else is undone: the site's log file
+stays (created, its owner and mode set), and so does what the command did
+before (`site pin` and `layout` may have installed a release drop-in,
+`site share` removed one, `migrate` archived launch overrides, `site add`
+written the unit's drop-in); in a command over several sites, others may
+have converted. If writing the log rotation fails, the conversion has taken
+effect. The checks hold when they run: an edit root makes to a unit while
+a conversion runs is not covered.
+
+A server an older ocmsctl set up keeps systemd reading `.env` until each
+site is converted: run `ocmsctl site log --all` once after updating
+ocmsctl. Until then `start`, `restart`, a themes-only deploy and the
+monitor's restarts still have systemd read it; deploys and rollbacks refuse
+such a site, and so does a layout that restarts it or leaves it alone (one
+it moves without a restart is converted, if it passes the checks above). If
+a conversion stops part-way, correct what it names and run it again.
 
 These are the defaults. A site's `.env` may move its database
 (`OCMS_DB_PATH`), uploads (`OCMS_UPLOADS_DIR`), custom files
@@ -293,10 +370,11 @@ writing to the old file until its next start; earlier lines stay there.
 Deploys and rollbacks refuse a site launched by a drop-in ocmsctl did not
 write (`migrate` adopts it), a plain `/opt/ocms/bin/ocms` (`migrate` replaces
 it), and a site whose output goes to any other file, or whose log directory
-someone besides root could change. `ocmsctl site log
-<site>...|--all` moves the output without touching the release track; run
-it once on a server whose sites ocmsctl v0.33.0 or earlier set up, which
-wrote their output into `logs/`. Shared batch operations reject targets with
+someone besides root could change, or for which systemd reads an
+environment file. `ocmsctl site log <site>...|--all` moves the output and
+hands `.env` to oCMS without touching the release track; run it once on a
+server whose sites an older ocmsctl set up (v0.33.0 or earlier wrote their
+output into `logs/`; until this version, systemd read `.env`). Shared batch operations reject targets with
 their own track: deploy and roll back such a site by name.
 
 From a site checkout, use `make deploy RELEASE=TAG` with the intended stable
@@ -486,7 +564,7 @@ On the server, as root:
 | `ocmsctl start\|stop <site>...\|--all` | `systemctl start\|stop ocms@<site>` |
 | `ocmsctl restart <site>...\|--all` | stop, start, require healthy (as a deploy does) |
 | `ocmsctl health <site>` | exit 0 when `/health` answers 200 |
-| `ocmsctl site log <site>...\|--all` | send the unit's output to `/var/log/ocms/<site>/ocms.log` from its next start (see the layout); the release track stays as it is |
+| `ocmsctl site log <site>...\|--all` | send the unit's output to `/var/log/ocms/<site>/ocms.log` and let oCMS read `.env` itself, from its next start (see the layout); the release track stays as it is |
 | `ocmsctl site pin <site>` / `site share <site>` | move a site to its own track, or back to the shared release (see [site release tracks](#site-release-tracks)) |
 | `ocmsctl layout separate\|shared [--pin SITE]... [--shared-from SITE] [--restart] [--plan]` | move every site at once (see [layouts](#layouts)) |
 | `ocmsctl logs <site> [-f] [--errors]` | the site's log file (`/var/log/ocms/<site>/ocms.log`), or the journal when it has none; `--errors`: the file `OCMS_ERROR_LOG_PATH` names. A file is read as the site user, and only a regular file |
@@ -661,9 +739,11 @@ writable by the site user. Fix it and `ocmsctl restart <site>`, or
 
 **`OCMS_SESSION_SECRET is not set` in a restart loop, but `.env` has it.** The
 drop-in `/etc/systemd/system/ocms@<site>.service.d/instance.conf` is gone, so
-the unit has no `EnvironmentFile`, `User` or `WorkingDirectory`. Copy one from
-another site, adjust user and paths, then `systemctl daemon-reload` and
-`ocmsctl restart <site>`.
+the unit has no `User` or `WorkingDirectory`, and oCMS does not find `.env`.
+Copy one from another site, adjust user and paths, then
+`systemctl daemon-reload` and `ocmsctl restart <site>`. If the log says
+`reading .env: ... permission denied`, `.env` is not the site user's: it must
+be owned by that user, mode 600.
 
 **502 Bad Gateway.** `ocmsctl status` shows whether the site answers on its
 port; if it does, check `nginx -t` and the Plesk snippet.

@@ -117,6 +117,7 @@ func newApp() *sitectl.App {
 		ErrorLog:       sitectl.Setting{Name: "errorlog", Env: "OCMS_ERROR_LOG_PATH"},
 		Port:           sitectl.Setting{Name: "port", Env: "OCMS_SERVER_PORT", Default: "8080"},
 		EnvFileEnv:     "OCMS_ENV_FILE",
+		EnvPrefix:      "OCMS_",
 		ThemesPath:     "themes",
 		ThemeFile:      "theme.json",
 		LogsPath:       "logs", // templates/env.tmpl: OCMS_ERROR_LOG_PATH

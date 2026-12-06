@@ -45,7 +45,12 @@ type fakeHost struct {
 	// of its drop-ins as systemd loaded them at the last daemon-reload.
 	followDropIns bool
 	loaded        map[string]string // unit -> its drop-ins at the last daemon-reload
-	crontab       *string           // root's crontab; nil: none
+	// loadedProps: show answers, and a start uses, a unit's settings as
+	// systemd loaded them at the last daemon-reload, as systemd does; an
+	// edit on disk waits for the next reload.
+	loadedProps bool
+	props       map[string]string // unit -> its drop-ins at the last daemon-reload
+	crontab     *string           // root's crontab; nil: none
 }
 
 func (h *fakeHost) exec(_ context.Context, c Cmd) error {
@@ -70,6 +75,15 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 	unit := c.Args[len(c.Args)-1]
 	switch c.Args[0] {
 	case "daemon-reload":
+		if h.loadedProps {
+			h.props = map[string]string{}
+			entries, _ := os.ReadDir(h.systemd)
+			for _, entry := range entries {
+				if name, ok := strings.CutSuffix(entry.Name(), ".service.d"); ok {
+					h.props[name] = h.dropIns(name)
+				}
+			}
+		}
 		if h.followDropIns {
 			if h.loaded == nil {
 				h.loaded = map[string]string{}
@@ -90,6 +104,13 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 		if target, err := filepath.EvalSymlinks(path); err == nil {
 			path = target
 		}
+		if err := os.WriteFile(filepath.Join(dir, "environ"), []byte(h.environ(unit)), 0o600); err != nil {
+			return err
+		}
+		// The process sees the host's files: no mount of its own.
+		if err := os.Symlink("/", filepath.Join(dir, "root")); err != nil {
+			return err
+		}
 		return os.Symlink(path, filepath.Join(dir, "exe"))
 	case "stop", "disable":
 		h.state[unit] = "inactive"
@@ -101,10 +122,18 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 			_, _ = fmt.Fprintf(c.Stdout, "{ path=%s ; argv[]=%s ; ignore_errors=no ; }\n", path, path)
 		case "--property=MainPID":
 			_, _ = fmt.Fprintln(c.Stdout, h.pids[unit])
+		case "-p":
+			if c.Args[2] == "EnvironmentFiles" {
+				for _, file := range envFiles(h.unitConfig(unit)) {
+					_, _ = fmt.Fprintf(c.Stdout, "%s (ignore_errors=no)\n", file)
+				}
+				return nil
+			}
+			fallthrough
 		default:
 			stdout := h.stdout
 			if stdout == "" && h.config == "" {
-				stdout, _, _ = strings.Cut(unitSetting(h.dropIns(unit), c.Args[2]), ":")
+				stdout, _, _ = strings.Cut(unitSetting(h.unitConfig(unit), c.Args[2]), ":")
 			}
 			_, _ = fmt.Fprintln(c.Stdout, stdout)
 		}
@@ -114,6 +143,8 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 			config = h.dropIns(unit)
 		}
 		_, _ = fmt.Fprintln(c.Stdout, config)
+	case "show-environment":
+		_, _ = fmt.Fprintln(c.Stdout, "LANG=C.UTF-8\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin")
 	case "list-units":
 		for name, state := range h.state {
 			_, _ = fmt.Fprintf(c.Stdout, "%s.service loaded %s running unit\n", name, state)
@@ -129,6 +160,81 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 		}
 	}
 	return nil
+}
+
+// environ is the environment systemd starts the unit with: its own
+// variables, then those of the environment files it loaded, read as root.
+func (h *fakeHost) environ(unit string) string {
+	config, ok := h.loaded[unit]
+	if !ok {
+		config = h.unitConfig(unit)
+	}
+	env := "PATH=/usr/bin\x00HOME=/nonexistent\x00LANG=C.UTF-8\x00INVOCATION_ID=0123\x00"
+	for _, file := range envFiles(config) {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return env
+		}
+		for _, entry := range systemdEnv(string(data)) {
+			env += entry + "\x00"
+		}
+	}
+	return env
+}
+
+// envFiles returns the EnvironmentFile= entries of a unit's configuration,
+// an empty assignment resetting the list, as systemd reads them.
+func envFiles(config string) []string {
+	var files []string
+	section := ""
+	for line := range strings.SplitSeq(config, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			section = line
+		}
+		value, ok := strings.CutPrefix(line, "EnvironmentFile=")
+		if !ok || section != "[Service]" {
+			continue
+		}
+		if value = strings.TrimSpace(value); value == "" {
+			files = nil
+		} else {
+			files = append(files, strings.TrimPrefix(value, "-"))
+		}
+	}
+	return files
+}
+
+// systemdEnv parses an environment file as systemd does, for what the tests
+// write: KEY=VALUE lines, # and ; comments only at a line's start, one pair
+// of surrounding quotes, no $ expansion and no comment after a value.
+func systemdEnv(data string) []string {
+	var env []string
+	for line := range strings.SplitSeq(data, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+			value = value[1 : len(value)-1]
+		}
+		env = append(env, strings.TrimSpace(key)+"="+value)
+	}
+	return env
+}
+
+// unitConfig is the unit's configuration as show reports it: as loaded at
+// the last daemon-reload with loadedProps, else as on disk.
+func (h *fakeHost) unitConfig(unit string) string {
+	if config, ok := h.props[unit]; h.loadedProps && ok {
+		return config
+	}
+	return h.dropIns(unit)
 }
 
 // dropIns returns the unit's drop-ins on disk in systemd's order, as
@@ -256,6 +362,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		ErrorLog:       Setting{Name: "errorlog", Env: "APP_ERROR_LOG", Default: "logs/error.log"},
 		Port:           Setting{Name: "port", Env: "APP_PORT", Default: "8080"},
 		EnvFileEnv:     "APP_ENV_FILE",
+		EnvPrefix:      "APP_",
 		ThemesPath:     "themes",
 		ThemeFile:      "theme.json",
 		LogsPath:       "logs",

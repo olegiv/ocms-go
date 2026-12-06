@@ -309,10 +309,12 @@ func TestSiteAddWritesAStartableProductionConfig(t *testing.T) {
 
 	dropIns := filepath.Join(w.server.SystemdDir, "ocms@example_com.service.d")
 	dropIn := read(t, filepath.Join(dropIns, "instance.conf"))
-	for _, want := range []string{"EnvironmentFile=" + dir + "/.env", "ReadWritePaths=" + dir} {
-		if !strings.Contains(dropIn, want) {
-			t.Errorf("drop-in lacks %q:\n%s", want, dropIn)
-		}
+	if !strings.Contains(dropIn, "ReadWritePaths="+dir) {
+		t.Errorf("drop-in lacks ReadWritePaths=%s:\n%s", dir, dropIn)
+	}
+	// systemd would read an environment file as root: oCMS reads .env itself.
+	if strings.Contains(dropIn, "EnvironmentFile") {
+		t.Errorf("drop-in names an environment file:\n%s", dropIn)
 	}
 	// The unit's output goes to a file in root's log directory, created
 	// before systemd would create it readable by everyone.

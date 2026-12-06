@@ -121,7 +121,7 @@ func (a *App) Send(ctx context.Context, site Site, args []string, stdin io.Reade
 	return a.Exec(ctx, Cmd{Name: "rsync", Args: args, Stdin: stdin, Stdout: a.Stdout, Stderr: a.Stderr, Cred: cred})
 }
 
-var siteOps = []string{"backup", "snapshot", "release-snapshot", "themes", "paths"}
+var siteOps = []string{"backup", "snapshot", "release-snapshot", "themes", "paths", "env"}
 
 // SiteOp runs one site operation in dir with the caller's own rights.
 func (a *App) SiteOp(ctx context.Context, op, dir string, stdin io.Reader, stdout io.Writer) error {
@@ -130,7 +130,7 @@ func (a *App) SiteOp(ctx context.Context, op, dir string, stdin io.Reader, stdou
 	}
 	// The site's configuration is read here, with the site user's rights
 	// also when root re-ran this tool as that user.
-	paths, err := a.readSitePaths(dir)
+	paths, values, data, err := a.readSitePaths(dir)
 	if err != nil {
 		return err
 	}
@@ -148,6 +148,16 @@ func (a *App) SiteOp(ctx context.Context, op, dir string, stdin io.Reader, stdou
 		return snapshotSite(ctx, dir, paths.DB, stdout)
 	case "themes":
 		return installThemes(paths.themes(a), stdin)
+	case "env":
+		// The file itself, not a link: the unit sees its own /tmp
+		// (PrivateTmp), and this check runs outside the unit's sandbox.
+		if info, err := os.Lstat(filepath.Join(dir, ".env")); err != nil || !info.Mode().IsRegular() {
+			return errors.New("site configuration: .env must be a regular file, not a link")
+		}
+		if data == nil {
+			return errors.New("site configuration: no .env")
+		}
+		return a.writeEnvDigests(data, values, stdin, stdout)
 	default:
 		return a.writePaths(stdout, paths)
 	}
