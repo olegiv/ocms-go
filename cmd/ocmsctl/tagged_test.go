@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"debug/elf"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -67,7 +69,8 @@ func TestVerifyModulesFromStrippedLinuxBinary(t *testing.T) {
 			t.Fatalf("build fixture %s: %v\n%s", name, err, out)
 		}
 		err := verifyModules(binary, []string{"weather"})
-		if name == "with" && err != nil || name == "without" && (err == nil || !strings.Contains(err.Error(), "missing required custom module weather")) {
+		// A rollback passes over a release only for this error.
+		if name == "with" && err != nil || name == "without" && (!errors.Is(err, sitectl.ErrModuleMissing) || !strings.Contains(err.Error(), "missing required custom module weather")) {
 			t.Errorf("%s: verify Weather: %v", name, err)
 		}
 		// What migrate reads to derive a pinned site's module policy.
@@ -75,6 +78,29 @@ func TestVerifyModulesFromStrippedLinuxBinary(t *testing.T) {
 		if want := map[string][]string{"with": {"weather"}}[name]; err != nil || !slices.Equal(modules, want) {
 			t.Errorf("%s: modules %v, %v; want %v", name, modules, err, want)
 		}
+	}
+	// A damaged function table is no missing module: a rollback must not
+	// pass over that release as if it lacked one.
+	damaged := filepath.Join(dir, "damaged-linux")
+	data, err := os.ReadFile(filepath.Join(dir, "with-linux"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := elf.Open(filepath.Join(dir, "with-linux"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pcln := file.Section(".gopclntab")
+	_ = file.Close()
+	if pcln == nil {
+		t.Fatal("fixture has no .gopclntab")
+	}
+	copy(data[pcln.Offset:pcln.Offset+8], make([]byte, 8))
+	if err := os.WriteFile(damaged, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyModules(damaged, []string{"weather"}); err == nil || errors.Is(err, sitectl.ErrModuleMissing) {
+		t.Errorf("damaged function table: %v", err)
 	}
 }
 
@@ -91,6 +117,13 @@ func TestTaggedReleaseFollowsTheCheckout(t *testing.T) {
 	siteTree := map[string]string{
 		"custom/modules/imports_weather.go":  "package modules\n",
 		"custom/modules/weather/register.go": "package weather\n",
+	}
+	radarTree := map[string]string{
+		"custom/modules/imports_radar.go":  "package modules\n",
+		"custom/modules/radar/register.go": "package radar\n",
+	}
+	docTree := func(text string) map[string]string {
+		return map[string]string{"custom/modules/doc.go": "// " + text + "\npackage modules\n"}
 	}
 	ownModule := map[string]string{"go.mod": "module example.com/site\n"}
 	noModules := map[string]string{"README.md": "a site without Go modules\n"}
@@ -123,6 +156,26 @@ func TestTaggedReleaseFollowsTheCheckout(t *testing.T) {
 		"one module from two sites": {[]map[string]string{coreTree}, []string{"a_com"},
 			[]string{"module weather comes from both one and two"},
 			map[string][]map[string]string{"one": {siteTree}, "two": {siteTree}}, []string{"--modules-from", "one", "--modules-from", "two"}},
+		"modules from two sites": {[]map[string]string{coreTree}, nil,
+			[]string{"with core's own modules and [radar weather] from one (", "), two ("},
+			map[string][]map[string]string{"one": {siteTree, docTree("same")}, "two": {radarTree, docTree("same")}},
+			[]string{"--shared-sites", "--modules-from", "one", "--modules-from", "two"}},
+		"a site's files in another site's module": {[]map[string]string{coreTree}, nil,
+			[]string{"two has custom/modules/weather/forecast.go, a file of module weather from one"},
+			map[string][]map[string]string{"one": {siteTree}, "two": {radarTree, {"custom/modules/weather/forecast.go": "package weather\n"}}},
+			[]string{"--shared-sites", "--modules-from", "one", "--modules-from", "two"}},
+		"a quoted file name in another site's module": {[]map[string]string{coreTree}, nil,
+			[]string{"two has \"custom/modules/weather/\\303\\251.go\": a name git quotes"},
+			map[string][]map[string]string{"one": {siteTree}, "two": {radarTree, {"custom/modules/weather/é.go": "package weather\n"}}},
+			[]string{"--shared-sites", "--modules-from", "one", "--modules-from", "two"}},
+		"another case of a site's module": {[]map[string]string{coreTree}, nil,
+			[]string{"two has custom/modules/Weather/forecast.go, a file of module weather from one"},
+			map[string][]map[string]string{"one": {siteTree}, "two": {radarTree, {"custom/modules/Weather/forecast.go": "package weather\n"}}},
+			[]string{"--shared-sites", "--modules-from", "one", "--modules-from", "two"}},
+		"one file from two sites": {[]map[string]string{coreTree}, nil,
+			[]string{"custom/modules/doc.go differs between one and two"},
+			map[string][]map[string]string{"one": {siteTree, docTree("one")}, "two": {radarTree, docTree("two")}},
+			[]string{"--shared-sites", "--modules-from", "one", "--modules-from", "two"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			chdirTemp(t)
@@ -217,5 +270,117 @@ func TestLayoutRunsOnTheServerItInstalls(t *testing.T) {
 	if err != nil || len(calls) != 2 ||
 		!strings.HasSuffix(calls[1], "/opt/bin/ocmsctl migrate --layout shared --shared-from tunisie_ru --require-module tunisie_ru:weather --restart") {
 		t.Fatalf("migrate --layout: calls %q, error %v", calls, err)
+	}
+}
+
+// TestRestartFalseAllowsNoRestart: --restart=false, also after --restart,
+// leaves restarts refused on the server, for layout and migrate --layout.
+func TestRestartFalseAllowsNoRestart(t *testing.T) {
+	w := newWorld(t)
+	binary := filepath.Join(t.TempDir(), "ocmsctl-linux")
+	if err := os.WriteFile(binary, []byte("\x7fELFtool"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	w.local.Exec = func(_ context.Context, c sitectl.Cmd) error {
+		calls = append(calls, c.String())
+		return nil
+	}
+	for _, args := range [][]string{
+		{"layout", "root@server", "shared", "--restart=false"},
+		{"layout", "root@server", "shared", "--restart", "--restart=false"},
+		{"migrate", "root@server", "--layout", "shared", "--restart=false"},
+		{"migrate", "root@server", "--layout", "shared", "--restart", "--restart=false"},
+	} {
+		calls = nil
+		if err := run(t.Context(), w.local, append(args, "--ctl", binary), nil); err != nil || len(calls) != 2 {
+			t.Fatalf("%q: calls %q, error %v", args, calls, err)
+		}
+		if strings.Contains(calls[1], "--restart") {
+			t.Errorf("%q runs %q on the server", args, calls[1])
+		}
+	}
+}
+
+// TestSiteModulesKeepClearOfTheTagsModules: any directory a site's
+// modules bring (declared module or support directory) whose name differs
+// only in case from one the tag ships would share its directory on a
+// case-insensitive build volume, where sync-modules copies it.
+func TestSiteModulesKeepClearOfTheTagsModules(t *testing.T) {
+	core, site := t.TempDir(), t.TempDir()
+	for _, dir := range []string{filepath.Join(core, "bookmarks"), filepath.Join(site, "weather")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := checkSyncInputs(site, core); err != nil {
+		t.Errorf("distinct modules: %v", err)
+	}
+	// A declared module the archive left out (export-ignore) is checked by
+	// its name too.
+	if err := checkCoreModuleNames(core, []string{"Bookmarks"}); err == nil || !strings.Contains(err.Error(), "bookmarks") {
+		t.Errorf("declared Bookmarks beside the tag's bookmarks: %v", err)
+	}
+	for _, name := range []string{"Bookmarks", "bookmarks"} {
+		dir := filepath.Join(site, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkSyncInputs(site, core); err == nil || !strings.Contains(err.Error(), "bookmarks") {
+			t.Errorf("site directory %s beside the tag's bookmarks: %v", name, err)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestLifecycleSelectsSitesUnderTheLock: a lifecycle command resolves its
+// sites while it holds the deploy lock, so a removal or layout that holds
+// it cannot change them between selection and use.
+func TestLifecycleSelectsSitesUnderTheLock(t *testing.T) {
+	w := newWorld(t)
+	if err := os.MkdirAll(w.server.ConfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(w.server.ConfDir, "sites.conf"), []byte("not a registry line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"start", "--all"}, {"restart", "--shared-sites"}, {"themes", "a_com"}} {
+		err := w.server.WithDeployLock(func() error { return run(t.Context(), w.server, args, strings.NewReader("")) })
+		if !errors.Is(err, sitectl.ErrDeployBusy) {
+			t.Errorf("%q while the deploy lock is held: %v", args, err)
+		}
+	}
+}
+
+// TestBuiltinModulesAreCoresOwn: the modules the plans treat as carried by
+// every build are exactly those core commits under custom/modules, which
+// .gitignore lists as its exceptions (synced site modules stay ignored).
+func TestBuiltinModulesAreCoresOwn(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", ".gitignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var own []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		name, ok := strings.CutPrefix(strings.TrimSpace(line), "!custom/modules/imports_")
+		if name, found := strings.CutSuffix(name, ".go"); ok && found {
+			own = append(own, name)
+		}
+	}
+	got := slices.Clone(newApp().BuiltinModules)
+	slices.Sort(own)
+	slices.Sort(got)
+	if len(own) == 0 || !slices.Equal(got, own) {
+		t.Errorf("BuiltinModules %v, core's own modules %v", got, own)
+	}
+	// And core still has each of them: its import and its registration.
+	for _, name := range got {
+		for _, file := range []string{"imports_" + name + ".go", filepath.Join(name, "register.go")} {
+			if _, err := os.Stat(filepath.Join("..", "..", "custom", "modules", file)); err != nil {
+				t.Errorf("BuiltinModules names %s, but core lacks custom/modules/%s: %v", name, file, err)
+			}
+		}
 	}
 }

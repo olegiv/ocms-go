@@ -155,7 +155,9 @@ When building a shared binary from a fresh core checkout, run
 an exact tag, build it from core with those sites' committed modules instead:
 `make deploy HOST=… SITES=--shared-sites RELEASE=vX.Y.Z MODULES_FROM=../site`
 (see [layouts](deploy-ubuntu-plesk.md#layouts)). The server refuses a shared
-release that lacks a module a site on the shared file requires.
+release that lacks a module a site on the shared file requires, as its policy
+records it (`--require-module`): the plans of `migrate` and `layout` name the
+modules no policy requires, apart from core's own, which every build carries.
 
 `sync-modules` refuses outright to overwrite a module that ships with oCMS, so a
 site module named `bookmarks` is an error rather than a silent clobber. Both it

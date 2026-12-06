@@ -169,7 +169,9 @@ build-ctl:
 # Build, upload, install and restart the sites behind a health check.
 # SITES=--shared-sites names every site on the shared file; with RELEASE,
 # MODULES_FROM="../site-repo ..." adds those checkouts' committed modules.
-# Usage: make deploy HOST=root@server.example.com SITES="site1 site2" [RELEASE=vX.Y.Z [MODULES_FROM=DIR...]] [DEPLOY_OPTS=--themes]
+# Themes go per site, from that site's checkout (DEPLOY_OPTS=--themes-only),
+# or with the binary for a site alone on the shared file (--themes).
+# Usage: make deploy HOST=root@server.example.com SITES="site1 site2" [RELEASE=vX.Y.Z [MODULES_FROM=DIR...]]
 deploy: build-ctl
 	"$(BUILD_DIR)/ocmsctl" deploy $(HOST) $(SITES) --arch $(SERVER_ARCH) \
 		$(if $(strip $(RELEASE)),--release "$(RELEASE)" $(foreach dir,$(MODULES_FROM),--modules-from "$(dir)"),--binary "$(BUILD_DIR)/$(BINARY_NAME)-linux-$(SERVER_ARCH)") $(DEPLOY_OPTS)

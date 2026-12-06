@@ -90,8 +90,13 @@ func lookupIDs(userName, groupName string) (uid, gid int, err error) {
 }
 
 // AddSite provisions a site: its directories, .env with generated secrets,
-// systemd drop-in and registry entry. It starts nothing.
+// systemd drop-in and registry entry. It starts nothing. It takes the
+// deploy lock: the registry is what every deploy reads.
 func (a *App) AddSite(ctx context.Context, spec SiteSpec) error {
+	return a.WithDeployLock(func() error { return a.addSite(ctx, spec) })
+}
+
+func (a *App) addSite(ctx context.Context, spec SiteSpec) error {
 	if !domainRe.MatchString(spec.Domain) {
 		return fmt.Errorf("invalid domain %q", spec.Domain)
 	}
@@ -170,6 +175,14 @@ func (a *App) AddSite(ctx context.Context, spec SiteSpec) error {
 			return fmt.Errorf("site %s is already registered", site.ID)
 		}
 		used[other.Port] = true
+	}
+	// A removed or disabled site's policies stay; a new site with its ID
+	// would inherit what they require.
+	if names, err := a.sharedRequirement(site.ID); err != nil || len(names) > 0 {
+		return errors.Join(err, fmt.Errorf("the shared policy still has an entry for %s (a removed or disabled site): choose another domain, or remove the entry", site.ID))
+	}
+	if _, err := os.Stat(a.siteTrack(site).policy()); !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(err, fmt.Errorf("%s holds the policy of an earlier site %s: choose another domain, or remove it", a.siteTrack(site).policy(), site.ID))
 	}
 	if site.Port == 0 {
 		for site.Port = a.BasePort; site.Port <= 65535 && used[site.Port]; site.Port++ {
@@ -304,14 +317,17 @@ func (a *App) createSiteTree(vhost *os.Root, dir string, env []byte, uid, gid in
 }
 
 // RemoveSite stops and unregisters a site. Its directory is left alone.
+// It takes the deploy lock: it rewrites the registry and the shared policy.
 func (a *App) RemoveSite(ctx context.Context, site Site) error {
+	return a.WithDeployLock(func() error { return a.removeSite(ctx, site) })
+}
+
+func (a *App) removeSite(ctx context.Context, site Site) error {
+	// While the registry lists a site, it keeps its drop-ins (the user it
+	// runs as) and its entry in the shared policy (what it requires): the
+	// registry entry goes first after the unit stops, and they after it. A
+	// removal that stops after that leaves only cleanup (see the guide).
 	if err := a.systemctl(ctx, "disable", "--now", a.unit(site.ID)); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(filepath.Join(a.SystemdDir, a.unit(site.ID)+".service.d")); err != nil {
-		return err
-	}
-	if err := a.systemctl(ctx, "daemon-reload"); err != nil {
 		return err
 	}
 	if err := a.unregister(site.ID); err != nil {
@@ -319,6 +335,12 @@ func (a *App) RemoveSite(ctx context.Context, site Site) error {
 	}
 	// What it required no longer holds the shared release back.
 	if err := a.setSharedRequirement(site.ID, nil); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(filepath.Join(a.SystemdDir, a.unit(site.ID)+".service.d")); err != nil {
+		return err
+	}
+	if err := a.systemctl(ctx, "daemon-reload"); err != nil {
 		return err
 	}
 	if err := a.writeLogrotate(); err != nil {
@@ -336,7 +358,14 @@ func (a *App) Init(ctx context.Context) error {
 	if active := a.activeLegacyScripts(); len(active) > 0 {
 		return fmt.Errorf("%s from the shell scripts are still in place; run %s migrate, which retires them and sets up this server", strings.Join(active, " and "), filepath.Base(a.ctl()))
 	}
-	for _, dir := range []string{a.binDir(), a.releasesDir(), a.ConfDir, a.LogDir} {
+	// bin/ and releases/ are on every site's launch path: open whatever
+	// the umask, when created here.
+	for _, dir := range []string{a.binDir(), a.releasesDir()} {
+		if err := mkdirOpen(dir); err != nil {
+			return err
+		}
+	}
+	for _, dir := range []string{a.ConfDir, a.LogDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}

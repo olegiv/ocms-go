@@ -49,6 +49,7 @@ On your machine (host is an ssh destination: root@server or an ssh alias):
   ocmsctl deploy <host> <site>...|--all|--shared-sites   build, upload, install, restart,
                                            health-check
         [--themes | --themes-only] [--no-build] [--binary FILE] [--arch amd64|arm64]
+        (--themes with a binary: only a site alone on the shared file)
   ocmsctl deploy <host> <site> --release TAG [--build-only]
         (from core: <site>...|--shared-sites [--modules-from SITE_CHECKOUT]...)
   ocmsctl pull <host> <site>               copy a scrubbed production snapshot here
@@ -131,6 +132,9 @@ func newApp() *sitectl.App {
 		LockDatabase:   func(path string) (io.Closer, error) { return dbfile.Lock(path, true) },
 		VerifyModules:  verifyModules,
 		ListModules:    listModules,
+		// Core's own custom modules, which every build carries
+		// (TestBuiltinModulesAreCoresOwn keeps this list in step).
+		BuiltinModules: []string{"bookmarks"},
 		// The shell scripts' cron jobs, which migrate retires.
 		LegacyScripts: []string{"backup-multi.sh", "healthcheck-multi.sh"},
 		HealthTimeout: 30 * time.Second,
@@ -308,6 +312,16 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 		if err != nil {
 			return err
 		}
+		if command == "themes" {
+			// Selected under the lock, like a lifecycle command's sites.
+			return app.WithDeployLock(func() error {
+				site, err := one(rest)
+				if err != nil {
+					return err
+				}
+				return app.InstallThemes(ctx, site, stdin)
+			})
+		}
 		site, err := one(rest)
 		if err != nil {
 			return err
@@ -317,8 +331,6 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 			return app.Health(ctx, site)
 		case "logs":
 			return app.Logs(ctx, site, 100, *follow, *errorsOnly)
-		case "themes":
-			return app.WithDeployLock(func() error { return app.InstallThemes(ctx, site, stdin) })
 		default:
 			return app.Snapshot(ctx, site)
 		}
@@ -403,6 +415,9 @@ func runMigrate(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []
 	}
 	o.SharedFrom, o.Restart = layout.SharedFrom, layout.Restart
 	if len(rest) == 1 {
+		if o.Restart {
+			forward = append(forward, "--restart")
+		}
 		if o.Plan {
 			forward = append(forward, "--plan")
 		}
@@ -420,19 +435,17 @@ func runMigrate(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []
 	return app.Migrate(ctx, o)
 }
 
-// layoutFlags registers the flags layout and migrate --layout share; each
-// set flag is also added to forward, for the server.
+// layoutFlags registers the flags layout and migrate --layout share.
+// --shared-from goes into forward, for the server, as it is set.
 func layoutFlags(fs *flag.FlagSet, o *sitectl.LayoutOpts, forward *[]string) {
 	fs.Func("shared-from", "site whose running executable becomes the shared release", func(id string) error {
 		o.SharedFrom = id
 		*forward = append(*forward, "--shared-from", id)
 		return nil
 	})
-	fs.BoolFunc("restart", "allow the restarts the layout needs", func(string) error {
-		o.Restart = true
-		*forward = append(*forward, "--restart")
-		return nil
-	})
+	// Its value is known after parsing: --restart=false, or a later one,
+	// undoes an earlier --restart. The runner forwards the result.
+	fs.BoolVar(&o.Restart, "restart", false, "allow the restarts the layout needs")
 }
 
 // requireModuleFlag registers --require-module SITE:NAME (repeatable).
@@ -474,6 +487,9 @@ func runLayout(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []s
 		return errors.Join(err, usage)
 	}
 	if len(rest) == 2 {
+		if o.Restart {
+			forward = append(forward, "--restart")
+		}
 		if o.Plan {
 			forward = append(forward, "--plan")
 		}
@@ -621,16 +637,20 @@ func runLifecycle(ctx context.Context, app *sitectl.App, command string, fs *fla
 	}
 	// install may name no site while none runs the shared file: the
 	// binary becomes the shared release for the sites added later.
-	var picked []sitectl.Site
-	if command != "install" || len(rest) > 0 || *all || *sharedSites {
-		if len(rest) == 0 && !*all && !*sharedSites {
-			return errors.New("name at least one site, or use --all or --shared-sites")
-		}
-		if picked, err = pickTargets(ctx, app, rest, *all, *sharedSites); err != nil {
-			return err
-		}
+	selects := command != "install" || len(rest) > 0 || *all || *sharedSites
+	if selects && len(rest) == 0 && !*all && !*sharedSites {
+		return errors.New("name at least one site, or use --all or --shared-sites")
 	}
 	return app.WithDeployLock(func() error {
+		// Selected under the lock: a removal or layout cannot change the
+		// sites between their selection and their use.
+		var picked []sitectl.Site
+		if selects {
+			var err error
+			if picked, err = pickTargets(ctx, app, rest, *all, *sharedSites); err != nil {
+				return err
+			}
+		}
 		switch command {
 		case "start":
 			return app.Start(ctx, picked)

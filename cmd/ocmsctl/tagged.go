@@ -39,7 +39,7 @@ func verifyModules(path string, required []string) error {
 	}
 	for _, name := range required {
 		if !slices.Contains(have, name) {
-			return fmt.Errorf("binary is missing required custom module %s", name)
+			return fmt.Errorf("%w %s", sitectl.ErrModuleMissing, name)
 		}
 	}
 	return nil
@@ -64,6 +64,11 @@ func listModules(path string) ([]string, error) {
 	table, err := gosym.NewTable(nil, gosym.NewLineTable(data, text.Addr))
 	if err != nil {
 		return nil, err
+	}
+	// A damaged table can parse to no functions at all: that is no proof
+	// that a module is missing.
+	if table.LookupFunc("main.main") == nil {
+		return nil, errors.New("binary has no usable Go function table")
 	}
 	var modules []string
 	for _, f := range table.Funcs {
@@ -100,8 +105,19 @@ func (src taggedSource) allModules() []string {
 	return all
 }
 
+// extraSources names the checkouts --modules-from added, with their commits.
+func (src taggedSource) extraSources() string {
+	var names []string
+	for _, extra := range src.extra {
+		names = append(names, fmt.Sprintf("%s (%.7s)", extra.dir, extra.commit))
+	}
+	return strings.Join(names, ", ")
+}
+
 // withModulesFrom adds the committed modules of site checkouts to a build
-// from core. A module name may come from one of them only.
+// from core. A module name may come from one of them only, and no checkout
+// may change a file another one brings: their archives are extracted into
+// one directory.
 func (src *taggedSource) withModulesFrom(ctx context.Context, app *sitectl.App, dirs []string) error {
 	if len(dirs) == 0 {
 		return nil
@@ -125,6 +141,42 @@ func (src *taggedSource) withModulesFrom(ctx context.Context, app *sitectl.App, 
 			from[name] = dir
 		}
 		src.extra = append(src.extra, extra)
+	}
+	return checkExtraFiles(src.extra, from)
+}
+
+// checkExtraFiles refuses a file inside another checkout's module, and a
+// path two checkouts bring with different content. The archives are
+// extracted onto the build machine's filesystem, which may ignore case:
+// paths compare without it, and a name git quotes is refused.
+func checkExtraFiles(extras []taggedSource, modules map[string]string) error {
+	type origin struct{ blob, dir string }
+	owner := map[string]string{}
+	for name, dir := range modules {
+		owner[strings.ToLower(name)] = dir
+	}
+	seen := map[string]origin{}
+	for _, extra := range extras {
+		for line := range strings.SplitSeq(extra.files, "\n") {
+			meta, path, found := strings.Cut(line, "\t")
+			fields := strings.Fields(meta)
+			if !found || len(fields) != 3 {
+				continue // taggedModuleNames accepted the tree
+			}
+			blob := fields[2]
+			if strings.HasPrefix(path, `"`) {
+				return fmt.Errorf("%s has %s: a name git quotes; rename it", extra.dir, path)
+			}
+			key := strings.ToLower(path)
+			module, _, nested := strings.Cut(strings.TrimPrefix(key, "custom/modules/"), "/")
+			if from, ok := owner[module]; nested && ok && from != extra.dir {
+				return fmt.Errorf("%s has %s, a file of module %s from %s", extra.dir, path, module, from)
+			}
+			if prev, ok := seen[key]; ok && prev.blob != blob {
+				return fmt.Errorf("%s differs between %s and %s", path, prev.dir, extra.dir)
+			}
+			seen[key] = origin{blob, extra.dir}
+		}
 	}
 	return nil
 }
@@ -157,7 +209,9 @@ func readTaggedSource(ctx context.Context, app *sitectl.App, dir string) (tagged
 			return src, nil
 		}
 	}
-	if src.files, err = run("ls-tree", "-r", src.commit, "--", "custom/modules"); err != nil {
+	// Quoted as git quotes unusual names whatever the operator's
+	// configuration, so checkExtraFiles can refuse them.
+	if src.files, err = run("-c", "core.quotepath=true", "ls-tree", "-r", src.commit, "--", "custom/modules"); err != nil {
 		return src, err
 	}
 	src.modules, err = taggedModuleNames(src.files)
@@ -188,7 +242,7 @@ func runTaggedDeploy(ctx context.Context, app *sitectl.App, o sitectl.DeployOpts
 		what := "this site's committed custom/modules"
 		switch {
 		case len(src.extra) > 0:
-			what = fmt.Sprintf("core's own modules and %v from %s", src.allModules(), strings.Join(modulesFrom, ", "))
+			what = fmt.Sprintf("core's own modules and %v from %s", src.allModules(), src.extraSources())
 		case src.core:
 			what = "core's own modules"
 		}
@@ -260,6 +314,12 @@ func buildTagged(ctx context.Context, app *sitectl.App, src taggedSource, work, 
 	if head != ref {
 		return "", errors.New("checkout does not match the requested release tag")
 	}
+	// Both what the checkouts declare and what their archives brought: a
+	// declared module whose files the archive leaves out would be the tag's.
+	coreModules := filepath.Join(core, "custom", "modules")
+	if err := errors.Join(checkCoreModuleNames(coreModules, modules), checkSyncInputs(filepath.Join(site, "custom", "modules"), coreModules)); err != nil {
+		return "", err
+	}
 	env := []string{"CI=true", "GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=", "MAKEFLAGS=", "MFLAGS=", "MAKEOVERRIDES=", "GNUMAKEFLAGS="}
 	version, err := run(core, env, "go", "list", "-m", "-f", "{{.Version}}", "github.com/a-h/templ")
 	if err != nil {
@@ -271,7 +331,7 @@ func buildTagged(ctx context.Context, app *sitectl.App, src taggedSource, work, 
 	}
 	switch {
 	case len(src.extra) > 0:
-		_, _ = fmt.Fprintf(app.Stdout, "Building %s (%s) with core's own modules and modules %v\n", tag, ref, modules)
+		_, _ = fmt.Fprintf(app.Stdout, "Building %s (%s) with core's own modules and modules %v from %s\n", tag, ref, modules, src.extraSources())
 	case src.core:
 		_, _ = fmt.Fprintf(app.Stdout, "Building %s (%s) with core's own modules\n", tag, ref)
 	default:
@@ -300,6 +360,49 @@ func buildTagged(ctx context.Context, app *sitectl.App, src taggedSource, work, 
 	}
 	_, _ = fmt.Fprintf(app.Stdout, "Verified %s (%s), registered modules %v\n", tag, ref[:7], modules)
 	return binary, nil
+}
+
+// checkCoreModuleNames refuses a declared site module named like one the
+// tag ships, also in another case.
+func checkCoreModuleNames(coreModules string, modules []string) error {
+	entries, err := os.ReadDir(coreModules)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		for _, name := range modules {
+			if entry.IsDir() && strings.EqualFold(entry.Name(), name) {
+				return fmt.Errorf("site module %s and the tag's own module %s would share a directory", name, entry.Name())
+			}
+		}
+	}
+	return nil
+}
+
+// checkSyncInputs refuses a directory the site checkouts bring (a module
+// or a support directory) named like one the tag ships, also in another
+// case: sync-modules copies every one of them beside the tag's, and on a
+// case-insensitive build volume the two would be one directory.
+func checkSyncInputs(siteModules, coreModules string) error {
+	brought, err := os.ReadDir(siteModules)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	shipped, err := os.ReadDir(coreModules)
+	if err != nil {
+		return err
+	}
+	for _, own := range shipped {
+		for _, entry := range brought {
+			if own.IsDir() && entry.IsDir() && strings.EqualFold(own.Name(), entry.Name()) {
+				return fmt.Errorf("custom/modules/%s from the site checkouts and the tag's own %s would share a directory", entry.Name(), own.Name())
+			}
+		}
+	}
+	return nil
 }
 
 // Registration is conventionally declared by imports_<name>.go and implemented

@@ -218,9 +218,10 @@ func (h *fakeHost) systemctlCalls() []string {
 
 type testEnv struct {
 	*App
-	host *fakeHost
-	out  *bytes.Buffer
-	now  time.Time
+	host   *fakeHost
+	out    *bytes.Buffer
+	now    time.Time
+	health map[string]*healthState // each site's health endpoints, by ID
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -309,9 +310,9 @@ func currentGroup(t *testing.T) string {
 func (env *testEnv) addSite(t *testing.T, id string) (Site, *healthState) {
 	t.Helper()
 	health := &healthState{ok: true}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		health.mu.Lock()
-		ok, hook := health.ok, health.onProbe
+		ok, hook := health.ok && (!health.notReady || r.URL.Path != env.ReadyPath), health.onProbe
 		health.mu.Unlock()
 		if !ok {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -337,13 +338,25 @@ func (env *testEnv) addSite(t *testing.T, id string) (Site, *healthState) {
 		t.Fatal(err)
 	}
 	env.host.set(env.unit(id), "active")
+	if env.health == nil {
+		env.health = map[string]*healthState{}
+	}
+	env.health[id] = health
 	return site, health
 }
 
 type healthState struct {
-	mu      sync.Mutex
-	ok      bool
-	onProbe func()
+	mu       sync.Mutex
+	ok       bool
+	notReady bool // alive and healthy, but the readiness check fails
+	onProbe  func()
+}
+
+// setReady makes the readiness check pass or fail; /health still answers.
+func (h *healthState) setReady(ready bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.notReady = !ready
 }
 
 func (h *healthState) set(ok bool) {
@@ -565,7 +578,7 @@ func TestInstallFailureKeepsTheReleaseAndSaysHowToGoBack(t *testing.T) {
 	if env.Current() == first {
 		t.Error("the failed release was rolled back automatically; migrations may already have run")
 	}
-	if want := "rollback <site>... --to " + first; !strings.Contains(env.out.String(), want) {
+	if want := "rollback --shared-sites --to " + first; !strings.Contains(env.out.String(), want) {
 		t.Errorf("output does not offer %q:\n%s", want, env.out.String())
 	}
 

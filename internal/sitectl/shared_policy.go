@@ -18,7 +18,9 @@ import (
 // each site on the shared file to the custom modules it requires, and every
 // release that becomes the shared file must carry their union. A site's
 // requirement moves with it between its own track and the shared file, so
-// a module one site needs cannot drop out when the sites around it deploy.
+// a recorded module one site needs cannot drop out when the sites around it
+// deploy. Only what is recorded counts: sites that share a build derive no
+// requirement from it, and the plans name the modules no policy requires.
 
 // readSharedPolicy returns the shared release's policy; none is empty.
 func (a *App) readSharedPolicy() (map[string][]string, error) {
@@ -29,9 +31,12 @@ func (a *App) readSharedPolicy() (map[string][]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	policy := map[string][]string{}
+	var policy map[string][]string
 	if err := json.Unmarshal(data, &policy); err != nil {
 		return nil, fmt.Errorf("shared release policy: %w", err)
+	}
+	if policy == nil { // the file holds null
+		policy = map[string][]string{}
 	}
 	for id, names := range policy {
 		if err := validateModuleNames(names); err != nil {
@@ -67,14 +72,24 @@ func (a *App) writeSharedPolicy(policy map[string][]string) error {
 // setSharedRequirement records what one site on the shared file requires;
 // nil removes the site from the policy.
 func (a *App) setSharedRequirement(id string, names []string) error {
+	return a.setSharedRequirements(map[string][]string{id: names})
+}
+
+// setSharedRequirements records what several sites require, in one write.
+func (a *App) setSharedRequirements(changes map[string][]string) error {
 	policy, err := a.readSharedPolicy()
 	if err != nil {
 		return err
 	}
-	if slices.Equal(normalModules(policy[id]), normalModules(names)) {
+	changed := false
+	for id, names := range changes {
+		if !slices.Equal(normalModules(policy[id]), normalModules(names)) {
+			policy[id], changed = names, true
+		}
+	}
+	if !changed {
 		return nil
 	}
-	policy[id] = names
 	return a.writeSharedPolicy(policy)
 }
 

@@ -20,6 +20,9 @@ func startLegacy(t *testing.T, env *testEnv, site Site) {
 	unit := env.unit(site.ID)
 	legacy := filepath.Join(env.releasesDir(), "legacy-"+site.ID, "app")
 	writeFiles(t, filepath.Dir(legacy), map[string]string{"app": "\x7fELF" + site.ID})
+	if err := os.Chmod(legacy, 0o755); err != nil { // an executable, as on a server
+		t.Fatal(err)
+	}
 	inTree := filepath.Join(site.Dir, "logs", "app.log")
 	writeFiles(t, filepath.Join(env.SystemdDir, unit+".service.d"), map[string]string{
 		"instance.conf": "[Service]\nStandardOutput=append:" + inTree + "\nStandardError=append:" + inTree + "\n",

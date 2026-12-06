@@ -276,9 +276,16 @@ func isLayoutStep(c Cmd) bool {
 	return c.Name == "systemctl" && len(c.Args) > 0 && slices.Contains([]string{"daemon-reload", "stop", "start"}, c.Args[0])
 }
 
+// stopLayoutOpts is the move TestLayoutFinishesWhereverItStops stops: every
+// site onto w's weather build, raising what a, already there, requires.
+func stopLayoutOpts() LayoutOpts {
+	return LayoutOpts{Target: "shared", SharedFrom: "w", Required: map[string][]string{"a": {"weather"}}, Restart: true}
+}
+
 // TestLayoutFinishesWhereverItStops: a move to one shared file stopped at
-// any reload, stop or start (by an error or a kill) is finished by running
-// it again, once the operator has started a site the failure left down.
+// any reload, stop or start (by an error or a kill) leaves a module policy
+// the shared file carries, and is finished by running it again, once the
+// operator has started a site the failure left down.
 func TestLayoutFinishesWhereverItStops(t *testing.T) {
 	env, _ := layoutServer(t)
 	steps, base := 0, env.Exec
@@ -289,7 +296,7 @@ func TestLayoutFinishesWhereverItStops(t *testing.T) {
 		return base(ctx, c)
 	}
 	env.now = env.now.Add(time.Minute)
-	if err := env.Layout(context.Background(), LayoutOpts{Target: "shared", SharedFrom: "w", Restart: true}); err != nil {
+	if err := env.Layout(context.Background(), stopLayoutOpts()); err != nil {
 		t.Fatal(err)
 	}
 	if steps < 10 {
@@ -321,7 +328,7 @@ func stopLayoutAt(t *testing.T, stopAt int, kill bool) {
 		return base(ctx, c)
 	}
 	env.now = env.now.Add(time.Minute)
-	o := LayoutOpts{Target: "shared", SharedFrom: "w", Restart: true}
+	o := stopLayoutOpts()
 	done := make(chan error, 1)
 	go func() {
 		defer close(done)
@@ -331,6 +338,11 @@ func stopLayoutAt(t *testing.T, stopAt int, kill bool) {
 		t.Fatal("an interrupted layout succeeded")
 	}
 	env.Exec = base
+	if shared, err := env.loadedSharedTrack(); err != nil {
+		t.Fatal(err)
+	} else if err := env.verifyRequired(shared, env.binary()); err != nil {
+		t.Errorf("where it stopped, the shared file lacks what its policy requires: %v", err)
+	}
 	for _, site := range sites {
 		if env.host.pids[env.unit(site.ID)] == 0 {
 			if err := env.Start(ctx, []Site{site}); err != nil {
@@ -354,8 +366,10 @@ func stopLayoutAt(t *testing.T, stopAt int, kill bool) {
 			t.Error(err)
 		}
 	}
-	if got, err := env.sharedRequirement("w"); err != nil || !slices.Equal(got, []string{"weather"}) {
-		t.Errorf("shared requirement for w: %v, %v", got, err)
+	for _, id := range []string{"a", "w"} {
+		if got, err := env.sharedRequirement(id); err != nil || !slices.Equal(got, []string{"weather"}) {
+			t.Errorf("shared requirement for %s: %v, %v", id, got, err)
+		}
 	}
 	requirePoliciesHold(t, env, sites)
 }

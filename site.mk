@@ -429,8 +429,9 @@ build-all-platforms: build-linux-amd64 build-linux-arm64 build-darwin-arm64 ## C
 #     DEPLOY_SITES ?= example_com
 #     include core/site.mk
 #
-# DEPLOY_OPTS=--themes also replaces the sites' themes with the site's own
-# (themes/ in its custom directory, custom/themes by default).
+# DEPLOY_OPTS=--themes also replaces the site's themes with its own (themes/
+# in its custom directory, custom/themes by default): only for a site alone on
+# the shared file. Otherwise deploy the binary, then DEPLOY_OPTS=--themes-only.
 SERVER_ARCH ?= amd64
 SITE ?= $(if $(filter 1,$(words $(DEPLOY_SITES))),$(DEPLOY_SITES))
 # A checkout that develops against core's themes can keep transfers site-local.

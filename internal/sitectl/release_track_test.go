@@ -38,6 +38,11 @@ func TestScopedReleaseFromLegacyPin(t *testing.T) {
 	legacy := filepath.Join(env.releasesDir(), "v0.33.0-legacy-weather", "app")
 	writeFiles(t, filepath.Dir(legacy), map[string]string{"app": "\x7fELFweather-v1"})
 	writeFiles(t, env.binDir(), map[string]string{"app": "\x7fELFshared"})
+	for _, binary := range []string{legacy, env.binary()} {
+		if err := os.Chmod(binary, 0o755); err != nil { // executables, as on a server
+			t.Fatal(err)
+		}
+	}
 	env.host.launch["app@weather"] = legacy
 	if err := env.Start(ctx, []Site{site, other}); err != nil {
 		t.Fatal(err)

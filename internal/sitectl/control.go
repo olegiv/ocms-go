@@ -151,7 +151,22 @@ func sleep(ctx context.Context, d time.Duration) error {
 
 // Start starts the sites' units.
 func (a *App) Start(ctx context.Context, sites []Site) error {
-	return a.each(sites, func(site Site) error { return a.systemctl(ctx, "start", a.unit(site.ID)) })
+	return a.each(sites, func(site Site) error {
+		if err := a.stillRegistered(site); err != nil {
+			return err
+		}
+		return a.systemctl(ctx, "start", a.unit(site.ID))
+	})
+}
+
+// stillRegistered is checked under the deploy lock right before a unit
+// starts: a site selected before the lock may have been removed since, and
+// its unit, without the drop-in that sets its user, would run as root.
+func (a *App) stillRegistered(site Site) error {
+	if _, err := a.Site(site.ID); err != nil {
+		return fmt.Errorf("not started: %w", err)
+	}
+	return nil
 }
 
 // Stop stops the sites' units. systemd waits for the graceful drain
@@ -200,6 +215,10 @@ func (a *App) restart(ctx context.Context, sites []Site, expected string) error 
 		stopped = append(stopped, site)
 	}
 	for _, site := range stopped {
+		if err := a.stillRegistered(site); err != nil {
+			fail(site, "%v", err)
+			continue
+		}
 		if err := a.systemctl(ctx, "start", a.unit(site.ID)); err != nil {
 			fail(site, "did not start: %v", err)
 			continue

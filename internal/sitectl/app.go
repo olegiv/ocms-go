@@ -73,7 +73,11 @@ type App struct {
 	LockDatabase  func(path string) (io.Closer, error)         // excludes local application use during pull
 	VerifyModules func(binary string, required []string) error // inspects a binary without running it
 	ListModules   func(binary string) ([]string, error)        // the custom modules a binary has, without running it
-	ProcDir       string                                       // defaults to /proc
+	// BuiltinModules are the application's own custom modules: every build
+	// carries them, so no deploy drops them, and plans do not list them as
+	// unprotected.
+	BuiltinModules []string
+	ProcDir        string // defaults to /proc
 
 	// Scripts in Root that the previous implementation ran from cron.
 	// Migrate retires them; Init refuses to run beside them.

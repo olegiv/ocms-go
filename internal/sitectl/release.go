@@ -79,7 +79,9 @@ func setReleaseLink(link, binary string) error {
 		return fmt.Errorf("cannot link release executable %s: %w", binary, err)
 	}
 	dir := filepath.Dir(link)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	// bin/ and a track's directory are on the launch path: open whatever
+	// the umask, when created here.
+	if err := mkdirOpen(dir); err != nil {
 		return err
 	}
 	target, err := filepath.Rel(dir, binary)
@@ -219,7 +221,7 @@ func (a *App) receive(r io.Reader, wantSHA string) (path, sum string, err error)
 	if !sha256Re.MatchString(wantSHA) {
 		return "", "", errors.New("--sha256 must be 64 hex digits")
 	}
-	if err := os.MkdirAll(a.releasesDir(), 0o755); err != nil {
+	if err := a.makeReleaseDir(a.releasesDir()); err != nil {
 		return "", "", err
 	}
 	// Inside releases/: the rename into place must not cross filesystems.
@@ -263,7 +265,7 @@ func (a *App) newRelease(track releaseTrack, path, sum string) (string, error) {
 	release := a.releaseID(sum)
 	binary := track.binary(release, a.Name)
 	dir := filepath.Dir(binary)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := a.makeReleaseDir(dir); err != nil {
 		return "", err
 	}
 	if existing, err := fileSHA256(binary); err == nil {
@@ -318,7 +320,8 @@ func (a *App) activateTrack(ctx context.Context, track releaseTrack, release str
 		return err
 	}
 	candidate := track.binary(release, a.Name)
-	if err := a.verifyReleaseArtifact(track, candidate); err != nil {
+	digest, err := a.verifyReleaseArtifact(track, candidate)
+	if err != nil {
 		return err
 	}
 	if track.site == nil {
@@ -331,16 +334,25 @@ func (a *App) activateTrack(ctx context.Context, track releaseTrack, release str
 		return err
 	}
 	previous := linkedRelease(track.link)
-	if track.site != nil {
-		if previous == release {
-			previous = linkedRelease(track.previous)
-		} else if err := setReleaseLink(track.previous, track.binary(previous, a.Name)); err != nil {
+	// The release the link names already, or its bytes again under a new
+	// name, is a retry: the way back stays what came before it.
+	again := previous == release
+	if previous != "" && !again {
+		// An outgoing release that cannot be read leaves the history as
+		// it is.
+		same, known := holdsDigest(track.binary(previous, a.Name), digest)
+		again = same || !known
+	}
+	if !again {
+		if err := a.recordPrevious(track, previous); err != nil {
 			return err
 		}
 	}
+	previous = linkedRelease(track.previous)
 	if err := setReleaseLink(track.link, candidate); err != nil {
 		return err
 	}
+	a.dropSelfPrevious(track, release)
 	a.logf("Installed release %s", release)
 
 	err = a.restart(ctx, sites, candidate)
@@ -351,10 +363,20 @@ func (a *App) activateTrack(ctx context.Context, track releaseTrack, release str
 			a.logf("warning: could not remove old releases: %v", pruneErr)
 		}
 	}
+	if err != nil {
+		if hintErr := a.checkRollbackHint(track, previous, digest); hintErr != nil {
+			listing := ""
+			if track.site != nil {
+				listing = " " + track.site.ID
+			}
+			a.logf("No release to go back to is known (%v): choose one from %s releases%s", hintErr, filepath.Base(a.ctl()), listing)
+			previous = ""
+		}
+	}
 	if err != nil && previous != "" {
 		// No automatic rollback: the new binary may already have migrated a
 		// database, and the old one is not guaranteed to run on it.
-		target := "<site>..."
+		target := "--shared-sites"
 		if track.site != nil {
 			target = track.site.ID
 		}
@@ -364,6 +386,80 @@ func (a *App) activateTrack(ctx context.Context, track releaseTrack, release str
 		a.logf("Release %s is still installed. To go back: %s rollback %s --to %s", release, filepath.Base(a.ctl()), target, previous)
 	}
 	return err
+}
+
+// holdsDigest reports whether the file at path holds the bytes digest
+// names, and whether it could be read to tell. The digest is that of the
+// release a switch verified: only the other file is read.
+func holdsDigest(path, digest string) (same, known bool) {
+	sum, err := fileSHA256(path)
+	if err != nil {
+		return false, false
+	}
+	return sum == digest, true
+}
+
+// checkRollbackHint holds the release a failed switch offers to go back
+// to to what a rollback would check: what the policy records now (the
+// shared one, not the switch's plan), and other bytes than the failed
+// release, whose verified digest is failed.
+func (a *App) checkRollbackHint(track releaseTrack, previous, failed string) error {
+	if previous == "" {
+		return errors.New("no previous release is recorded")
+	}
+	if err := a.release(track, previous); err != nil {
+		return err
+	}
+	check := track
+	if track.site == nil {
+		recorded, err := a.loadedSharedTrack()
+		if err != nil {
+			return err
+		}
+		check = recorded
+	}
+	digest, err := a.verifyReleaseArtifact(check, track.binary(previous, a.Name))
+	if err != nil {
+		return err
+	}
+	if digest == failed {
+		return fmt.Errorf("%s holds the same bytes", previous)
+	}
+	return nil
+}
+
+// dropSelfPrevious keeps previous from naming the release now current:
+// going back to it would change nothing. (A switch away from a release
+// that is gone, or cannot be read, keeps the old link, which may name the
+// release it switched to.) It runs after the link has moved, so a failure
+// is reported and the restart goes on.
+func (a *App) dropSelfPrevious(track releaseTrack, current string) {
+	if linkedRelease(track.previous) != current {
+		return
+	}
+	if err := os.Remove(track.previous); err != nil && !errors.Is(err, os.ErrNotExist) {
+		a.logf("warning: %s still names the current release %s; remove it: %v", track.previous, current, err)
+	}
+}
+
+// recordPrevious makes outgoing the track's previous release: what a
+// failed switch offers to go back to. Without an outgoing release, or with
+// its executable gone, there is none, and an older link would name the
+// wrong one: it goes.
+func (a *App) recordPrevious(track releaseTrack, outgoing string) error {
+	if outgoing != "" {
+		_, err := os.Stat(track.binary(outgoing, a.Name))
+		switch {
+		case err == nil:
+			return setReleaseLink(track.previous, track.binary(outgoing, a.Name))
+		case !errors.Is(err, os.ErrNotExist):
+			return err // not gone, only unreadable: keep the history
+		}
+	}
+	if err := os.Remove(track.previous); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // snapshotTargets keeps the database of every site a switch to release
@@ -397,7 +493,7 @@ func (a *App) snapshotDir(site Site) string {
 func (a *App) releaseSnapshot(ctx context.Context, site Site, release string) (string, error) {
 	dir := a.snapshotDir(site)
 	// The site's directory stays open: a track there runs as the site user.
-	if err := errors.Join(os.MkdirAll(filepath.Dir(dir), 0o755), os.MkdirAll(dir, 0o700)); err != nil {
+	if err := errors.Join(mkdirOpen(filepath.Dir(dir)), os.MkdirAll(dir, 0o700)); err != nil {
 		return "", err
 	}
 	file, err := os.CreateTemp(dir, release+"-*.db.gz")
@@ -492,9 +588,10 @@ func (a *App) Rollback(ctx context.Context, release string, sites []Site) error 
 	}
 	current := linkedRelease(track.link)
 	if release == "" && track.site != nil {
-		release = linkedRelease(track.previous)
-		if release == "" {
-			return fmt.Errorf("%s has no previous release", track.site.ID)
+		// A previous link naming the current release, left by a switch
+		// that could not remove it, names no step back.
+		if release = linkedRelease(track.previous); release == "" || release == current {
+			return fmt.Errorf("%s has no previous release on its own track: name one with --to (see %s releases %s)", track.site.ID, filepath.Base(a.ctl()), track.site.ID)
 		}
 	}
 	if release == "" {
@@ -506,20 +603,23 @@ func (a *App) Rollback(ctx context.Context, release string, sites []Site) error 
 		return err
 	}
 	candidate := track.binary(release, a.Name)
-	if err := a.verifyReleaseArtifact(track, candidate); err != nil {
+	digest, err := a.verifyReleaseArtifact(track, candidate)
+	if err != nil {
 		return err
 	}
 	if _, err := a.snapshotTargets(ctx, sites, release); err != nil {
 		return err
 	}
-	if track.site != nil && current != release {
-		if err := setReleaseLink(track.previous, track.binary(current, a.Name)); err != nil {
+	// Going to the same bytes under another name is no step in history.
+	if same, known := holdsDigest(track.binary(current, a.Name), digest); current != release && (current == "" || known && !same) {
+		if err := a.recordPrevious(track, current); err != nil {
 			return err
 		}
 	}
 	if err := setReleaseLink(track.link, candidate); err != nil {
 		return err
 	}
+	a.dropSelfPrevious(track, release)
 	a.logf("Current release is now %s (was %s)", release, current)
 	if err := a.restart(ctx, sites, candidate); err != nil {
 		return err
@@ -531,15 +631,27 @@ func (a *App) Rollback(ctx context.Context, release string, sites []Site) error 
 }
 
 // previousRelease is the newest release older than current that carries
-// the track's required modules; it names those it passes over.
+// the track's required modules; it names those it passes over. A release
+// with the current one's bytes would change nothing: it does not count.
 func (a *App) previousRelease(track releaseTrack, releases []string, current string) (string, error) {
+	same, sameErr := fileSHA256(track.binary(current, a.Name))
 	older := 0
 	for _, name := range slices.Backward(releases) {
 		if name >= current {
 			continue
 		}
+		sum, err := fileSHA256(track.binary(name, a.Name))
+		if err != nil {
+			return "", fmt.Errorf("release %s cannot be read (%w): name the release to go back to with --to", name, err)
+		}
+		if sameErr == nil && sum == same {
+			continue
+		}
 		older++
 		if err := a.verifyRequired(track, track.binary(name, a.Name)); err != nil {
+			if !errors.Is(err, ErrModuleMissing) {
+				return "", fmt.Errorf("release %s cannot be checked (%w): name the release to go back to with --to", name, err)
+			}
 			a.logf("Passing over release %s: %v", name, err)
 			continue
 		}
@@ -548,7 +660,7 @@ func (a *App) previousRelease(track releaseTrack, releases []string, current str
 	if older > 0 {
 		return "", fmt.Errorf("no release older than the current one (%s) carries the required modules %v", current, track.required)
 	}
-	return "", fmt.Errorf("no release older than the current one (%s)", current)
+	return "", fmt.Errorf("no release older than the current one (%s) with other bytes", current)
 }
 
 // prune removes all but the newest releases; the current one always stays.
@@ -575,10 +687,7 @@ func (a *App) prune(ctx context.Context, track releaseTrack) error {
 }
 
 func (a *App) protectedReleases(ctx context.Context, track releaseTrack) (map[string]bool, error) {
-	protected := map[string]bool{linkedRelease(track.link): true}
-	if track.site != nil {
-		protected[linkedRelease(track.previous)] = true
-	}
+	protected := map[string]bool{linkedRelease(track.link): true, linkedRelease(track.previous): true}
 	sites, err := a.Sites()
 	if err != nil {
 		return nil, err

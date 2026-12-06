@@ -164,6 +164,14 @@ func TestSharedFileSwitchesForTheWholeGroup(t *testing.T) {
 	if err := env.Stage(bytes.NewReader(data), sum); err != nil {
 		t.Fatal(err)
 	}
+	for name, err := range map[string]error{
+		"staged install a b": env.InstallStaged(ctx, sum, []Site{a, b}, nil),
+		"activate a":         env.Activate(ctx, current, []Site{a}),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "also runs") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 	themes := strings.NewReader("not read")
 	if err := env.InstallStaged(ctx, sum, []Site{a, b, c}, themes); err == nil || !strings.Contains(err.Error(), "themes would replace those of all 3 sites") {
 		t.Errorf("one checkout's themes for the group: %v", err)
@@ -186,5 +194,82 @@ func TestSharedFileSwitchesForTheWholeGroup(t *testing.T) {
 	// A site with its own track stays its own business.
 	if err := env.CheckDeployTargets(ctx, []Site{sites["w"]}, "auto"); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestServerChangesTakeTheDeployLock: every operation that changes the
+// registry, a launch or a module policy waits its turn behind the deploy
+// lock, as deploys do: site remove rewrites the shared policy, and a
+// layout or deploy beside it would lose another site's requirement.
+func TestServerChangesTakeTheDeployLock(t *testing.T) {
+	ctx := context.Background()
+	env, sites := sharedWeatherServer(t)
+	w := sites["w"]
+	tree := serverTree(t, env)
+	for name, change := range map[string]func() error{
+		"site add":    func() error { return env.AddSite(ctx, SiteSpec{Domain: "new.example.com", User: currentUser(t)}) },
+		"site remove": func() error { return env.RemoveSite(ctx, w) },
+		"site pin":    func() error { return env.PinSite(ctx, w, nil) },
+		"site share":  func() error { return env.ShareSite(ctx, w) },
+		"site log":    func() error { return env.MoveSiteLogs(ctx, []Site{w}) },
+		"layout":      func() error { return env.Layout(ctx, LayoutOpts{Target: "separate"}) },
+		"migrate":     func() error { return env.Migrate(ctx, MigrateOpts{}) },
+	} {
+		err := env.WithDeployLock(change)
+		if !errors.Is(err, ErrDeployBusy) {
+			t.Errorf("%s while the deploy lock is held: %v", name, err)
+		}
+	}
+	if !maps.Equal(serverTree(t, env), tree) {
+		t.Error("an operation changed the server while the deploy lock was held")
+	}
+}
+
+// TestNullSharedPolicyIsEmpty: a policy file holding JSON null is no
+// policy, not a crash at the next write.
+func TestNullSharedPolicyIsEmpty(t *testing.T) {
+	env, _ := sharedWeatherServer(t)
+	path := env.sharedTrack().policy()
+	writeFiles(t, filepath.Dir(path), map[string]string{filepath.Base(path): "null"})
+	if err := env.setSharedRequirement("w", []string{"weather"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := env.sharedRequirement("w"); err != nil || !slices.Equal(got, []string{"weather"}) {
+		t.Errorf("shared requirement for w: %v, %v", got, err)
+	}
+}
+
+// TestDefaultRollbackPassesOverOnlyAMissingModule: rollback without --to
+// passes over an older release that lacks a required module; one it
+// cannot check stops it, instead of going further back unasked.
+func TestDefaultRollbackPassesOverOnlyAMissingModule(t *testing.T) {
+	ctx := context.Background()
+	env, sites := sharedWeatherServer(t)
+	group := []Site{sites["a"], sites["b"], sites["c"], sites["w"]}
+	if err := env.ShareSite(ctx, sites["w"]); err != nil {
+		t.Fatal(err)
+	}
+	for _, build := range []string{"core+weather 2", "core+weather 3"} {
+		env.now = env.now.Add(time.Minute)
+		if err := env.install(t, build, group...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	releases, err := env.Releases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The release before the current one can no longer be read.
+	damaged := env.sharedTrack().binary(releases[len(releases)-2], env.Name)
+	if err := os.Remove(damaged); err != nil {
+		t.Fatal(err)
+	}
+	current := env.Current()
+	err = env.Rollback(ctx, "", group)
+	if err == nil || !strings.Contains(err.Error(), releases[len(releases)-2]) {
+		t.Fatalf("rollback past a release it cannot check: %v\n%s", err, env.out)
+	}
+	if env.Current() != current {
+		t.Errorf("rollback went back to %s", env.Current())
 	}
 }

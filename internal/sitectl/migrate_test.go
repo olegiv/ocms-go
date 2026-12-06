@@ -44,7 +44,7 @@ func legacyServer(t *testing.T) (*testEnv, map[string]Site, map[string]string) {
 		have, err := env.ListModules(path)
 		for _, name := range required {
 			if err == nil && !slices.Contains(have, name) {
-				err = fmt.Errorf("binary is missing required custom module %s", name)
+				err = fmt.Errorf("%w %s", ErrModuleMissing, name)
 			}
 		}
 		return err
@@ -54,6 +54,11 @@ func legacyServer(t *testing.T) (*testEnv, map[string]Site, map[string]string) {
 	writeFiles(t, filepath.Dir(core), map[string]string{"app": "\x7fELFcore"})
 	writeFiles(t, filepath.Dir(weather), map[string]string{"app": "\x7fELFcore+weather"})
 	writeFiles(t, env.binDir(), map[string]string{"app": "\x7fELFstale"})
+	for _, binary := range []string{core, weather, env.binary()} {
+		if err := os.Chmod(binary, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	writeFiles(t, env.Root, map[string]string{"backup-multi.sh": "#!/bin/sh\necho backup\n", "healthcheck-multi.sh": "#!/bin/sh\necho check\n"})
 	crontab := "#@desc: oCMS backup\n0\t3\t*\t*\t*\t(" + filepath.Join(env.Root, "backup-multi.sh") + " >> /var/log/app-backup.log 2>&1)  > /dev/null\n" +
 		"#@desc: oCMS multi healthcheck\n*/5\t*\t*\t*\t*\t(" + filepath.Join(env.Root, "healthcheck-multi.sh") + " 2>&1 | grep -v \"^$\")  > /dev/null\n" +

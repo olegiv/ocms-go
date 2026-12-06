@@ -221,6 +221,12 @@ func (a *App) Deploy(ctx context.Context, o DeployOpts) error {
 }
 
 func fileSHA256(path string) (string, error) {
+	// Only a regular file: opening a FIFO to read would wait for a writer.
+	if info, err := os.Stat(path); err != nil {
+		return "", err
+	} else if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is no regular file", path)
+	}
 	f, err := os.Open(path) // #nosec G304 -- file the operator named
 	if err != nil {
 		return "", err
@@ -282,7 +288,9 @@ func (a *App) bootstrap(ctx context.Context, host, ctlBinary string, dryRun, too
 	if head, err := readHead(ctlBinary, 4); !dryRun && (err != nil || !bytes.Equal(head, []byte("\x7fELF"))) {
 		return fmt.Errorf("%s is not a Linux executable (build it with GOOS=linux)", ctlBinary)
 	}
-	script := fmt.Sprintf("set -e; mkdir -p %[1]s; cat > %[2]s.new; chmod 755 %[2]s.new; mv -f %[2]s.new %[2]s", a.binDir(), a.ctl())
+	// umask 022: the root and bin/ it creates are on every site's launch
+	// path, whatever root's own umask.
+	script := fmt.Sprintf("set -e; umask 022; mkdir -p %[1]s; cat > %[2]s.new; chmod 755 %[2]s.new; mv -f %[2]s.new %[2]s", a.binDir(), a.ctl())
 	if err := r.exec(ctx, ctlBinary, nil, "ssh", "-C", host, script); err != nil {
 		return err
 	}

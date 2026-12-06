@@ -20,8 +20,9 @@ import (
 // written by hand, keeps a plain binary at bin/<Name>, and runs the scripts
 // from cron. Migrate gives every site a managed launch of the bytes it runs
 // now: sites running the same executable share a release, any other site
-// gets its own track. Nothing restarts, and at every step a restart of any
-// site starts what it runs at that moment.
+// gets its own track. The adoption restarts nothing, and at every step a
+// restart of any site starts what it runs at that moment; a layout named
+// with it may restart sites afterwards, with consent (LayoutOpts.Restart).
 
 // MigrateOpts selects how Migrate places the sites it adopts, and the
 // layout it moves the server to afterwards, if any.
@@ -51,6 +52,7 @@ type migrant struct {
 	managed  string   // "shared" or "own" when on a managed track already
 	plan     string   // "share" or "pin" for a site it adopts
 	restart  bool     // a pin that stopped before its drop-in: starts over
+	leftover []string // the policy such a pin left behind, which it carries
 	required []string // a pinned site's module policy
 	legacy   []string // ExecStart drop-ins to archive
 }
@@ -76,7 +78,7 @@ func (a *App) Migrate(ctx context.Context, o MigrateOpts) error {
 		if err != nil {
 			return err
 		}
-		a.printMigration(m, true)
+		a.printMigration(m, true, o.Target == "")
 		if o.Target == "" {
 			return nil
 		}
@@ -88,6 +90,7 @@ func (a *App) Migrate(ctx context.Context, o MigrateOpts) error {
 		if err != nil {
 			return err
 		}
+		a.markUnready(ctx, p)
 		a.logf("Then layout %s:", o.Target)
 		a.printLayout(p, o.layout(), false)
 		return nil
@@ -102,7 +105,7 @@ func (a *App) Migrate(ctx context.Context, o MigrateOpts) error {
 		if err != nil {
 			return err
 		}
-		a.printMigration(m, false)
+		a.printMigration(m, false, o.Target == "")
 		if err := a.migrate(ctx, m); err != nil {
 			return err
 		}
@@ -145,35 +148,75 @@ func (a *App) predictLayout(m *migration) ([]*layoutSite, sharedRelease, error) 
 			}
 			s.managed, s.required = "own", track.required
 		default:
-			s.required = unionModules(entries[g.site.ID], g.required)
+			// What apply records: the named or carried requirement, or for
+			// a share that stopped halfway, the policy it left.
+			required := g.required
+			if g.managed == "shared" && g.restart {
+				required = g.leftover
+			}
+			s.required = unionModules(entries[g.site.ID], required)
 		}
 		if s.managed == "own" {
 			if s.file, err = filepath.EvalSymlinks(g.launch); err != nil {
 				return nil, current, err
 			}
 		}
+		s.modules = g.modules
 		sites = append(sites, s)
 	}
 	return sites, current, nil
 }
 
 func (a *App) migrate(ctx context.Context, m *migration) error {
-	for _, g := range m.sites {
-		if g.restart {
-			// Its policy alone never changed what systemd launches.
-			if err := os.Remove(a.siteTrack(g.site).policy()); err != nil {
-				return err
-			}
-			a.logf("%s: an earlier pin stopped before its drop-in; starting it over", g.site.ID)
-		}
-	}
 	// Own tracks first: a site that runs the plain bin/<Name> must not
 	// follow it when it becomes the shared release.
 	for _, g := range m.sites {
 		if g.plan == "pin" {
+			if g.restart {
+				a.logf("%s: an earlier pin stopped before its drop-in; starting it over", g.site.ID)
+			}
+			// It requires what the policy it left does, which stays
+			// until the new one replaces it.
 			if err := a.pinSite(ctx, g.site, g.required); err != nil {
 				return err
 			}
+		}
+	}
+	// What a sharing site requires guards the shared release from the
+	// switch on: the policy has it first, checked against the executable
+	// that becomes the shared release, so a run that stops at the switch,
+	// or one run again without --require-module, keeps it.
+	next := m.source
+	if next == "" {
+		next = a.binary()
+	}
+	for _, g := range m.sites {
+		if g.managed == "shared" && g.restart {
+			// A share or pin that stopped with the site following
+			// bin/<Name>: its policy moves to the shared one.
+			if err := a.addSharedRequirement(g.site.ID, g.leftover); err != nil {
+				return err
+			}
+			if err := os.Remove(a.siteTrack(g.site).policy()); err != nil {
+				return err
+			}
+			a.logf("%s: finished a share that stopped halfway", g.site.ID)
+			continue
+		}
+		if g.plan != "share" {
+			continue
+		}
+		if len(g.required) > 0 {
+			if err := a.addSharedRequirementOn(g.site.ID, g.required, next); err != nil {
+				return err
+			}
+		}
+		// A pin left halfway: its policy goes once the shared one has it.
+		if g.restart {
+			if err := os.Remove(a.siteTrack(g.site).policy()); err != nil {
+				return err
+			}
+			a.logf("%s: an earlier pin stopped before its drop-in; it shares instead", g.site.ID)
 		}
 	}
 	switch {
@@ -183,17 +226,14 @@ func (a *App) migrate(ctx context.Context, m *migration) error {
 		}
 	case m.plain:
 		// No site shares: every one has its own track now, and the plain
-		// file is nothing's launch. The first shared deploy installs one.
-		if err := errors.Join(a.keepPlainBinary(), os.Remove(a.binary())); err != nil {
+		// file is nothing's launch. It goes once its copy is kept. Layout
+		// shared --shared-from, or a deploy to a site added later, makes
+		// bin/<Name> a release link.
+		if err := a.keepPlainBinary(); err != nil {
 			return err
 		}
-	}
-	// What a sharing site requires guards the shared release from now on.
-	for _, g := range m.sites {
-		if g.plan == "share" && len(g.required) > 0 {
-			if err := a.addSharedRequirement(g.site.ID, g.required); err != nil {
-				return err
-			}
+		if err := os.Remove(a.binary()); err != nil {
+			return err
 		}
 	}
 	for _, g := range m.sites {
@@ -230,6 +270,12 @@ func (a *App) surveyMigration(ctx context.Context, o MigrateOpts) (*migration, e
 	sites, err := a.Sites()
 	if err != nil {
 		return nil, err
+	}
+	// Without a site, nothing shows what the plain binary, the scripts'
+	// cron jobs and the stopped units are for: a migration would retire
+	// them all and report success.
+	if len(sites) == 0 {
+		return nil, fmt.Errorf("no sites in %s: restore it, or register this server's sites, before migrating", a.registry())
 	}
 	if err := a.checkUnregisteredUnits(ctx, sites); err != nil {
 		return nil, err
@@ -317,7 +363,7 @@ func (a *App) surveySite(ctx context.Context, site Site) (*migrant, error) {
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, errors.Join(err, fmt.Errorf("%s has a managed pin but launches %s", site.ID, g.launch))
 		}
-		g.restart = true
+		g.restart, g.leftover = true, track.required
 	}
 	link, err := os.Lstat(a.binary())
 	switch {
@@ -444,7 +490,13 @@ func (a *App) planMigration(m *migration, o MigrateOpts) error {
 			for _, name := range mixed {
 				errs = append(errs, fmt.Errorf("%s: %s sets ExecStart along with other settings; move ExecStart into a drop-in of its own", g.site.ID, name))
 			}
-			g.required = normalModules(o.Required[g.site.ID])
+			// A pin that stopped halfway left a policy: it stays
+			// required unless the operator names what the site requires.
+			if names, ok := o.Required[g.site.ID]; ok {
+				g.required = normalModules(names)
+			} else {
+				g.required = normalModules(g.leftover)
+			}
 			t := releaseTrack{required: g.required}
 			if err := a.verifyRequired(t, a.procExecutable(g.pid)); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", g.site.ID, err))
@@ -464,6 +516,7 @@ func (a *App) planMigration(m *migration, o MigrateOpts) error {
 						g.required = append(g.required, name)
 					}
 				}
+				g.required = unionModules(g.required, g.leftover)
 			}
 			if _, err := a.adoptableExecutable(g.launch); err != nil {
 				errs = append(errs, fmt.Errorf("cannot adopt %s: %w", g.site.ID, err))
@@ -473,6 +526,43 @@ func (a *App) planMigration(m *migration, o MigrateOpts) error {
 			if err := a.verifyRequired(t, a.procExecutable(g.pid)); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", g.site.ID, err))
 			}
+		}
+	}
+	// The executable that becomes the shared release must carry what the
+	// shared policy records already (a site out of the registry keeps its
+	// entry) and what the sharing sites will require.
+	if m.source != "" {
+		entries, err := a.readSharedPolicy()
+		if err != nil {
+			return err
+		}
+		lists := mapValues(entries)
+		for _, g := range m.sites {
+			if g.plan == "share" {
+				lists = append(lists, g.required)
+			}
+		}
+		if err := a.verifyRequired(releaseTrack{required: unionModules(lists...)}, m.source); err != nil {
+			errs = append(errs, fmt.Errorf("the shared release %s would lack what the shared policy records: %w", m.shared[:8], err))
+		}
+	}
+	// Every sharing site starts the shared release at its next start: the
+	// file it will be must be one they can start (an installed release
+	// with these bytes, or the source linked in as one).
+	if m.shared != "" {
+		// A release link stays as it is; an adopted executable becomes an
+		// installed release with its bytes, or is linked in as one.
+		next := a.binary()
+		if m.source != "" {
+			next = m.source
+			if installed, err := a.findRelease(m.shared); err != nil {
+				return err
+			} else if installed != "" {
+				next = a.sharedTrack().binary(installed, a.Name)
+			}
+		}
+		if err := a.checkReleaseFile(next); err != nil {
+			errs = append(errs, fmt.Errorf("the shared release: %w", err))
 		}
 	}
 	return errors.Join(errs...)
@@ -514,6 +604,10 @@ func (a *App) adoptableExecutable(path string) (string, error) {
 	}
 	if err := checkRootFile(source); err != nil {
 		return "", fmt.Errorf("cannot adopt executable with unsafe ownership or mode: %w", err)
+	}
+	// Refused, not changed: the adopted release is the same file.
+	if err := a.checkReleaseFile(source); err != nil {
+		return "", fmt.Errorf("cannot adopt: %w", err)
 	}
 	return source, nil
 }
@@ -580,6 +674,10 @@ func (a *App) adoptShared(m *migration) error {
 	if err != nil {
 		return err
 	}
+	// No managed release came before it: no older link names one.
+	if err := a.recordPrevious(a.sharedTrack(), a.Current()); err != nil {
+		return err
+	}
 	if err := a.switchTo(release); err != nil {
 		return err
 	}
@@ -591,15 +689,20 @@ func (a *App) adoptShared(m *migration) error {
 // this digest, linking source in as a new one when there is none.
 func (a *App) sharedReleaseOf(digest, source string) (string, error) {
 	release, err := a.findRelease(digest)
-	if err != nil || release != "" {
-		return release, err
+	if err != nil {
+		return "", err
+	}
+	if release != "" {
+		// A release found by its bytes becomes the shared file without a
+		// deploy's checks: it must be one the sites can start.
+		return release, a.checkReleaseFile(a.sharedTrack().binary(release, a.Name))
 	}
 	if source == "" {
 		return "", fmt.Errorf("no shared release holds %s", digest[:8])
 	}
 	release = a.releaseID(digest)
 	binary := a.sharedTrack().binary(release, a.Name)
-	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+	if err := a.makeReleaseDir(filepath.Dir(binary)); err != nil {
 		return "", err
 	}
 	if err := linkOnce(source, binary); err != nil {
@@ -745,7 +848,13 @@ func (a *App) confirmLaunch(ctx context.Context, g *migrant, want string) error 
 // ShareSite puts a site on the shared release. It must run that release's
 // bytes already, so its next start runs what runs now.
 func (a *App) ShareSite(ctx context.Context, site Site) error {
-	return a.WithDeployLock(func() error { return a.shareSite(ctx, site) })
+	return a.WithDeployLock(func() error {
+		// What systemd launches next is what it has loaded.
+		if err := a.systemctl(ctx, "daemon-reload"); err != nil {
+			return err
+		}
+		return a.shareSite(ctx, site)
+	})
 }
 
 // shareSite is ShareSite inside the deployment lock. The site's module
@@ -786,8 +895,16 @@ func (a *App) shareSite(ctx context.Context, site Site) error {
 	if err != nil {
 		return err
 	}
+	if err := a.checkReleaseFile(a.binary()); err != nil {
+		return err
+	}
 	if g.digest != shared {
 		return fmt.Errorf("%s runs %s and the shared release is %s: deploy that release to %s first", site.ID, g.digest[:8], shared[:8], site.ID)
+	}
+	// A deploy of those bytes that failed its readiness check left them
+	// running: the site joins once it is ready.
+	if err := a.checkSiteReady(ctx, site); err != nil {
+		return err
 	}
 	archive, mixed, err := a.launchDropIns(site)
 	if err != nil {
@@ -830,6 +947,12 @@ func (a *App) shareSite(ctx context.Context, site Site) error {
 // the shared release is known to carry it, with what the other sites there
 // require.
 func (a *App) addSharedRequirement(id string, required []string) error {
+	return a.addSharedRequirementOn(id, required, a.binary())
+}
+
+// addSharedRequirementOn is addSharedRequirement for the shared release
+// binary is, or is about to become.
+func (a *App) addSharedRequirementOn(id string, required []string, binary string) error {
 	if len(required) == 0 {
 		return nil
 	}
@@ -842,7 +965,7 @@ func (a *App) addSharedRequirement(id string, required []string) error {
 		return err
 	}
 	t.required = unionModules(t.required, required)
-	if err := a.verifyRequired(t, a.binary()); err != nil {
+	if err := a.verifyRequired(t, binary); err != nil {
 		return fmt.Errorf("%s: the shared release lacks what it requires: %w", id, err)
 	}
 	return a.setSharedRequirement(id, unionModules(current, required))
@@ -941,13 +1064,23 @@ func (a *App) retireLegacyCron(ctx context.Context) error {
 	return nil
 }
 
-func (a *App) printMigration(m *migration, plan bool) {
+// printMigration prints what Migrate does; warn adds the custom modules no
+// policy will require, when no layout follows to print them.
+func (a *App) printMigration(m *migration, plan, warn bool) {
 	if plan {
 		a.logf("Migration plan (nothing changes until you run it without --plan):")
+	}
+	var unprotected []string
+	for _, g := range m.sites {
+		if g.plan != "" {
+			unprotected = a.appendUnprotected(unprotected, g.site.ID, g.modules, g.required)
+		}
 	}
 	for _, g := range m.sites {
 		what := ""
 		switch {
+		case g.managed == "shared" && g.restart:
+			what = "on the shared release already; finishes a share that stopped halfway"
 		case g.managed == "shared":
 			what = "on the shared release already"
 		case g.managed == "own":
@@ -974,6 +1107,9 @@ func (a *App) printMigration(m *migration, plan bool) {
 	}
 	for _, path := range m.scripts {
 		a.logf("  %s: retired from root's crontab and replaced by a script that does nothing", path)
+	}
+	if warn {
+		a.logUnprotected(unprotected)
 	}
 	a.logf("  Every unit's output goes to %s/<site>/ from its next start; %s and %s take over cron.", a.LogDir, a.CronFile, a.LogrotateFile)
 	a.logf("  No site restarts: each one's next start runs what it runs now.")
