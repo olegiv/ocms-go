@@ -93,8 +93,8 @@ func within(path, dir string) bool {
 func resolved(path string) string {
 	missing := ""
 	for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
-		if real, err := filepath.EvalSymlinks(dir); err == nil {
-			return filepath.Join(real, missing)
+		if target, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(target, missing)
 		}
 		if dir == filepath.Dir(dir) {
 			return path

@@ -432,6 +432,11 @@ build-all-platforms: build-linux-amd64 build-linux-arm64 build-darwin-arm64 ## C
 # DEPLOY_OPTS=--themes also replaces the site's themes with its own (themes/
 # in its custom directory, custom/themes by default): only for a site alone on
 # the shared file. Otherwise deploy the binary, then DEPLOY_OPTS=--themes-only.
+#
+# RELEASE=vX.Y.Z deploys that core release with this site's modules;
+# RELEASE=local deploys core's working tree as it is (any branch, uncommitted
+# changes included). Only --themes-only runs without RELEASE: a misspelt
+# RELEASE must not put a local build on the server.
 SERVER_ARCH ?= amd64
 SITE ?= $(if $(filter 1,$(words $(DEPLOY_SITES))),$(DEPLOY_SITES))
 # A checkout that develops against core's themes can keep transfers site-local.
@@ -442,10 +447,12 @@ build-ctl: ## Build ocmsctl, the deployment tool
 	@mkdir -p "$(build_dir)"
 	@cd "$(CORE_DIR)" && $(GO) build -trimpath -o "$(build_dir)/ocmsctl" ./cmd/ocmsctl
 
-deploy: build-ctl ## Build, upload and install; restart DEPLOY_SITES on DEPLOY_HOST
+deploy_local_binary = --binary "$(build_dir)/$(BINARY_NAME)-linux-$(SERVER_ARCH)"
+deploy_needs_release = deploy: set RELEASE=vX.Y.Z to deploy that core release, or RELEASE=local to deploy core's working tree as it is
+deploy: build-ctl ## Build, upload and install; restart DEPLOY_SITES on DEPLOY_HOST (RELEASE=vX.Y.Z|local)
 	@[ -n "$(DEPLOY_HOST)" ] && [ -n "$(DEPLOY_SITES)" ] || { echo "deploy: set DEPLOY_HOST and DEPLOY_SITES" >&2; exit 1; }
 	@$(deploy_env) "$(build_dir)/ocmsctl" deploy $(DEPLOY_HOST) $(DEPLOY_SITES) --arch $(SERVER_ARCH) \
-		$(if $(strip $(RELEASE)),--release "$(RELEASE)",--binary "$(build_dir)/$(BINARY_NAME)-linux-$(SERVER_ARCH)") $(DEPLOY_OPTS)
+		$(if $(filter local,$(strip $(RELEASE))),$(deploy_local_binary),$(if $(strip $(RELEASE)),--release "$(RELEASE)",$(if $(filter --themes-only,$(DEPLOY_OPTS)),$(deploy_local_binary),$(error $(deploy_needs_release))))) $(DEPLOY_OPTS)
 
 pull: build-ctl ## Copy a scrubbed production snapshot of SITE into this site
 	@[ -n "$(DEPLOY_HOST)" ] && [ -n "$(SITE)" ] || { echo "pull: set DEPLOY_HOST and SITE=<site id>" >&2; exit 1; }

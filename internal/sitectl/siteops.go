@@ -84,13 +84,44 @@ func (a *App) asSiteUser(ctx context.Context, site Site, op string, stdin io.Rea
 	if cred == nil {
 		return a.SiteOp(ctx, op, site.Dir, stdin, stdout)
 	}
+	return a.siteUserChild(ctx, site, op, cred, stdin, stdout)
+}
+
+// siteOpLimits bounds each site operation root runs as the site user. The
+// site controls what the operation reads (a database swapped for a FIFO
+// blocks a snapshot), the nightly backup runs every site in turn, and some
+// operations run under the deploy lock, which keeps the check from the
+// sites. A variable for tests.
+var siteOpLimits = map[string]time.Duration{
+	"paths":            time.Minute,
+	"env":              time.Minute,
+	"release-snapshot": 10 * time.Minute, // under the deploy lock
+	"themes":           10 * time.Minute, // under the deploy lock
+	"snapshot":         time.Hour,        // streamed to pull over SSH
+	"backup":           2 * time.Hour,
+}
+
+// siteUserChild runs op as a child with the site user's credentials, in a
+// process group of its own. When the operation's limit passes, or ctx ends
+// (an interrupt: the terminal no longer reaches that group), the whole group
+// is killed and the operation fails.
+func (a *App) siteUserChild(ctx context.Context, site Site, op string, cred *syscall.Credential, stdin io.Reader, stdout io.Writer) error {
+	limit, ok := siteOpLimits[op]
+	if !ok {
+		return fmt.Errorf("site operation %q has no time limit", op)
+	}
+	opCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	// The installed tool, not os.Executable: the site user must be able to
 	// run it, and a copy in root's home would not be. Its error is the last
 	// line it prints; without it, an alert would say only "exit status 1".
 	// The buffer first: io.MultiWriter stops at the first writer that fails,
 	// and a log on a full disk would take the error with it.
 	var stderr tailBuffer
-	err = a.Exec(ctx, Cmd{Name: a.ctl(), Args: []string{SiteOpCommand, op, site.Dir}, Stdin: stdin, Stdout: stdout, Stderr: io.MultiWriter(&stderr, a.Stderr), Cred: cred})
+	err := a.Exec(opCtx, Cmd{Name: a.ctl(), Args: []string{SiteOpCommand, op, site.Dir}, Stdin: stdin, Stdout: stdout, Stderr: io.MultiWriter(&stderr, a.Stderr), Cred: cred, Group: true})
+	if err != nil && ctx.Err() == nil && errors.Is(opCtx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%s: %s did not finish within %s, so it was stopped (%w)", site.ID, op, limit, err)
+	}
 	if msg := stderr.childError(filepath.Base(a.ctl()) + ": "); err != nil && msg != "" {
 		return fmt.Errorf("%s (%w)", msg, err)
 	}

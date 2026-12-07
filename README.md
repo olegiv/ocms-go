@@ -499,7 +499,7 @@ make run
 | `make templ` | Regenerate templ Go code from `.templ` files |
 | `make build-ctl` | Build `ocmsctl`, the deployment tool, for this machine and the server |
 | `make server-setup HOST=...` | Install or update `ocmsctl` on a server and prepare it |
-| `make deploy HOST=... SITES="..."` | Build, upload, install and restart sites behind a health check ([guide](docs/deploy-ubuntu-plesk.md)) |
+| `make deploy HOST=... SITES="..." RELEASE=vX.Y.Z\|local` | Build, upload, install and restart sites behind a health check; `RELEASE=local` deploys the working tree as it is ([guide](docs/deploy-ubuntu-plesk.md)) |
 | `make server-migrate HOST=... [LAYOUT=...]` | Move a shell-script server onto `ocmsctl`, optionally into a layout |
 | `make server-layout HOST=... LAYOUT=separate\|shared` | Give every site its own track, or put sites on one shared file ([layouts](docs/deploy-ubuntu-plesk.md#layouts)) |
 | `make pull HOST=... SITE=...` | Copy a scrubbed production snapshot into this checkout |

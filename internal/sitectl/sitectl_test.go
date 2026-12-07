@@ -822,14 +822,49 @@ func TestInitInstallsUnitAndKeepsAnExistingCronFile(t *testing.T) {
 	if !strings.Contains(cron, env.ctl()+" backup --all") || !strings.Contains(cron, env.ctl()+" check --all") {
 		t.Errorf("cron file:\n%s", cron)
 	}
-	if err := os.WriteFile(env.CronFile, []byte("# mine\n"), 0o644); err != nil {
-		t.Fatal(err)
+	// An edited file that still runs both jobs as root stays as it is:
+	// another schedule, an @word, the path quoted.
+	for _, mine := range []string{
+		"# mine\n30 2 * * * root " + env.ctl() + " backup a b || echo failed\n*/10 * * * * root " + env.ctl() + " check --all\n",
+		"@daily root \"" + env.ctl() + "\" backup --all || echo failed\n*/5 * * * * root '" + env.ctl() + "' check\n",
+	} {
+		if err := os.WriteFile(env.CronFile, []byte(mine), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.Init(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, env.CronFile); got != mine {
+			t.Errorf("init replaced an edited cron file with:\n%s", got)
+		}
 	}
-	if err := env.Init(context.Background()); err != nil {
-		t.Fatal(err)
+	// One that runs neither, has them commented out, runs them without
+	// the user field (lines for root's crontab) or as another user, is
+	// refused and kept: the server would have no backup or check (C7).
+	for _, edited := range []string{"# mine\n", "#0 3 * * * root " + env.ctl() + " backup --all\n# */5 * * * * root " + env.ctl() + " check --all\n",
+		"*/5 * * * * root " + env.ctl() + " check --all\n",
+		"0 3 * * * " + env.ctl() + " backup --all\n*/5 * * * * " + env.ctl() + " check --all\n",
+		"0 3 * * * ocms " + env.ctl() + " backup --all\n*/5 * * * * ocms " + env.ctl() + " check --all\n"} {
+		if err := os.WriteFile(env.CronFile, []byte(edited), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := env.Init(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "has no active line that runs "+env.ctl()+" backup") {
+			t.Errorf("init with %q: %v", edited, err)
+		}
+		if got := readFile(t, env.CronFile); got != edited {
+			t.Errorf("init changed a refused cron file to:\n%s", got)
+		}
 	}
-	if got := readFile(t, env.CronFile); got != "# mine\n" {
-		t.Errorf("init replaced an edited cron file with:\n%s", got)
+
+	// It refuses before it changes anything.
+	fresh := newTestEnv(t)
+	writeFiles(t, filepath.Dir(fresh.CronFile), map[string]string{filepath.Base(fresh.CronFile): "# mine\n"})
+	if err := fresh.Init(context.Background()); err == nil {
+		t.Fatal("init accepted a cron file without the jobs")
+	}
+	if _, err := os.Stat(filepath.Join(fresh.SystemdDir, "app@.service")); !errors.Is(err, os.ErrNotExist) || len(fresh.host.calls) != 0 {
+		t.Errorf("a refused init changed something: unit %v, calls %v", err, fresh.host.calls)
 	}
 }
 

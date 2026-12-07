@@ -244,11 +244,17 @@ func (a *App) migrate(ctx context.Context, m *migration) error {
 			return err
 		}
 	}
+	// The replacement schedule before the retirement: stopped between the
+	// two, the server runs both schedules until migrate runs again, never
+	// neither. (surveyMigration has checked a cron file that is there.)
+	if err := a.writeCron(); err != nil {
+		return err
+	}
 	if err := a.retireLegacyCron(ctx); err != nil {
 		return err
 	}
 	if err := a.Init(ctx); err != nil {
-		return err
+		return fmt.Errorf("%w\nfix the cause, then run %s init to finish setting up this server (%s already runs its backup and check)", err, filepath.Base(a.ctl()), a.CronFile)
 	}
 	var errs []error
 	for _, g := range m.sites {
@@ -278,6 +284,17 @@ func (a *App) surveyMigration(ctx context.Context, o MigrateOpts) (*migration, e
 		return nil, fmt.Errorf("no sites in %s: restore it, or register this server's sites, before migrating", a.registry())
 	}
 	if err := a.checkUnregisteredUnits(ctx, sites); err != nil {
+		return nil, err
+	}
+	// Migrate keeps a cron file that is there, and retires the scripts'
+	// backup and check: it must run this tool's. While scripts are left to
+	// retire, only the file this tool writes will do (a rerun finds the one
+	// an earlier run wrote); after that, Init's own check.
+	checkCron := a.checkCron
+	if len(a.activeLegacyScripts()) > 0 {
+		checkCron = a.checkOwnCron
+	}
+	if err := checkCron(); err != nil {
 		return nil, err
 	}
 	known := func(id string) bool { return slices.ContainsFunc(sites, func(s Site) bool { return s.ID == id }) }
@@ -1002,9 +1019,9 @@ func (a *App) activeLegacyScripts() []string {
 }
 
 // retireLegacyCron comments out root's crontab lines that run the previous
-// implementation's scripts, and replaces each script with one that does
-// nothing: a panel that writes the crontab back cannot run a second backup.
-// The originals stay in preMigrationDir.
+// implementation's scripts, and replaces each script with one that runs no
+// job and fails: a panel that writes the crontab back cannot run a second
+// backup. The originals stay in preMigrationDir.
 func (a *App) retireLegacyCron(ctx context.Context) error {
 	if len(a.LegacyScripts) == 0 {
 		return nil
@@ -1065,8 +1082,11 @@ func (a *App) retireLegacyCron(ctx context.Context) error {
 		if err := writeFileAtomic(keep, data, 0o600); err != nil {
 			return err
 		}
-		stub := fmt.Sprintf("#!/bin/sh\n# %s: %s backup and check run from %s.\n# The original is %s.\nexit 0\n",
-			a.legacyScriptMark(), a.ctl(), a.CronFile, keep)
+		// It fails, saying where the job went: a crontab line a panel
+		// writes back, or a run by hand, must not pass for a backup or a
+		// check. Quoted here-document: the shell expands nothing in it.
+		stub := fmt.Sprintf("#!/bin/sh\n# %[1]s.\ncat >&2 <<'RETIRED'\n%[2]s: %[1]s.\n%[3]s backup and check run from %[4]s.\nThe original is %[5]s.\nRETIRED\nexit 1\n",
+			a.legacyScriptMark(), path, a.ctl(), a.CronFile, keep)
 		if err := writeFileAtomic(path, []byte(stub), 0o755); err != nil {
 			return err
 		}

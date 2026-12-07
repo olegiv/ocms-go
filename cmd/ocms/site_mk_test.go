@@ -127,3 +127,64 @@ func TestSiteMakefileMigratesWithTheSiteEnv(t *testing.T) {
 		})
 	}
 }
+
+// TestDeployNeedsAnExplicitRelease: make deploy, from a site (site.mk) or
+// from core (Makefile), builds the local working tree only with
+// RELEASE=local. Without RELEASE, or with the variable misspelt, it stops
+// before ocmsctl runs; only --themes-only, which installs no binary, goes on
+// (B5: a bare or misspelt make deploy put whatever core had checked out, of
+// any branch and with uncommitted changes, on the production sites).
+//
+// Bug state: restore the --binary fallback for an empty RELEASE, and this
+// fails.
+func TestDeployNeedsAnExplicitRelease(t *testing.T) {
+	makeBin, err := exec.LookPath("make")
+	if err != nil {
+		t.Skip("make is not installed")
+	}
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := t.TempDir()
+	targets := map[string][]string{
+		"site.mk":  {"-f", filepath.Join(root, "site.mk"), "SITE_DIR=" + site, "CORE_DIR=" + root, "DEPLOY_HOST=root@example.test", "DEPLOY_SITES=example_com"},
+		"Makefile": {"-f", filepath.Join(root, "Makefile"), "HOST=root@example.test", "SITES=example_com"},
+	}
+	for name, base := range targets {
+		for _, tc := range []struct {
+			args []string
+			want string // in the ocmsctl deploy command; "" when make must refuse
+		}{
+			{nil, ""},
+			{[]string{"RELASE=v0.33.0"}, ""},
+			{[]string{"DEPLOY_OPTS=--themes"}, ""},
+			{[]string{"RELEASE=local"}, `--binary "`},
+			{[]string{"RELEASE=v0.33.0"}, `--release "v0.33.0"`},
+			{[]string{"DEPLOY_OPTS=--themes-only"}, `--binary "`},
+		} {
+			args := append(append([]string{"-n"}, base...), append(tc.args, "deploy")...)
+			cmd := exec.Command(makeBin, args...) // #nosec G204 -- fixed arguments
+			cmd.Dir = site
+			if name == "Makefile" {
+				cmd.Dir = root
+			}
+			cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+				return strings.HasPrefix(kv, "OCMS_") || strings.HasPrefix(kv, "RELEASE=") || strings.HasPrefix(kv, "DEPLOY_")
+			})
+			out, err := cmd.CombinedOutput()
+			command := ""
+			for line := range strings.Lines(string(out)) {
+				if strings.Contains(line, "--binary") || strings.Contains(line, "--release") {
+					command = line
+				}
+			}
+			switch {
+			case tc.want == "" && (err == nil || !strings.Contains(string(out), "set RELEASE=vX.Y.Z") || command != ""):
+				t.Errorf("%s %v: want a refusal before ocmsctl, got %v\n%s", name, tc.args, err, out)
+			case tc.want != "" && (err != nil || !strings.Contains(command, tc.want)):
+				t.Errorf("%s %v: want %s, got %v\n%s", name, tc.args, tc.want, err, out)
+			}
+		}
+	}
+}

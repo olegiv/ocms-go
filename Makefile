@@ -171,10 +171,15 @@ build-ctl:
 # MODULES_FROM="../site-repo ..." adds those checkouts' committed modules.
 # Themes go per site, from that site's checkout (DEPLOY_OPTS=--themes-only),
 # or with the binary for a site alone on the shared file (--themes).
-# Usage: make deploy HOST=root@server.example.com SITES="site1 site2" [RELEASE=vX.Y.Z [MODULES_FROM=DIR...]]
+# RELEASE=local deploys this checkout's working tree as it is (any branch,
+# uncommitted changes included). Only --themes-only runs without RELEASE: a
+# misspelt RELEASE must not put a local build on the server.
+# Usage: make deploy HOST=root@server.example.com SITES="site1 site2" RELEASE=vX.Y.Z|local [MODULES_FROM=DIR...]
+deploy_local_binary = --binary "$(BUILD_DIR)/$(BINARY_NAME)-linux-$(SERVER_ARCH)"
+deploy_needs_release = deploy: set RELEASE=vX.Y.Z to deploy that core release, or RELEASE=local to deploy this checkout's working tree as it is
 deploy: build-ctl
 	"$(BUILD_DIR)/ocmsctl" deploy $(HOST) $(SITES) --arch $(SERVER_ARCH) \
-		$(if $(strip $(RELEASE)),--release "$(RELEASE)" $(foreach dir,$(MODULES_FROM),--modules-from "$(dir)"),--binary "$(BUILD_DIR)/$(BINARY_NAME)-linux-$(SERVER_ARCH)") $(DEPLOY_OPTS)
+		$(if $(filter local,$(strip $(RELEASE))),$(deploy_local_binary),$(if $(strip $(RELEASE)),--release "$(RELEASE)" $(foreach dir,$(MODULES_FROM),--modules-from "$(dir)"),$(if $(filter --themes-only,$(DEPLOY_OPTS)),$(deploy_local_binary),$(error $(deploy_needs_release))))) $(DEPLOY_OPTS)
 
 # Install or update ocmsctl on a server and prepare it (unit, cron, logrotate).
 # Usage: make server-setup HOST=root@server.example.com

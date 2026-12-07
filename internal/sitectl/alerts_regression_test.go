@@ -157,14 +157,17 @@ func TestKillingAGroupThatEndedIsDone(t *testing.T) {
 }
 
 // Init leaves an existing cron file alone, but says when its backup line
-// lacks the fallback that has cron mail a failed backup.
+// lacks the fallback that has cron mail a failed backup. (A file without an
+// active backup or check line is refused: TestInitInstallsUnitAndKeeps...)
 func TestInitWarnsAboutACronLineWithoutFallback(t *testing.T) {
 	env := newTestEnv(t)
+	check := "*/5 * * * * root " + env.ctl() + " check --all\n"
 	for line, warn := range map[string]bool{
-		"0 3 * * * root " + env.ctl() + " backup --all >> /var/log/app-backup.log 2>&1\n":                   true,
-		"0 3 * * * root " + env.ctl() + " backup --all >> /var/log/app-backup.log 2>&1 || echo failed\n":    false,
-		"# 0 3 * * * root " + env.ctl() + " backup --all\n*/5 * * * * root " + env.ctl() + " check --all\n": false,
+		"0 3 * * * root " + env.ctl() + " backup --all >> /var/log/app-backup.log 2>&1\n":                                      true,
+		"0 3 * * * root " + env.ctl() + " backup --all >> /var/log/app-backup.log 2>&1 || echo failed\n":                       false,
+		"# 0 3 * * * root " + env.ctl() + " backup --all\n0 4 * * * root " + env.ctl() + " backup --all 2>&1 || echo failed\n": false,
 	} {
+		line += check
 		writeFiles(t, filepath.Dir(env.CronFile), map[string]string{filepath.Base(env.CronFile): line})
 		env.out.Reset()
 		if err := env.Init(context.Background()); err != nil {

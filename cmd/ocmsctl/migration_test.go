@@ -36,7 +36,7 @@ func TestDeploymentMakeTargetsUseGoCLI(t *testing.T) {
 				buildDir := "custom build"
 				cmd := exec.Command(makeBin, "-n", "-f", filepath.Join(root, file), "SITE_DIR="+site, "CORE_DIR="+root,
 					"BUILD_DIR="+buildDir, "BINARY_NAME=custom-ocms", "VERSION=test", "GIT_COMMIT=test", "BUILD_TIME=test",
-					"HOST=root@server", "SITES=example_com", "SITE=example_com", "DEPLOY_HOST=root@server", "DEPLOY_SITES=example_com", "SERVER_ARCH=arm64", command)
+					"HOST=root@server", "SITES=example_com", "SITE=example_com", "DEPLOY_HOST=root@server", "DEPLOY_SITES=example_com", "SERVER_ARCH=arm64", "RELEASE=local", command)
 				cmd.Dir = site
 				out, err := cmd.CombinedOutput()
 				if command == "deploy-binary" {

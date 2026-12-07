@@ -186,7 +186,11 @@ This builds `ocmsctl`, installs it as `/opt/ocms/bin/ocmsctl` and runs
 refuses while their cron scripts are in place: use
 [`make server-migrate`](#moving-from-the-shell-scripts) instead. It installs the systemd unit template and
 generates the logrotate configuration. It creates the site registry and cron
-file if they are missing. Run it again to update `ocmsctl` on the server
+file if they are missing. It keeps a cron file that is there, but refuses one
+without an active line that runs `/opt/ocms/bin/ocmsctl backup` as root and
+one that runs `/opt/ocms/bin/ocmsctl check` (the full path: a bare `ocmsctl`
+through `PATH` does not count), before it changes anything else; the new
+`ocmsctl` is installed by then. Run it again to update `ocmsctl` on the server
 after updating oCMS. Without a registry, commands for every site (`--all`, and `status`,
 `backup` and `check` without site names) fail instead of finding no sites.
 
@@ -197,7 +201,7 @@ empty. Build the frontend assets first:
 
 ```bash
 make assets
-make deploy HOST=root@server.example.com SITES=--all
+make deploy HOST=root@server.example.com SITES=--all RELEASE=local
 ```
 
 With an empty registry this installs `/opt/ocms/bin/ocms` without starting any units.
@@ -287,8 +291,16 @@ line and `systemctl enable --now ocms@<site>`).
 From the oCMS checkout:
 
 ```bash
-make deploy HOST=root@server.example.com SITES="example_com blog_example_com"
+make deploy HOST=root@server.example.com SITES="example_com blog_example_com" RELEASE=v0.33.0
+make deploy HOST=root@server.example.com SITES="example_com blog_example_com" RELEASE=local
 ```
+
+`RELEASE` names what to build: a core tag, or `local` for the checkout's
+working tree as it is (any branch, uncommitted changes included). Without
+`RELEASE`, or with the variable misspelt, `make deploy` stops before
+`ocmsctl` runs (only `ocmsctl` itself has been built): nothing is built for
+the server or uploaded. Only `DEPLOY_OPTS=--themes-only`, which installs no
+binary, runs without it.
 
 From a site repository (`include core/site.mk`), set the target once in the
 site Makefile, before the include:
@@ -300,8 +312,9 @@ include core/site.mk
 ```
 
 ```bash
-make deploy                        # binary
-make deploy DEPLOY_OPTS=--themes   # binary and custom/themes (only a site alone on the shared file)
+make deploy RELEASE=v0.33.0        # binary: that core tag, with this site's modules
+make deploy RELEASE=local          # binary: core's working tree as it is
+make deploy RELEASE=local DEPLOY_OPTS=--themes   # binary and custom/themes (only a site alone on the shared file)
 make deploy DEPLOY_OPTS=--themes-only   # custom/themes and restart, any layout
 make deploy RELEASE=v0.33.0 DEPLOY_OPTS=--build-only
 ```
@@ -597,6 +610,16 @@ after a successful backup are archives older than 30 days removed, and only the
 tool's own (`ocms_<time>.db.gz`, `uploads_<time>.tar.gz`, `custom_<time>.tar.gz`)
 of the kinds it just wrote: anything else you keep in `backups/` stays.
 
+Each site operation root runs as the site user has a time limit: two hours for
+a backup, one for a snapshot that `pull` copies, ten minutes for the snapshot
+before a release and for themes, one minute for reading the site's settings. A
+site can make one hang (its database replaced by a FIFO); past its
+limit, the operation's whole process group is killed and the operation fails,
+so a hung site cannot hold the deploy lock or stop the nightly backup of the
+sites after it. A killed backup can leave `.partial-*` files or a `.snapshot-*`
+directory in `backups/`; no restore or retention mistakes them for archives,
+and you can delete them.
+
 The cron file runs this nightly at 03:00 and logs to `/var/log/ocms-backup.log`.
 Nobody reads that log, so a failed backup also prints one line outside it,
 which cron mails when `MAILTO` is set, and calls the
@@ -638,6 +661,14 @@ If the three-minute check budget runs out, the next run resumes at the site
 it reached. If that site consumed the whole budget on its own, the next
 site gets a turn first.
 
+The check looks at the sites under the deploy lock, so it never restarts a
+site a deploy, layout or migration is changing. While one of them holds the
+lock, the check skips the sites and reports nothing about them (alerts left
+for it, such as a failed backup's, still go out). Once checks have found the
+lock held for 30 minutes, the check reports `MONITOR FAILED` once, naming
+when it began (`fuser -v /run/ocms/deploy.lock` shows which process holds
+it), and exits 1 until it runs again; then it reports `recovered`.
+
 For other channels create an executable `/etc/ocms/alert`; it is called with
 the site ID, the status and a message:
 
@@ -645,7 +676,7 @@ the site ID, the status and a message:
 |---|---|
 | `DOWN`, `NEEDS ATTENTION`, `recovered` | the check, for a site |
 | `BACKUP FAILED` | the nightly backup, for a site, or for `_server` when it cannot select the sites |
-| `MONITOR FAILED`, `recovered` | the check, for `_server`, when the check itself fails: the registry is missing or malformed, its state cannot be read or saved, or it ran out of time (3 minutes) |
+| `MONITOR FAILED`, `recovered` | the check, for `_server`, when the check itself fails: the registry is missing or malformed, its state cannot be read or saved, it ran out of time (3 minutes), or the deploy lock has kept it from the sites for 30 minutes |
 
 ```bash
 #!/bin/sh
@@ -805,10 +836,14 @@ It installs this `ocmsctl` (replacing the old script of that name) and runs
    the migration before any change.
 4. Sends each unit's output to `/var/log/ocms/<site>/ocms.log` from its next
    start.
-5. Comments out root's crontab lines that run the two scripts, and replaces the
-   scripts with ones that do nothing, so a panel that writes the crontab back
-   cannot start a second backup. The originals stay in `/opt/ocms/pre-migration/`.
-   Then it runs `init`: unit template, `/etc/cron.d/ocms`, logrotate.
+5. Writes `/etc/cron.d/ocms` (when there is none), then comments out root's
+   crontab lines that run the two scripts, and replaces the scripts with ones
+   that run no job: run by a crontab line a panel writes back, or by hand,
+   they print where backups and checks run now and exit 1. Stopped between
+   the two, the server runs both schedules until `migrate` runs again, never
+   neither. The originals stay in `/opt/ocms/pre-migration/`. Then it runs
+   `init`: unit template, logrotate. If `init` fails there, the error says so;
+   fix the cause and run `ocmsctl init`.
 
 To end in a chosen [layout](#layouts), add `LAYOUT` (with `PIN` or
 `SHARED_FROM`):
@@ -826,10 +861,22 @@ layout. When the layout needs restarts and `--restart` is missing, it stops
 after the adoption and names the sites it would restart. `--plan` prints both
 parts.
 
-It refuses before changing anything when the registry lists no site, a
+It refuses before it changes anything (it only reloads systemd first, to
+read each unit as it would start) when the registry lists no site, a
 registered site is stopped, a running unit is not in the registry, a site runs
-an executable that is not root's alone, or a site's next start would not run
-what runs now. Interrupted
+an executable that is not root's alone, a site's next start would not run
+what runs now, or `/etc/cron.d/ocms` is there and is not the file `ocmsctl`
+writes, as cron loads it (a plain file of root's with one link, writable by
+root alone, with exactly that content), while the scripts' jobs are still to
+be retired. Move such a file
+aside first: the migration writes its own, whose backup and check replace
+the scripts', and your lines (`MAILTO`) can go back into it afterwards.
+Once the scripts are retired, a rerun, like `init`, only checks that the
+cron file has an active line that runs `/opt/ocms/bin/ocmsctl backup` as
+root and one that runs `/opt/ocms/bin/ocmsctl check`, in the form cron reads
+there (`0 3 * * * root /opt/ocms/bin/ocmsctl backup --all`); `init` refuses
+one without them before it changes anything. That check reads lines: it
+cannot prove that cron runs the file. Interrupted
 or killed at any point, it leaves every site launching what it runs; run it
 again to finish. On a migrated server it finds everything done.
 

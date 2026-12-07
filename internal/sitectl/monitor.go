@@ -33,6 +33,10 @@ var (
 	checkBudget = 3 * time.Minute
 	// hookTimeout bounds one call of the alert hook.
 	hookTimeout = 30 * time.Second
+	// busyAlertAfter is how long checks may find the deploy lock held
+	// before one reports it: a deploy, layout or migration that hangs would
+	// otherwise leave every site unwatched without a word.
+	busyAlertAfter = 30 * time.Minute
 )
 
 var (
@@ -72,6 +76,7 @@ type monitorState struct {
 	Failed     string            `json:"failed,omitempty"`      // the check's own failure, already reported
 	HookFailed string            `json:"hook_failed,omitempty"` // why the hook fails, already reported
 	Pending    []hookCall        `json:"pending,omitempty"`     // alerts the hook has not taken, oldest first
+	BusySince  time.Time         `json:"busy_since,omitzero"`   // first check in a row the deploy lock kept from the sites
 }
 
 // Check is the cron monitor. pick selects the sites; for every one it looks
@@ -91,6 +96,11 @@ type monitorState struct {
 // as site ServerSite. Without a hook it prints the alerts backups left for
 // it; with one that keeps failing it says so once. It returns ErrSitesDown
 // while any site is down.
+//
+// It looks at the sites under the deploy lock, so it never restarts one a
+// deployment is changing. While another operation holds that lock it skips
+// them; once every check for busyAlertAfter has found the lock held, that
+// is a failure of the check, reported once.
 func (a *App) Check(ctx context.Context, pick func() ([]Site, error)) error {
 	s := &sender{a: a, mailed: true}
 	unlock, err := a.lockMonitor(false)
@@ -106,10 +116,21 @@ func (a *App) Check(ctx context.Context, pick func() ([]Site, error)) error {
 		return a.checkFailed(ctx, nil, s, err)
 	}
 	s.retry(ctx, st.Pending)
-	down, err := a.checkSites(ctx, pick, st, s)
+	var down []string
+	err = a.WithDeployLock(func() error {
+		var lookErr error
+		down, lookErr = a.checkSites(ctx, pick, st, s)
+		return lookErr
+	})
+	busy := errors.Is(err, ErrDeployBusy)
+	if busy {
+		err = a.lockedOut(st)
+	} else {
+		st.BusySince = time.Time{}
+	}
 	if err != nil {
 		err = a.checkFailed(ctx, st, s, err)
-	} else if st.Failed != "" {
+	} else if st.Failed != "" && !busy {
 		st.Failed = ""
 		s.send(ctx, a.serverEvent("recovered", "the check runs again"))
 	}
@@ -199,6 +220,22 @@ func (a *App) checkSites(ctx context.Context, pick func() ([]Site, error), st *m
 		st.NextSite = ""
 	}
 	return down, nil
+}
+
+// lockedOut records in st that the deploy lock kept this check from the
+// sites, and returns an error once checks have found it held for
+// busyAlertAfter. The error names when that began, not how long ago, so
+// checkFailed reports it once.
+func (a *App) lockedOut(st *monitorState) error {
+	now := a.Now()
+	if st.BusySince.IsZero() {
+		st.BusySince = now
+	}
+	if now.Sub(st.BusySince) < busyAlertAfter {
+		return nil
+	}
+	return fmt.Errorf("no site has been checked since %s: the deploy lock is held (fuser -v %s shows by which process)",
+		st.BusySince.UTC().Format(time.RFC3339), filepath.Join(a.StateDir, "deploy.lock"))
 }
 
 // checkFailed reports a failure of the check itself as site ServerSite: once

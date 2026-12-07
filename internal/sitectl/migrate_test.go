@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -233,8 +234,17 @@ func TestMigrateAdoptsALegacyServerWithoutRestarts(t *testing.T) {
 			slices.ContainsFunc(strings.Split(crontab, "\n"), func(line string) bool { return strings.Contains(line, path) && !strings.HasPrefix(line, "#") }) {
 			t.Errorf("root's crontab still runs %s:\n%s", script, crontab)
 		}
-		if stub := readFile(t, path); !strings.Contains(stub, "Retired by appctl migrate") || !strings.HasSuffix(stub, "exit 0\n") {
+		if stub := readFile(t, path); !strings.Contains(stub, "Retired by appctl migrate") || !strings.HasSuffix(stub, "exit 1\n") {
 			t.Errorf("%s was not retired: %q", script, stub)
+		}
+		// Run, it fails and says where the job went (C9).
+		var stderr bytes.Buffer
+		run := exec.Command("/bin/sh", path) // #nosec G204 -- the stub this test's migration wrote
+		run.Stderr = &stderr
+		var exit *exec.ExitError
+		if err := run.Run(); !errors.As(err, &exit) || exit.ExitCode() != 1 ||
+			!strings.Contains(stderr.String(), env.CronFile) || !strings.Contains(stderr.String(), filepath.Join(env.preMigrationDir(), "scripts", script)) {
+			t.Errorf("the retired %s, run: %v, said %q", script, err, stderr.String())
 		}
 		if kept := readFile(t, filepath.Join(env.preMigrationDir(), "scripts", script)); !strings.HasPrefix(kept, "#!/bin/sh\necho") {
 			t.Errorf("original %s not kept: %q", script, kept)
@@ -327,6 +337,9 @@ func TestMigrateRefusesBeforeChangingAnything(t *testing.T) {
 				"zzzzzzzz-next.conf": "[Service]\nExecStart=\nExecStart=" + filepath.Join(env.releasesDir(), "v1-weather", "app") + "\n",
 			})
 		}, "a: its next start would not run what runs now"},
+		"a cron file that runs neither job": {func(t *testing.T, env *testEnv, _ map[string]Site) {
+			writeFiles(t, filepath.Dir(env.CronFile), map[string]string{filepath.Base(env.CronFile): "# mine\n"})
+		}, "is there, and is not the file appctl writes"},
 		"an executable others can change": {func(t *testing.T, env *testEnv, _ map[string]Site) {
 			if err := os.Chmod(filepath.Join(env.releasesDir(), "v1-weather", "app"), 0o666); err != nil {
 				t.Fatal(err)

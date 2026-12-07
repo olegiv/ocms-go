@@ -365,11 +365,7 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 		if command == "backup" {
 			return app.Backup(ctx, pick)
 		}
-		err = app.WithDeployLock(func() error { return app.Check(ctx, pick) })
-		if errors.Is(err, sitectl.ErrDeployBusy) {
-			return nil
-		}
-		return err
+		return app.Check(ctx, pick)
 
 	case sitectl.SiteOpCommand:
 		// Internal: one site operation, run as the site user by a root
