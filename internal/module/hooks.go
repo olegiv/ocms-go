@@ -19,7 +19,8 @@ const (
 	HookPageBeforeRender = "page.before_render"
 
 	// HookSecurityHoneypotTriggered is fired when a form honeypot field is filled.
-	// Data: map[string]any with keys "ip", "form_slug", "form_id", "request_url".
+	// Data: map[string]any with keys "ip", "form_slug", "form_id", "request_url",
+	// "sec_fetch_site" (the request's Sec-Fetch-Site header, often empty).
 	HookSecurityHoneypotTriggered = "security.honeypot_triggered"
 )
 

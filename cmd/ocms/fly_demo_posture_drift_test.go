@@ -7,6 +7,9 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -163,9 +166,9 @@ func TestFlyDemoClassifiesEveryProductionGate(t *testing.T) {
 	}
 }
 
-// TestFlyDemoEnvironmentLoads fails when the demo's fly.toml [env] would stop
-// the app from starting, or when OCMS_TRUSTED_PROXIES holds anything but single
-// addresses. The demo trusts the verified Fly proxy peer and its own public
+// TestFlyDemoEnvironmentLoads fails when the demo's fly.toml [env] would make
+// config loading or trusted-proxy parsing refuse startup, or when
+// OCMS_TRUSTED_PROXIES holds anything but single addresses. The demo trusts the verified Fly proxy peer and its own public
 // addresses, never a guessed range (docs/mcp-staging-fly.md, section 7), and a
 // typo there refuses startup only after the image is already deployed.
 //
@@ -188,6 +191,58 @@ func TestFlyDemoEnvironmentLoads(t *testing.T) {
 	})
 	if err := middleware.ConfigureTrustedProxies(cfg.TrustedProxies); err != nil {
 		t.Fatalf("the demo's OCMS_TRUSTED_PROXIES would refuse startup: %v", err)
+	}
+}
+
+// TestFlyDemoTrustResolvesEachVisitor fails when the committed fly.toml trust
+// list would make visitors share one address, for example when the private
+// proxy peer is dropped and only the app's public addresses remain. It
+// resolves requests shaped as Fly's proxy sends them: from the trusted peer,
+// with the visitor's address followed by the app's own address in
+// X-Forwarded-For (Fly documents the app address as the rightmost hop). A
+// client-supplied entry on the left must not win. The live probes in
+// docs/mcp-staging-fly.md, section 7, confirm the real chain after a deploy.
+func TestFlyDemoTrustResolvesEachVisitor(t *testing.T) {
+	trusted := flyEnv(t)["OCMS_TRUSTED_PROXIES"]
+	t.Cleanup(func() {
+		if err := middleware.ConfigureTrustedProxies(""); err != nil {
+			t.Errorf("resetting trusted proxies: %v", err)
+		}
+	})
+	if err := middleware.ConfigureTrustedProxies(trusted); err != nil {
+		t.Fatal(err)
+	}
+	var peer, app4, app6 string
+	for entry := range strings.SplitSeq(trusted, ",") {
+		addr, err := netip.ParseAddr(strings.TrimSpace(entry))
+		if err != nil {
+			t.Fatalf("OCMS_TRUSTED_PROXIES entry %q: %v", entry, err)
+		}
+		switch {
+		case addr.IsPrivate():
+			peer = addr.String()
+		case addr.Is4():
+			app4 = addr.String()
+		default:
+			app6 = addr.String()
+		}
+	}
+	if peer == "" || app4 == "" || app6 == "" {
+		t.Fatalf("OCMS_TRUSTED_PROXIES = %q needs the private proxy peer and the app's IPv4 and IPv6 addresses", trusted)
+	}
+
+	for _, tt := range []struct{ forwardedFor, want string }{
+		{"198.51.100.7, " + app4, "198.51.100.7"},
+		{"203.0.113.9, " + app4, "203.0.113.9"},
+		{"192.0.2.66, 198.51.100.7, " + app4, "198.51.100.7"}, // client-supplied entry on the left
+		{"2001:db8::5, " + app6, "2001:db8::5"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = net.JoinHostPort(peer, "4000")
+		req.Header.Set("X-Forwarded-For", tt.forwardedFor)
+		if got := middleware.GetClientIP(req); got != tt.want {
+			t.Errorf("X-Forwarded-For %q resolves to %q, want %q", tt.forwardedFor, got, tt.want)
+		}
 	}
 }
 

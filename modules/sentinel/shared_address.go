@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/netip"
+	"time"
 
 	"github.com/olegiv/ocms-go/internal/middleware"
 	"github.com/olegiv/ocms-go/internal/model"
@@ -15,24 +16,30 @@ import (
 	"github.com/olegiv/ocms-go/internal/util"
 )
 
-// cgnatPrefix is the RFC 6598 shared address space. Carrier-grade NAT and
-// overlay networks hand it out, so one address can stand for many users.
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
-
 // maxSharedWarnings bounds how many distinct shared addresses get their own
 // warning; any further ones are logged at debug level only.
 const maxSharedWarnings = 256
 
-// Reasons sharedAddressReason gives for refusing an automatic ban.
+// Reasons sharedAddressReason gives for refusing an automatic ban. The
+// address classes come from middleware.NonPublicAddressReason, which the
+// untrusted-proxy warning uses too.
 const (
 	sharedReasonInvalid      = "not a single IP address"
-	sharedReasonUnspecified  = "unspecified address"
-	sharedReasonLoopback     = "loopback address"
-	sharedReasonPrivate      = "private network address"
-	sharedReasonLinkLocal    = "link-local address"
-	sharedReasonCGNAT        = "shared (CGNAT) address"
 	sharedReasonTrustedProxy = "trusted proxy address"
+	sharedReasonUnspecified  = middleware.AddressReasonUnspecified
+	sharedReasonLoopback     = middleware.AddressReasonLoopback
+	sharedReasonPrivate      = middleware.AddressReasonPrivate
+	sharedReasonLinkLocal    = middleware.AddressReasonLinkLocal
+	sharedReasonCGNAT        = middleware.AddressReasonCGNAT
 )
+
+// invalidWarningKey stands in for every invalid address in the warn-once set,
+// so attacker-sized strings are neither kept nor counted per value.
+const invalidWarningKey = "invalid address"
+
+// sharedEventRetryCooldown is how long a refused address waits before its
+// security event is written again after a failed write. Tests change it.
+var sharedEventRetryCooldown = time.Minute
 
 // sharedAddressReason reports why ip must not be banned automatically, or ""
 // when it may be.
@@ -41,61 +48,84 @@ const (
 // proxy whose forwarding headers are not trusted (OCMS_TRUSTED_PROXIES unset
 // or wrong), that is the proxy's own address, shared by every visitor, and one
 // scanner request to an auto-ban path would lock the whole site out. Local
-// proxies, containers and the host use the address classes refused here; a
-// proxy on a public address (a CDN, a cloud load balancer) is refused only
-// once it is listed in OCMS_TRUSTED_PROXIES. Manual bans are not affected.
+// proxies, containers and the host use the non-public address classes refused
+// here; a proxy on a public address (a CDN, a cloud load balancer) is refused
+// only once it is listed in OCMS_TRUSTED_PROXIES. Trust is checked first, so
+// a trusted proxy on a private address gets the trusted-proxy hint. Manual
+// bans are not affected.
 func sharedAddressReason(ip string) string {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil || addr.Zone() != "" {
 		return sharedReasonInvalid
 	}
 	addr = addr.Unmap()
-	switch {
-	case addr.IsUnspecified():
-		return sharedReasonUnspecified
-	case addr.IsLoopback():
-		return sharedReasonLoopback
-	case addr.IsPrivate():
-		return sharedReasonPrivate
-	case addr.IsLinkLocalUnicast():
-		return sharedReasonLinkLocal
-	case cgnatPrefix.Contains(addr):
-		return sharedReasonCGNAT
-	case middleware.IsTrustedProxyAddress(addr.String()):
+	if middleware.IsTrustedProxyAddress(addr.String()) {
 		return sharedReasonTrustedProxy
 	}
-	return ""
+	return middleware.NonPublicAddressReason(addr)
 }
 
 // refuseSharedAutoBan reports whether ip must not be banned automatically.
-// When it must not, it logs why: a warning the first time for each address,
-// then debug messages, so a scanner repeating its requests stays quiet.
+// When it must not, it records why, once for each address: a security event
+// in the Event Log (whose Warn records are limited to one per message text
+// every 30 seconds, so a second address would be lost there) and an Info log
+// line, then debug messages, so a scanner repeating its requests stays quiet.
+// A failed event write is tried again after sharedEventRetryCooldown.
 func (m *Module) refuseSharedAutoBan(ip, triggeredPath string) bool {
 	reason := sharedAddressReason(ip)
 	if reason == "" {
 		return false
 	}
 
+	key := ip
+	if reason == sharedReasonInvalid {
+		key = invalidWarningKey
+	}
+	// The set maps a recorded address to the zero time, and an address whose
+	// event write failed to the time it may be tried again.
+	now := time.Now()
 	m.sharedWarnedMu.Lock()
-	_, seen := m.sharedWarned[ip]
-	if !seen && len(m.sharedWarned) < maxSharedWarnings {
+	retryAfter, known := m.sharedWarned[key]
+	record := known && !retryAfter.IsZero() && !now.Before(retryAfter) ||
+		!known && len(m.sharedWarned) < maxSharedWarnings
+	if record {
 		if m.sharedWarned == nil {
-			m.sharedWarned = make(map[string]struct{})
+			m.sharedWarned = make(map[string]time.Time)
 		}
-		m.sharedWarned[ip] = struct{}{}
-	} else {
-		seen = true
+		m.sharedWarned[key] = time.Time{}
 	}
 	m.sharedWarnedMu.Unlock()
+	seen := !record
 
-	attrs := []any{"ip", ip, "reason", reason, "path", util.BoundedLogField(triggeredPath)}
+	attrs := []any{"ip", util.BoundedLogField(ip), "reason", reason, "path", util.BoundedLogField(triggeredPath)}
 	if seen {
 		m.ctx.Logger.Debug("sentinel skipped auto-ban of a shared address", attrs...)
-	} else {
-		if hint := sharedAddressHint(reason); hint != "" {
-			attrs = append(attrs, "hint", hint)
-		}
-		m.ctx.Logger.Warn("sentinel will not auto-ban a shared address", attrs...)
+		return true
+	}
+	hint := sharedAddressHint(reason)
+	if hint != "" {
+		attrs = append(attrs, "hint", hint)
+	}
+	const message = "Sentinel did not auto-ban a shared address"
+	if m.eventLogger == nil {
+		m.ctx.Logger.Warn(message, attrs...)
+		return true
+	}
+	// Info, not Warn: a Warn record would reach the Event Log a second time.
+	m.ctx.Logger.Info(message, attrs...)
+	ctx := context.Background()
+	if err := m.eventLogger.LogEvent(ctx, model.EventLevelWarning, model.EventCategorySecurity,
+		message, nil, util.BoundedLogField(ip), util.BoundedLogField(triggeredPath), map[string]any{
+			"reason": reason,
+			"hint":   hint,
+		}); err != nil {
+		m.ctx.Logger.WarnContext(service.WithoutEventLog(ctx), "failed to record skipped sentinel auto-ban",
+			"error", err, "ip", util.BoundedLogField(ip))
+		// Allow another try after the cooldown, so the address neither stays
+		// debug-only for the life of the process nor retries on every request.
+		m.sharedWarnedMu.Lock()
+		m.sharedWarned[key] = now.Add(sharedEventRetryCooldown)
+		m.sharedWarnedMu.Unlock()
 	}
 	return true
 }
@@ -107,13 +137,15 @@ func sharedAddressHint(reason string) string {
 	case sharedReasonInvalid:
 		return ""
 	case sharedReasonTrustedProxy:
-		// GetClientIP falls back to a trusted peer when it sends no usable
-		// X-Forwarded-For or X-Real-IP, or when every forwarded hop is trusted.
-		return "the proxy is trusted but sent no usable client address; " +
-			"make it set X-Forwarded-For"
+		// GetClientIP returns a trusted peer itself when it sends no usable
+		// X-Forwarded-For or X-Real-IP. It returns the leftmost hop when every
+		// forwarded hop is trusted, which points at a trust list that also
+		// covers clients.
+		return "the proxy is trusted but no client address came through; make " +
+			"it set X-Forwarded-For, and keep OCMS_TRUSTED_PROXIES to proxies only"
 	default:
-		return "if a reverse proxy fronts oCMS, list it in OCMS_TRUSTED_PROXIES " +
-			"so bans reach the real client"
+		return "if a reverse proxy you run fronts oCMS, list it in " +
+			"OCMS_TRUSTED_PROXIES so bans reach the real client"
 	}
 }
 
@@ -123,7 +155,7 @@ func sharedAddressHint(reason string) string {
 // out; removing the row at start-up lifts that lockout without an operator
 // editing the database. Manual bans are kept, whatever their address. The
 // removed ban's URL, note and time go to the log and the Event Log, since the
-// row was the only record of what triggered it.
+// row may be the only remaining record of what triggered it.
 func (m *Module) purgeSharedAddressAutoBans() error {
 	type sharedBan struct {
 		id       int64
@@ -164,8 +196,18 @@ func (m *Module) purgeSharedAddressAutoBans() error {
 	}
 
 	for _, ban := range purge {
-		if _, err := m.ctx.DB.Exec(`DELETE FROM sentinel_banned_ips WHERE id = ?`, ban.id); err != nil {
+		result, err := m.ctx.DB.Exec(`DELETE FROM sentinel_banned_ips WHERE id = ?`, ban.id)
+		if err != nil {
 			return fmt.Errorf("removing automatic ban on %s: %w", ban.ip, err)
+		}
+		removed, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("removing automatic ban on %s: %w", ban.ip, err)
+		}
+		// Another process sharing the database may have removed it first;
+		// only the one that did records the removal.
+		if removed == 0 {
+			continue
 		}
 		// Info, not Warn: a Warn record would reach the Event Log a second
 		// time beside the security event written below.

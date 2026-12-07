@@ -100,24 +100,32 @@ func sentinelRows(t *testing.T, db *sql.DB) string {
 		`SELECT ip_pattern FROM sentinel_whitelist ORDER BY id`,
 		`SELECT key || '=' || value FROM sentinel_settings ORDER BY key`,
 	} {
-		result, err := db.Query(query)
-		if err != nil {
-			t.Fatalf("%s: %v", query, err)
-		}
-		for result.Next() {
-			var value string
-			if err := result.Scan(&value); err != nil {
-				_ = result.Close()
-				t.Fatal(err)
-			}
-			rows = append(rows, value)
-		}
-		if err := result.Close(); err != nil {
-			t.Fatal(err)
-		}
+		rows = append(rows, queryStrings(t, db, query)...)
 		rows = append(rows, "|")
 	}
 	return strings.Join(rows, " ")
+}
+
+// queryStrings returns the single string column query selects.
+func queryStrings(t *testing.T, db *sql.DB, query string) []string {
+	t.Helper()
+	result, err := db.Query(query)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	defer func() { _ = result.Close() }()
+	var values []string
+	for result.Next() {
+		var value string
+		if err := result.Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		values = append(values, value)
+	}
+	if err := result.Err(); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return values
 }
 
 // jsonError returns the "error" field of a JSON response, or "" if there is none.
@@ -173,7 +181,8 @@ func TestSentinelWritesBlockedInDemoMode(t *testing.T) {
 			return nil
 		}
 		writes++
-		body := strings.NewReader("ip_pattern=*&path_pattern=/*&notes=demo")
+		// Valid values, so a write that got through would change the tables.
+		body := strings.NewReader("ip_pattern=203.0.113.*&path_pattern=/*&notes=demo")
 		req := httptest.NewRequest(method, strings.ReplaceAll(route, "{id}", "1"), body)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		w := httptest.NewRecorder()

@@ -6,6 +6,7 @@ package sentinel
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -14,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -269,7 +271,7 @@ func TestInitPurgesSharedAddressAutoBans(t *testing.T) {
 	if events != 3 {
 		t.Fatalf("recorded %d removal events, want 3", events)
 	}
-	// The removed row was the only record of what triggered the ban.
+	// The removed row may be the only remaining record of what triggered the ban.
 	var requestURL, metadata string
 	if err := db.QueryRow(`SELECT request_url, metadata FROM events
 		WHERE message = 'Sentinel removed an auto-ban on a shared address' AND ip_address = ?`, flyProxyPeer).
@@ -330,11 +332,100 @@ func TestInitFailsWhenPurgeFails(t *testing.T) {
 	}
 }
 
-// TestSharedAddressReason checks the address classification directly,
-// including the edges of each range and forms the request path never
-// produces, such as IPv4-mapped and zoned addresses.
+// TestInitPurgeRecordsOnlyItsOwnRemovals fails when the purge records a
+// removal its DELETE did not make, as when another process sharing the
+// database removed the row first. A trigger that silently skips the DELETE
+// stands in for that process.
+func TestInitPurgeRecordsOnlyItsOwnRemovals(t *testing.T) {
+	db, cleanup := testutil.TestDB(t)
+	t.Cleanup(cleanup)
+	useTrustedProxies(t, nil)
+	testModule(t, db)
+	seedBans(t, db, []seededBan{{flyProxyPeer, "/.env", 0}})
+	if _, err := db.Exec(`CREATE TRIGGER skip_ban_delete BEFORE DELETE ON sentinel_banned_ips
+		BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	m := New()
+	m.SetEventLogger(service.NewEventService(db))
+	ctx, _ := moduleutil.TestModuleContext(t, db)
+	if err := m.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	var events int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM events WHERE message = 'Sentinel removed an auto-ban on a shared address'`).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if events != 0 {
+		t.Fatalf("recorded %d removal events for a row it did not remove, want 0", events)
+	}
+}
+
+// failingEventLogger is an EventLogger whose every write fails.
+type failingEventLogger struct{}
+
+func (failingEventLogger) LogEvent(context.Context, string, string, string, *int64, string, string, map[string]any) error {
+	return errors.New("event log unavailable")
+}
+
+// TestInitPurgeSurvivesEventLogFailure fails when a failed Event Log write
+// stops start-up or keeps the ban. Returning that error would turn an Event
+// Log problem into a server that refuses to start with the lockout in place.
+func TestInitPurgeSurvivesEventLogFailure(t *testing.T) {
+	db, cleanup := testutil.TestDB(t)
+	t.Cleanup(cleanup)
+	useTrustedProxies(t, nil)
+	testModule(t, db)
+	seedBans(t, db, []seededBan{{flyProxyPeer, "/.env", 0}})
+
+	m := New()
+	m.SetEventLogger(failingEventLogger{})
+	ctx, _ := moduleutil.TestModuleContext(t, db)
+	if err := m.Init(ctx); err != nil {
+		t.Fatalf("Init with a failing Event Log: %v", err)
+	}
+	if rows := bannedRows(t, db); len(rows) != 0 {
+		t.Fatalf("bans after Init = %v, want none", rows)
+	}
+}
+
+// TestInitPurgeKeepsTheBanTime fails when the removal event loses the time an
+// older version stored the ban at. The row is written with the statement
+// autoBanIP uses, so it has the shape older versions left behind.
+func TestInitPurgeKeepsTheBanTime(t *testing.T) {
+	db, cleanup := testutil.TestDB(t)
+	t.Cleanup(cleanup)
+	useTrustedProxies(t, nil)
+	testModule(t, db)
+	bannedAt := time.Date(2026, time.December, 6, 21, 35, 31, 0, time.UTC)
+	if _, err := db.Exec(`INSERT OR IGNORE INTO sentinel_banned_ips (ip_pattern, country_code, notes, url, banned_at, created_by)
+		VALUES (?, ?, ?, ?, ?, 0)`, flyProxyPeer, "", "Auto-banned for accessing: /.env/.env", "/.env/.env", bannedAt); err != nil {
+		t.Fatal(err)
+	}
+
+	m := New()
+	m.SetEventLogger(service.NewEventService(db))
+	ctx, _ := moduleutil.TestModuleContext(t, db)
+	if err := m.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	var metadata string
+	if err := db.QueryRow(`SELECT metadata FROM events WHERE message = 'Sentinel removed an auto-ban on a shared address'`).Scan(&metadata); err != nil {
+		t.Fatalf("reading the removal event: %v", err)
+	}
+	if !strings.Contains(metadata, "2026-12-06") || !strings.Contains(metadata, "21:35:31") {
+		t.Fatalf("removal event metadata %s lacks the ban time %s", metadata, bannedAt)
+	}
+}
+
+// TestSharedAddressReason checks the address classification directly: both
+// CGNAT edges, IPv4-mapped forms (which GetClientIP unmaps), zoned addresses
+// (which a link-local IPv6 peer can produce), and a trusted proxy on a
+// private address, which must count as a trusted proxy so it gets the right
+// hint.
 func TestSharedAddressReason(t *testing.T) {
-	useTrustedProxies(t, []string{"2a09:8280:1::/48"})
+	useTrustedProxies(t, []string{"2a09:8280:1::/48", flyProxyPeer})
 	for _, tt := range []struct {
 		ip, want string
 	}{
@@ -343,6 +434,9 @@ func TestSharedAddressReason(t *testing.T) {
 		{"100.63.255.255", ""}, // just below CGNAT
 		{"100.128.0.0", ""},    // just above CGNAT
 		{"100.64.0.1", sharedReasonCGNAT},
+		{"100.127.255.255", sharedReasonCGNAT},
+		{flyProxyPeer, sharedReasonTrustedProxy},
+		{"172.16.6.107", sharedReasonPrivate},
 		{"::ffff:100.64.0.1", sharedReasonCGNAT},
 		{"0.0.0.0", sharedReasonUnspecified},
 		{"::", sharedReasonUnspecified},
@@ -350,7 +444,7 @@ func TestSharedAddressReason(t *testing.T) {
 		{"127.0.0.1", sharedReasonLoopback},
 		{"::1", sharedReasonLoopback},
 		{"10.1.2.3", sharedReasonPrivate},
-		{"::ffff:172.16.6.106", sharedReasonPrivate},
+		{"::ffff:172.16.6.107", sharedReasonPrivate},
 		{"fd00::1", sharedReasonPrivate},
 		{"169.254.0.1", sharedReasonLinkLocal},
 		{"fe80::1", sharedReasonLinkLocal},
@@ -394,16 +488,23 @@ func (h *levelRecorder) Handle(_ context.Context, r slog.Record) error {
 func (h *levelRecorder) WithAttrs([]slog.Attr) slog.Handler { return h }
 func (h *levelRecorder) WithGroup(string) slog.Handler      { return h }
 
-// TestSharedAddressWarnings fails when an address past the warning cap is no
-// longer refused, when an address is warned about more than once, or when the
-// warning gives a trusted proxy the advice to trust it.
-func TestSharedAddressWarnings(t *testing.T) {
+// recordingModule returns an initialised module whose logger is a recorder.
+func recordingModule(t *testing.T) (*Module, *levelRecorder, *sql.DB) {
+	t.Helper()
 	db, cleanup := testutil.TestDB(t)
 	t.Cleanup(cleanup)
-	useTrustedProxies(t, []string{"66.241.124.107"})
 	m := testModule(t, db)
 	recorder := &levelRecorder{}
 	m.ctx.Logger = slog.New(recorder)
+	return m, recorder, db
+}
+
+// TestSharedAddressWarnings fails when an address past the warning cap is no
+// longer refused, when an address is warned about more than once, or when
+// invalid strings each take a slot in the warn-once set.
+func TestSharedAddressWarnings(t *testing.T) {
+	useTrustedProxies(t, nil)
+	m, recorder, db := recordingModule(t)
 
 	for i := range maxSharedWarnings + 44 {
 		ip := fmt.Sprintf("10.0.%d.%d", i/250, i%250)
@@ -422,21 +523,260 @@ func TestSharedAddressWarnings(t *testing.T) {
 		t.Fatalf("stored bans %v, want none", rows)
 	}
 
-	m.sharedWarned = nil
-	recorder.hints = nil
+	invalid, invalidRecorder, _ := recordingModule(t)
+	for i := range 300 {
+		if !invalid.refuseSharedAutoBan(fmt.Sprintf("fe80::1%%%s", strings.Repeat("x", i+1)), "/.env") {
+			t.Fatalf("invalid address %d was not refused", i)
+		}
+	}
+	if invalidRecorder.warns != 1 || len(invalid.sharedWarned) != 1 {
+		t.Fatalf("%d warnings and %d remembered keys for invalid addresses, want 1 of each",
+			invalidRecorder.warns, len(invalid.sharedWarned))
+	}
+}
+
+// TestSharedAddressHints fails when the warning gives a trusted proxy,
+// private or public, the advice to trust it, or gives an untrusted address
+// the advice meant for a trusted proxy. Fly's trusted proxy peer is private.
+func TestSharedAddressHints(t *testing.T) {
+	useTrustedProxies(t, []string{flyProxyPeer, "66.241.124.107"})
+	m, recorder, _ := recordingModule(t)
+	m.refuseSharedAutoBan(flyProxyPeer, "/.env")
 	m.refuseSharedAutoBan("66.241.124.107", "/.env")
 	m.refuseSharedAutoBan("10.9.9.9", "/.env")
-	if len(recorder.hints) != 2 ||
-		!strings.Contains(recorder.hints[0], "X-Forwarded-For") ||
-		!strings.Contains(recorder.hints[1], "OCMS_TRUSTED_PROXIES") {
-		t.Fatalf("hints = %q, want the forwarding fix for a trusted proxy and the trust fix otherwise", recorder.hints)
+	if len(recorder.hints) != 3 {
+		t.Fatalf("hints = %q, want three", recorder.hints)
+	}
+	for i, ip := range []string{flyProxyPeer, "66.241.124.107"} {
+		if !strings.Contains(recorder.hints[i], "make it set X-Forwarded-For") {
+			t.Errorf("trusted proxy %s got hint %q, want the forwarding fix", ip, recorder.hints[i])
+		}
+	}
+	if !strings.Contains(recorder.hints[2], "list it in") || strings.Contains(recorder.hints[2], "make it set") {
+		t.Errorf("untrusted private address got hint %q, want the trust fix", recorder.hints[2])
+	}
+}
+
+// TestSharedAddressRefusalsReachTheEventLog fails when a refused address does
+// not leave its own security event. The Event Log keeps one Warn log record
+// per message text every 30 seconds, so a second shared address within that
+// window was lost when refusals were only logged.
+func TestSharedAddressRefusalsReachTheEventLog(t *testing.T) {
+	useTrustedProxies(t, nil)
+	db, cleanup := testutil.TestDB(t)
+	t.Cleanup(cleanup)
+	m := testModule(t, db)
+	m.SetEventLogger(service.NewEventService(db))
+	for range 2 {
+		for _, ip := range []string{flyProxyPeer, "10.9.9.9"} {
+			if !m.refuseSharedAutoBan(ip, "/.env") {
+				t.Fatalf("%s was not refused", ip)
+			}
+		}
+	}
+	rows, err := db.Query(`SELECT ip_address FROM events
+		WHERE message = 'Sentinel did not auto-ban a shared address' AND category = 'security' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var recorded []string
+	for rows.Next() {
+		var ip string
+		if err := rows.Scan(&ip); err != nil {
+			t.Fatal(err)
+		}
+		recorded = append(recorded, ip)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{flyProxyPeer, "10.9.9.9"}; !slices.Equal(recorded, want) {
+		t.Fatalf("security events for %v, want one each for %v", recorded, want)
+	}
+}
+
+// flakyEventLogger fails its first write and records the IP of every write
+// after that.
+type flakyEventLogger struct {
+	calls    int
+	recorded []string
+}
+
+func (l *flakyEventLogger) LogEvent(_ context.Context, _, _, _ string, _ *int64, ip, _ string, _ map[string]any) error {
+	l.calls++
+	if l.calls == 1 {
+		return errors.New("database is locked")
+	}
+	l.recorded = append(l.recorded, ip)
+	return nil
+}
+
+// useEventRetryCooldown sets sharedEventRetryCooldown for one test.
+func useEventRetryCooldown(t *testing.T, cooldown time.Duration) {
+	t.Helper()
+	previous := sharedEventRetryCooldown
+	sharedEventRetryCooldown = cooldown
+	t.Cleanup(func() { sharedEventRetryCooldown = previous })
+}
+
+// TestSharedAddressRefusalRetriesAFailedEvent fails when one failed Event Log
+// write silences an address for the life of the process: once the cooldown
+// has passed the next refusal must try again, and once recorded the address
+// must stay quiet.
+func TestSharedAddressRefusalRetriesAFailedEvent(t *testing.T) {
+	useTrustedProxies(t, nil)
+	useEventRetryCooldown(t, 0)
+	db, cleanup := testutil.TestDB(t)
+	t.Cleanup(cleanup)
+	m := testModule(t, db)
+	logger := &flakyEventLogger{}
+	m.SetEventLogger(logger)
+	for range 3 {
+		m.refuseSharedAutoBan(flyProxyPeer, "/.env")
+	}
+	if logger.calls != 2 || !slices.Equal(logger.recorded, []string{flyProxyPeer}) {
+		t.Fatalf("%d event writes recording %v, want a retry after the failure and then silence", logger.calls, logger.recorded)
+	}
+}
+
+// TestSharedAddressRefusalWaitsOutTheCooldown fails when a failing Event Log
+// write is retried on every refusal. While the database stays unavailable,
+// each scanner request would otherwise add a write and an error line.
+func TestSharedAddressRefusalWaitsOutTheCooldown(t *testing.T) {
+	useTrustedProxies(t, nil)
+	useEventRetryCooldown(t, time.Hour)
+	db, cleanup := testutil.TestDB(t)
+	t.Cleanup(cleanup)
+	m := testModule(t, db)
+	m.SetEventLogger(&failingCountingLogger{})
+	for range 5 {
+		m.refuseSharedAutoBan(flyProxyPeer, "/.env")
+	}
+	if calls := m.eventLogger.(*failingCountingLogger).calls; calls != 1 {
+		t.Fatalf("%d event writes during the cooldown, want 1", calls)
+	}
+}
+
+// failingCountingLogger is an EventLogger whose writes always fail.
+type failingCountingLogger struct{ calls int }
+
+func (l *failingCountingLogger) LogEvent(context.Context, string, string, string, *int64, string, string, map[string]any) error {
+	l.calls++
+	return errors.New("database is locked")
+}
+
+// TestHoneypotHookSkipsCrossSiteSubmissions fails when a honeypot submission
+// that a browser marked as cross-site stores a ban. CSRF refuses such posts in
+// production, but trusted origins can still send one, and the visitor's own
+// address would be banned.
+func TestHoneypotHookSkipsCrossSiteSubmissions(t *testing.T) {
+	useTrustedProxies(t, nil)
+	for _, tt := range []struct {
+		site   string
+		banned bool
+	}{
+		{"cross-site", false},
+		{"same-site", false},
+		{"same-origin", true},
+		{"", true},
+	} {
+		t.Run("Sec-Fetch-Site="+tt.site, func(t *testing.T) {
+			db, cleanup := testutil.TestDB(t)
+			t.Cleanup(cleanup)
+			m := testModule(t, db)
+			if err := m.ctx.Hooks.CallNoResult(context.Background(), module.HookSecurityHoneypotTriggered, map[string]any{
+				"ip":             "198.51.100.7",
+				"form_slug":      "contact",
+				"request_url":    "/forms/contact",
+				"sec_fetch_site": tt.site,
+			}); err != nil {
+				t.Fatalf("honeypot hook: %v", err)
+			}
+			var want []string
+			if tt.banned {
+				want = []string{"198.51.100.7"}
+			}
+			if rows := bannedRows(t, db); !slices.Equal(rows, want) {
+				t.Fatalf("stored bans %v, want %v", rows, want)
+			}
+		})
+	}
+}
+
+// TestCrossSiteRequestsAreNotBanned fails when a browser request that another
+// site triggered stores a ban. Any page can embed <img src=".../.env">; the
+// visitor's browser requests it from the visitor's own address and, with the
+// SameSite=Strict session cookie left behind, even a signed-in admin would be
+// banned and locked out. The request itself is still refused. (The honeypot
+// trigger follows the same rule; see TestHoneypotHookSkipsCrossSiteSubmissions.)
+//
+// Bug state: drop the isCrossSiteBrowserRequest check in Middleware and
+// this fails.
+func TestCrossSiteRequestsAreNotBanned(t *testing.T) {
+	useTrustedProxies(t, nil)
+	for _, tt := range []struct {
+		site   string
+		banned bool
+	}{
+		{"cross-site", false},
+		{"same-site", false},
+		{"same-origin", true},
+		{"none", true},
+		{"", true}, // scanners send no Fetch metadata
+	} {
+		t.Run("Sec-Fetch-Site="+tt.site, func(t *testing.T) {
+			db, cleanup := testutil.TestDB(t)
+			t.Cleanup(cleanup)
+			m := testModule(t, db)
+			handler := m.GetMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			req := httptest.NewRequest(http.MethodGet, "/.env", nil)
+			req.RemoteAddr = "198.51.100.7:4000"
+			if tt.site != "" {
+				req.Header.Set("Sec-Fetch-Site", tt.site)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("auto-ban path = %d, want 403", w.Code)
+			}
+			var want []string
+			if tt.banned {
+				want = []string{"198.51.100.7"}
+			}
+			if rows := bannedRows(t, db); !slices.Equal(rows, want) {
+				t.Fatalf("stored bans %v, want %v", rows, want)
+			}
+		})
+	}
+}
+
+// TestBanListMasksAddressesInDemoMode fails when the Sentinel ban list shows
+// a banned address unmasked: in demo mode every holder of the published admin
+// login can open it, and automatic bans hold visitors' addresses.
+func TestBanListMasksAddressesInDemoMode(t *testing.T) {
+	// Both the template and the generated Go that is compiled: a stale
+	// regeneration would ship the old raw cell.
+	for _, name := range []string{"views.templ", "views_templ.go"} {
+		source, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uses := strings.Count(string(source), "ban.IPPattern")
+		masked := strings.Count(string(source), "middleware.MaskIPInDemoMode(ban.IPPattern)")
+		if uses == 0 || masked != uses {
+			t.Errorf("%s shows ban.IPPattern %d times, %d of them through middleware.MaskIPInDemoMode", name, uses, masked)
+		}
 	}
 }
 
 // TestBannedIPInsertsGoThroughGuard fails when module code can store a ban
 // without the shared-address guard. Only autoBanIP, which starts with the
-// guard, and createBan, which records the admin who asked, may write to
-// sentinel_banned_ips, from SQL inside their own bodies; a package-level
+// guard, and createBan, which records the admin who asked, may insert or
+// update rows of sentinel_banned_ips, from SQL inside their own bodies; a
+// package-level
 // constant or variable holding such SQL is refused too. createBan is never
 // called with a literal creator 0, the automatic creator.
 //

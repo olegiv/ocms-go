@@ -86,12 +86,16 @@ fly status
 fly logs
 ```
 
-Before building, the script checks that every address `ocms-demo.fly.dev`
-resolves to is in `OCMS_TRUSTED_PROXIES`. After deploying, it requests the
-public homepage up to 12 times, five seconds apart (one to three minutes),
-and fails unless it answers 200, printing recent logs; the new release stays
-live. Fly's health checks reach the machine from another address and do not
-notice a ban that blocks visitors.
+Before building, the script checks that each A and AAAA address of
+`ocms-demo.fly.dev` is listed in `OCMS_TRUSTED_PROXIES` exactly as `dig`
+prints it. After deploying, it requests the public homepage up to 12 times,
+five seconds apart (one to three minutes), and fails unless a request
+completes with 200. It then sends one tagged request and fails unless the
+Fly logs show, within 30 seconds, that the app resolved it to a public address outside
+`OCMS_TRUSTED_PROXIES` (a private one means a stale proxy peer). On
+failure it prints recent logs; the new release stays live. Fly's health
+checks reach the machine from another address and do not notice a ban that
+blocks visitors.
 
 For a manual remote build, extract `git archive HEAD` into an empty directory
 and run `fly deploy` there to use the committed source and Fly configuration.

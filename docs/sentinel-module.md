@@ -24,7 +24,7 @@ Sentinel registers its middleware early in the global chain: after `RequestID`, 
 1. Checks if the module is active (skips if deactivated at runtime)
 2. Checks the IP whitelist (whitelisted IPs bypass all checks)
 3. Checks if the IP is banned (returns 403 Forbidden)
-4. Checks auto-ban path patterns (bans IP and returns 403 if matched)
+4. Checks auto-ban path patterns (returns 403 if matched, and bans the IP unless it is a shared address or the request is cross-site; see below)
 
 Honeypot auto-banning works differently -- it fires via the hook system when a bot fills the hidden `_website` field on public forms.
 
@@ -87,9 +87,9 @@ The flow:
 2. Forms handler detects honeypot, logs a security warning event
 3. Fires the `security.honeypot_triggered` hook
 4. Sentinel hook handler checks the Auto-Ban on Honeypot setting, the whitelist, existing bans, and skips logged-in admins/editors
-5. Bans the IP via `sentinel_banned_ips` table
+5. Bans the IP via the `sentinel_banned_ips` table, unless it is a shared address (see below)
 6. Bot receives a fake success response (silent rejection)
-7. All subsequent requests from the IP are blocked with 403
+7. All subsequent requests from a banned IP are blocked with 403
 
 The ban record stores the form URL; `honeypot:<form_slug>` is recorded as the matched pattern in the event log entry.
 
@@ -106,13 +106,17 @@ Neither automatic trigger (path or honeypot) therefore stores a ban on:
 
 A proxy on a public address (a CDN, a cloud load balancer, nginx on another host) is not in these classes. Until it is listed in `OCMS_TRUSTED_PROXIES`, one scan can still ban it, and with it every visitor.
 
-A request to an auto-ban path still gets 403, and a honeypot submission still sees the usual success page; only the stored ban is skipped. Sentinel logs a warning the first time it skips an address, with a hint: list the proxy in `OCMS_TRUSTED_PROXIES` (see [Reverse proxy](reverse-proxy.md)), or, when it is already trusted, make it send `X-Forwarded-For`. Manual bans are not limited: an admin can still ban a private address or range.
+A request to an auto-ban path still gets 403, and a honeypot submission still sees the usual success page; only the stored ban is skipped. The first time Sentinel skips an address, it records the security event "Sentinel did not auto-ban a shared address" in the event log, with a hint: list the proxy in `OCMS_TRUSTED_PROXIES` (see [Reverse proxy](reverse-proxy.md)), or, when it is already trusted, make it send `X-Forwarded-For`. Later refusals of the same address are logged at debug level only. Each process remembers at most 256 addresses this way. Manual bans are not limited: an admin can still ban a private address or range.
 
 Keep `OCMS_TRUSTED_PROXIES` to your proxies' own addresses. A wide range stops automatic bans for every address in it, and the start-up clean-up below removes existing automatic bans in it.
 
 On start-up Sentinel removes any automatic ban an older version stored on such an address. It logs the removal with the ban's URL, note and time, and records "Sentinel removed an auto-ban on a shared address" in the event log. A site locked out that way recovers on its next restart.
 
-In demo mode (`OCMS_DEMO_MODE=true`) the Sentinel pages are read-only. The demo publishes its admin credentials, and a ban, auto-ban path (such as `/*`), whitelist entry or setting changed by one visitor would apply to all the others. A blocked change shows "Sentinel is read-only in demo mode".
+In demo mode (`OCMS_DEMO_MODE=true`) the Sentinel pages are read-only. The demo publishes its admin credentials, and a ban, auto-ban path (such as `/*`), whitelist entry or setting changed by one visitor would apply to all the others. A blocked change shows "Sentinel is read-only in demo mode". Banned addresses are shown masked, because automatic bans hold visitors' addresses.
+
+### Cross-Site Requests Are Not Banned
+
+Any web page can embed an image or script pointing at an auto-ban path, such as `<img src="https://your-site/.env">`. The visitor's browser then requests it from the visitor's own address, and the session cookie is not sent with cross-site requests, so even a signed-in admin would be banned and locked out. A request the browser marks as cross-site or same-site (`Sec-Fetch-Site`) therefore still gets 403, but no ban is stored. Scanners do not send that header; one that adds it avoids the ban, though its request is still refused. The CSRF protection refuses most cross-site form posts. One that a trusted origin still sends, and that fills the honeypot field, gets the usual success page without a ban, by the same rule.
 
 ### IP Whitelist
 

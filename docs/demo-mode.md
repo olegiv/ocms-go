@@ -32,6 +32,8 @@ When `OCMS_DEMO_MODE=true` is set, the following restrictions apply:
 | Delete menus/items | Allowed | **Blocked** |
 | Delete forms/widgets | Allowed | **Blocked** |
 
+Visitor IP addresses are masked in admin views (Event Log, Sentinel ban list, form submissions), because anyone with the published admin login can open them.
+
 ## Enabling Demo Mode
 
 Set the environment variable:

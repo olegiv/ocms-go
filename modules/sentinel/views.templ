@@ -8,6 +8,7 @@ import (
 
 	adminviews "github.com/olegiv/ocms-go/internal/views/admin"
 	"github.com/olegiv/ocms-go/internal/geoip"
+	"github.com/olegiv/ocms-go/internal/middleware"
 )
 
 // SentinelBan represents a banned IP for the view layer.
@@ -342,7 +343,7 @@ templ SentinelPage(pc *adminviews.PageContext, data SentinelViewData) {
 						<tbody>
 							for _, ban := range data.Bans {
 								<tr>
-									<td><code class="text-danger">{ ban.IPPattern }</code></td>
+									<td><code class="text-danger">{ middleware.MaskIPInDemoMode(ban.IPPattern) }</code></td>
 									<td>
 										if ban.CountryCode != "" {
 											<span class="country-badge" title={ geoip.CountryName(ban.CountryCode) }>{ ban.CountryCode }</span>

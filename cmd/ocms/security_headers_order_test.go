@@ -176,18 +176,42 @@ func TestUntrustedForwardingWarningSeesThePeer(t *testing.T) {
 		t.Fatalf("parsing main.go: %v", err)
 	}
 	var order []string
+	warning, rewrite := -1, -1
 	for _, decl := range file.Decls {
 		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "run" {
 			for _, stmt := range fn.Body.List {
-				if name, ok := rootUseArg(stmt); ok {
-					order = append(order, name)
+				name, ok := rootUseArg(stmt)
+				if !ok {
+					continue
 				}
+				if name == "middleware.WarnUntrustedForwarding" && warning < 0 {
+					warning = len(order)
+				}
+				// The rewrite is the root middleware that assigns r.RemoteAddr.
+				if assignsRemoteAddr(stmt) && rewrite < 0 {
+					rewrite = len(order)
+				}
+				order = append(order, name)
 			}
 		}
 	}
-	warning := slices.Index(order, "middleware.WarnUntrustedForwarding")
-	rewrite := slices.Index(order, "func literal")
 	if warning < 0 || rewrite < 0 || warning > rewrite {
 		t.Fatalf("WarnUntrustedForwarding must be registered before the RemoteAddr rewrite; root middleware order: %v", order)
 	}
+}
+
+// assignsRemoteAddr reports whether stmt assigns to a RemoteAddr field.
+func assignsRemoteAddr(stmt ast.Stmt) bool {
+	found := false
+	ast.Inspect(stmt, func(n ast.Node) bool {
+		if assign, ok := n.(*ast.AssignStmt); ok {
+			for _, lhs := range assign.Lhs {
+				if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "RemoteAddr" {
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
 }
