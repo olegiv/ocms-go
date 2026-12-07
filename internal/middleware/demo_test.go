@@ -69,6 +69,7 @@ func TestDemoModeMessageDetailed(t *testing.T) {
 		{RestrictionAPIKeys, "API key"},
 		{RestrictionWebhooks, "Webhook"},
 		{RestrictionThemeSettings, "theme settings"},
+		{RestrictionSentinel, "Sentinel is read-only"},
 		{DemoRestriction("unknown"), "disabled in demo mode"},
 	}
 

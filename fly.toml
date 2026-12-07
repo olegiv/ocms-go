@@ -36,9 +36,25 @@ kill_timeout = 60
   # keeps it correct across redeploys and demo resets.
   OCMS_SITE_URL = 'https://ocms-demo.fly.dev'
   OCMS_UPLOADS_DIR = '/app/data/uploads'
+  # Fly's proxy forwards every visitor. Without trusting it, oCMS sees one
+  # address for all of them: Sentinel then auto-banned that address after a
+  # scanner hit /.env/.env and locked the whole demo out (6 December 2026).
+  # Entries: the proxy peer of the current machine, then the app's
+  # dedicated IPv6 and shared IPv4, which Fly puts last in X-Forwarded-For.
+  # The peer was taken from the address Sentinel banned; an observation, not
+  # a rule, is that it pairs with the machine's own 172.19.x address.
+  # Verify it with the first probe of docs/mcp-staging-fly.md, section 7.
+  # - A replaced machine has a new peer. Until it is listed the demo stays
+  #   up (Sentinel never auto-bans private addresses), but all visitors
+  #   share one address for rate limits and login lockout, auto-bans stop,
+  #   and oCMS logs a warning naming the untrusted proxy. The deploy.sh
+  #   attribution probe fails in that state.
+  # - A changed public address could lock its visitors out again, so
+  #   deploy.sh refuses to deploy until every address of ocms-demo.fly.dev
+  #   is listed.
+  OCMS_TRUSTED_PROXIES = '172.16.6.106,2a09:8280:1::cf:f0e6:0,66.241.124.107'
   # Disable production security enforcement checks for demo instance
   OCMS_REQUIRE_API_ALLOWED_CIDRS = 'false'
-  OCMS_REQUIRE_TRUSTED_PROXIES = 'false'
   OCMS_REQUIRE_BLOCK_SUSPICIOUS_PAGE_HTML = 'false'
   OCMS_REQUIRE_API_KEY_SOURCE_CIDRS = 'false'
   OCMS_REQUIRE_API_KEY_EXPIRY = 'false'

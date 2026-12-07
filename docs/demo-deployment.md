@@ -83,6 +83,7 @@ OCMS_UPLOADS_DIR=/app/data/uploads  # Example for containerized deployments
 1. [Fly.io CLI](https://fly.io/docs/hands-on/install-flyctl/) installed
 2. Fly.io account (free tier is sufficient)
 3. Git checkout and Docker with support for Linux AMD64 builds
+4. `dig` and `curl`, which the deployment script uses to check the app's public addresses and homepage
 
 ### Quick Start
 
@@ -129,7 +130,12 @@ Environment variables are set in `fly.toml` under `[env]` (excerpt):
   OCMS_UPLOADS_DIR = '/app/data/uploads'
 ```
 
-The file also sets `OCMS_ACTIVE_THEME` (`developer`), `OCMS_SITE_URL`, and switches off the production `OCMS_REQUIRE_*` checks that need configuration the demo does not have (trusted proxies, API CIDRs, form captcha and so on). It sets `OCMS_MIGRATOR_ALLOWED_DB_HOSTS` to the unresolvable `db.invalid` to satisfy the Migrator startup audit.
+The file also sets `OCMS_ACTIVE_THEME` (`developer`), `OCMS_SITE_URL`, and switches off the production `OCMS_REQUIRE_*` checks that need configuration the demo does not have (API CIDRs, form captcha and so on). It sets `OCMS_MIGRATOR_ALLOWED_DB_HOSTS` to the unresolvable `db.invalid` to satisfy the Migrator startup audit.
+
+`OCMS_TRUSTED_PROXIES` lists Fly's proxy peer for the current demo machine and the app's own public addresses, so each visitor resolves to their own IP and the production trusted-proxy check stays on. Without it every visitor shares the proxy's address: on 6 December 2026 a single Sentinel auto-ban on that address locked the whole demo out.
+
+- If the machine is replaced, its proxy peer changes. Find the new one with the first probe of section 7 in [MCP staging on Fly](mcp-staging-fly.md), run against `ocms-demo`, and update `fly.toml`. Until then the demo stays up, because Sentinel never auto-bans private addresses, but every visitor shares one address: rate limits and login lockout count them together, auto-bans stop, and oCMS logs a warning naming the untrusted proxy (masked in demo mode). The `deploy.sh` attribution check fails in that state.
+- If the app's public addresses change (`fly ips`), the visitors arriving on an unlisted one could be locked out again, because it is public. `deploy.sh` therefore refuses to deploy while `ocms-demo.fly.dev` resolves to an address the list lacks.
 
 Secrets (set via `fly secrets set`):
 
@@ -146,6 +152,8 @@ Secrets (set via `fly secrets set`):
 # Deploy with database reset (re-seeds fresh content)
 ./.fly/scripts/deploy.sh --reset
 ```
+
+Before building, the script looks up the A and AAAA records of `ocms-demo.fly.dev` separately and checks that each address is listed in `OCMS_TRUSTED_PROXIES` exactly as `dig` prints it; a failed lookup or a missing family stops the deploy. After deploying, it requests the public homepage up to 12 times, five seconds apart (one to three minutes), and fails unless a request completes with 200. It then sends one tagged request, waits up to 30 seconds for the client address the app resolved for it to appear in the Fly logs, and fails unless that is a public address outside `OCMS_TRUSTED_PROXIES`: a private one means the proxy peer in the list is stale. A missing record or unreadable logs fail the check too. On failure it prints recent logs; the new release stays live. Fly's own health checks reach the machine from another address, so they do not notice a ban that blocks visitors.
 
 ### Demo Reset
 

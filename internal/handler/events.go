@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -123,14 +124,14 @@ func formatMetadata(metadata string) string {
 		var strValue string
 		switch v := value.(type) {
 		case string:
-			strValue = v
+			strValue = maskIPValue(v)
 		case float64:
 			strValue = strconv.FormatFloat(v, 'f', -1, 64)
 		case bool:
 			strValue = strconv.FormatBool(v)
 		default:
-			// For nested objects, marshal back to JSON
-			if b, err := json.Marshal(v); err == nil {
+			// For nested objects, marshal back to JSON, masked at every depth
+			if b, err := json.Marshal(maskIPValues(v)); err == nil {
 				strValue = string(b)
 			}
 		}
@@ -140,27 +141,35 @@ func formatMetadata(metadata string) string {
 	return strings.Join(parts, ", ")
 }
 
-// maskIP masks an IP address for display in demo mode.
-// In non-demo mode, the IP is returned unchanged.
-func maskIP(ip string) string {
-	if !middleware.IsDemoMode() {
-		return ip
+// maskIPValues masks every string in a decoded JSON value that is an IP
+// address, at any depth, so nested metadata is masked as flat values are.
+func maskIPValues(value any) any {
+	switch v := value.(type) {
+	case string:
+		return maskIPValue(v)
+	case map[string]any:
+		for key, item := range v {
+			v[key] = maskIPValues(item)
+		}
+	case []any:
+		for i, item := range v {
+			v[i] = maskIPValues(item)
+		}
 	}
-	// IPv6 (multiple colons)
-	if strings.Contains(ip, ":") && strings.Count(ip, ":") > 1 {
-		return "****:****:****:****"
+	return value
+}
+
+// maskIPValue masks a metadata value that is an IP address, with or without
+// a port, in demo mode, as the IP column already is: lockout and Sentinel
+// events carry the visitor's address in their metadata too.
+func maskIPValue(value string) string {
+	if _, err := netip.ParseAddr(value); err == nil {
+		return middleware.MaskIPInDemoMode(value)
 	}
-	// Strip port if present (single colon = host:port)
-	host := ip
-	if idx := strings.LastIndex(ip, ":"); idx != -1 && strings.Count(ip, ":") == 1 {
-		host = ip[:idx]
+	if _, err := netip.ParseAddrPort(value); err == nil {
+		return middleware.MaskIPInDemoMode(value)
 	}
-	// IPv4
-	parts := strings.Split(host, ".")
-	if len(parts) == 4 {
-		return parts[0] + ".*.*.*"
-	}
-	return "***"
+	return value
 }
 
 // List handles GET /admin/events - displays a paginated list of events.

@@ -119,6 +119,10 @@ type Module struct {
 	// Cache of whitelisted IPs
 	whitelistPatterns []string
 	whitelistMu       sync.RWMutex
+
+	// Shared addresses refuseSharedAutoBan has already warned about
+	sharedWarned   map[string]time.Time
+	sharedWarnedMu sync.Mutex
 }
 
 // New creates a new instance of the Sentinel module.
@@ -159,6 +163,12 @@ func (m *Module) Init(ctx *module.Context) error {
 
 	// Load settings first
 	if err := m.reloadSettings(); err != nil {
+		return err
+	}
+
+	// Lift any lockout an older version stored on a proxy or host address
+	// before the ban cache is loaded.
+	if err := m.purgeSharedAddressAutoBans(); err != nil {
 		return err
 	}
 
@@ -234,11 +244,6 @@ func (m *Module) registerHooks() {
 			if triggeredPath == "" {
 				triggeredPath = "form:" + formSlug
 			}
-
-			m.ctx.Logger.Info("auto-banning IP for honeypot trigger",
-				"ip", ip,
-				"form_slug", util.BoundedLogField(formSlug),
-			)
 
 			if err := m.autoBanIP(ip, triggeredPath, "honeypot:"+formSlug); err != nil {
 				m.ctx.Logger.Error("failed to auto-ban IP for honeypot", "error", err, "ip", ip)
@@ -329,22 +334,28 @@ func (m *Module) RegisterRoutes(_ chi.Router) {
 
 // RegisterAdminRoutes registers admin routes for the module.
 func (m *Module) RegisterAdminRoutes(r chi.Router) {
-	// Banned IPs
 	r.Get("/sentinel", m.handleAdminList)
-	r.Post("/sentinel", m.handleCreate)
-	r.Post("/sentinel/ban", m.handleBanAjax)
-	r.Delete("/sentinel/{id}", m.handleDelete)
 
-	// Auto-ban paths
-	r.Post("/sentinel/paths", m.handleCreatePath)
-	r.Delete("/sentinel/paths/{id}", m.handleDeletePath)
+	// The demo shows Sentinel read-only (TestSentinelWritesBlockedInDemoMode).
+	r.Group(func(r chi.Router) {
+		r.Use(m.refuseWritesInDemoMode)
 
-	// Whitelist
-	r.Post("/sentinel/whitelist", m.handleCreateWhitelist)
-	r.Delete("/sentinel/whitelist/{id}", m.handleDeleteWhitelist)
+		// Banned IPs
+		r.Post("/sentinel", m.handleCreate)
+		r.Post("/sentinel/ban", m.handleBanAjax)
+		r.Delete("/sentinel/{id}", m.handleDelete)
 
-	// Settings
-	r.Post("/sentinel/settings", m.handleUpdateSettings)
+		// Auto-ban paths
+		r.Post("/sentinel/paths", m.handleCreatePath)
+		r.Delete("/sentinel/paths/{id}", m.handleDeletePath)
+
+		// Whitelist
+		r.Post("/sentinel/whitelist", m.handleCreateWhitelist)
+		r.Delete("/sentinel/whitelist/{id}", m.handleDeleteWhitelist)
+
+		// Settings
+		r.Post("/sentinel/settings", m.handleUpdateSettings)
+	})
 }
 
 // TemplateFuncs returns template functions provided by the module.
@@ -811,8 +822,19 @@ func truncate(s string, maxLen int) string {
 	return s[:maxLen]
 }
 
-// autoBanIP automatically bans an IP that triggered an auto-ban path.
+// autoBanIP automatically bans an IP that triggered an auto-ban path or a
+// honeypot. It is the only place an automatic ban is stored, so every trigger
+// passes the shared-address guard (TestBannedIPInsertsGoThroughGuard).
 func (m *Module) autoBanIP(ip, triggeredPath, matchedPattern string) error {
+	if m.refuseSharedAutoBan(ip, triggeredPath) {
+		return nil
+	}
+	m.ctx.Logger.Info("auto-banning IP",
+		"ip", ip,
+		"path", util.BoundedLogField(triggeredPath),
+		"pattern", util.BoundedLogField(matchedPattern),
+	)
+
 	matchedPattern = truncate(matchedPattern, maxBanFieldLen)
 	const banNotePrefix = "Auto-banned for accessing: "
 	triggeredPath = truncate(triggeredPath, maxBanFieldLen-len(banNotePrefix))
@@ -910,11 +932,11 @@ func (m *Module) Middleware() func(http.Handler) http.Handler {
 						return
 					}
 
-					m.ctx.Logger.Info("auto-banning IP for forbidden path",
-						"ip", ip,
-						"path", util.BoundedLogField(path),
-						"pattern", matchedPattern,
-					)
+					// Every trap hit is banned, path or honeypot, whatever its
+					// headers say. Fetch metadata such as Sec-Fetch-Site is set
+					// by the client, so a scanner could forge it to avoid the
+					// ban. The cost is accepted: a page that embeds a trap URL can
+					// get its visitors banned (docs/sentinel-module.md).
 					if err := m.autoBanIP(ip, path, matchedPattern); err != nil {
 						m.ctx.Logger.Error("failed to auto-ban IP", "error", err, "ip", ip)
 					}

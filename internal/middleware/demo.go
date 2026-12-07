@@ -26,6 +26,32 @@ func IsDemoMode() bool {
 	return demoMode
 }
 
+// MaskIPInDemoMode returns ip unchanged outside demo mode. In demo mode it
+// keeps only the first IPv4 octet and hides IPv6 and anything else entirely.
+// A demo publishes its admin credentials, so the admin views that show a
+// visitor's address, which is personal data, use it: the Event Log (column
+// and details), the Sentinel ban list and form submissions
+// (TestAdminViewIPFieldsAreMasked). The submissions export is blocked in
+// demo mode.
+func MaskIPInDemoMode(ip string) string {
+	if !IsDemoMode() {
+		return ip
+	}
+	// IPv6 (multiple colons)
+	if strings.Count(ip, ":") > 1 {
+		return "****:****:****:****"
+	}
+	// Strip a port (single colon = host:port)
+	host := ip
+	if idx := strings.LastIndex(ip, ":"); idx != -1 {
+		host = ip[:idx]
+	}
+	if parts := strings.Split(host, "."); len(parts) == 4 {
+		return parts[0] + ".*.*.*"
+	}
+	return "***"
+}
+
 // DemoRestriction defines a type of restriction in demo mode.
 type DemoRestriction string
 
@@ -71,6 +97,11 @@ const (
 	// RestrictionScheduler blocks scheduler management in demo mode.
 	RestrictionScheduler DemoRestriction = "scheduler"
 
+	// RestrictionSentinel blocks Sentinel bans, auto-ban paths, whitelist
+	// entries and settings in demo mode: the admin login is published, and
+	// one visitor's entry would apply to every other visitor.
+	RestrictionSentinel DemoRestriction = "sentinel"
+
 	// RestrictionTwoFactor blocks two-factor enrollment in demo mode: the
 	// seeded accounts are shared, so one visitor's authenticator would lock
 	// every other visitor out.
@@ -110,6 +141,7 @@ func DemoModeMessageDetailed(restriction DemoRestriction) string {
 		RestrictionClearCache:       "Clearing cache is disabled in demo mode",
 		RestrictionSQLExecution:     "SQL execution is disabled in demo mode",
 		RestrictionScheduler:        "Scheduler management is disabled in demo mode",
+		RestrictionSentinel:         "Sentinel is read-only in demo mode",
 		RestrictionTwoFactor:        "Two-factor authentication is disabled in demo mode",
 	}
 

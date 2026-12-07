@@ -25,11 +25,14 @@ When `OCMS_DEMO_MODE=true` is set, the following restrictions apply:
 | Cache clearing | Full access | **Blocked** |
 | Scheduler management | Full access | **Blocked** |
 | SQL execution (DB Manager) | Full access | **Blocked** |
+| Sentinel changes: bans, auto-ban paths, whitelist and settings (one visitor's entry would lock out the others) | Full access | **Blocked** |
 | Data export | Full access | **Blocked** |
 | Data import | Full access | **Blocked** |
 | Delete tags/categories | Allowed | **Blocked** |
 | Delete menus/items | Allowed | **Blocked** |
 | Delete forms/widgets | Allowed | **Blocked** |
+
+Visitor IP addresses are masked in admin views (Event Log, Sentinel ban list, form submissions), because anyone with the published admin login can open them.
 
 ## Enabling Demo Mode
 
