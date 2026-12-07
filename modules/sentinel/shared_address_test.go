@@ -6,16 +6,20 @@ package sentinel
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/olegiv/ocms-go/internal/middleware"
 	"github.com/olegiv/ocms-go/internal/module"
@@ -205,10 +209,29 @@ func TestBehindTrustedProxyBansTheClient(t *testing.T) {
 	}
 }
 
+// seedBans stores bans directly, as an older version would have left them.
+func seedBans(t *testing.T, db *sql.DB, bans []seededBan) {
+	t.Helper()
+	for _, ban := range bans {
+		if _, err := db.Exec(`INSERT INTO sentinel_banned_ips (ip_pattern, notes, url, banned_at, created_by)
+			VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?)`, ban.pattern, "Auto-banned for accessing: "+ban.url, ban.url, ban.createdBy); err != nil {
+			t.Fatalf("seeding %s: %v", ban.pattern, err)
+		}
+	}
+}
+
+// seededBan is one row for seedBans.
+type seededBan struct {
+	pattern   string
+	url       string
+	createdBy int64
+}
+
 // TestInitPurgesSharedAddressAutoBans fails when a start-up leaves an
-// automatic ban on a shared address in force. Sites that already hold one,
-// like ocms-demo did, are locked out until it is removed, and the admin UI is
-// behind the same ban. Manual bans and public auto-bans must survive.
+// automatic ban on a shared address in force, or drops what triggered it.
+// Sites that already hold one, like ocms-demo did, are locked out until it is
+// removed, and the admin UI is behind the same ban. Manual bans and public
+// auto-bans must survive.
 func TestInitPurgesSharedAddressAutoBans(t *testing.T) {
 	const trustedPublicProxy = "66.241.124.107"
 	db, cleanup := testutil.TestDB(t)
@@ -216,23 +239,14 @@ func TestInitPurgesSharedAddressAutoBans(t *testing.T) {
 	useTrustedProxies(t, []string{trustedPublicProxy})
 	testModule(t, db)
 
-	seed := []struct {
-		pattern   string
-		createdBy int64
-	}{
-		{flyProxyPeer, 0},       // removed: automatic, private
-		{"127.0.0.1", 0},        // removed: automatic, loopback
-		{trustedPublicProxy, 0}, // removed: automatic, trusted proxy
-		{"198.51.100.9", 0},     // kept: automatic, public
-		{"10.*", 0},             // kept: a pattern, not an address
-		{"10.0.0.1", 1},         // kept: manual
-	}
-	for _, s := range seed {
-		if _, err := db.Exec(`INSERT INTO sentinel_banned_ips (ip_pattern, notes, url, banned_at, created_by)
-			VALUES (?, '', '', CURRENT_TIMESTAMP, ?)`, s.pattern, s.createdBy); err != nil {
-			t.Fatalf("seeding %s: %v", s.pattern, err)
-		}
-	}
+	seedBans(t, db, []seededBan{
+		{flyProxyPeer, "/.env/.env", 0},  // removed: automatic, private
+		{"127.0.0.1", "/wp-admin", 0},    // removed: automatic, loopback
+		{trustedPublicProxy, "/.env", 0}, // removed: automatic, trusted proxy
+		{"198.51.100.9", "/.env", 0},     // kept: automatic, public
+		{"10.*", "", 0},                  // kept: a pattern, not an address
+		{"10.0.0.1", "/admin/events", 1}, // kept: manual
+	})
 
 	m := New()
 	m.SetEventLogger(service.NewEventService(db))
@@ -255,16 +269,180 @@ func TestInitPurgesSharedAddressAutoBans(t *testing.T) {
 	if events != 3 {
 		t.Fatalf("recorded %d removal events, want 3", events)
 	}
+	// The removed row was the only record of what triggered the ban.
+	var requestURL, metadata string
+	if err := db.QueryRow(`SELECT request_url, metadata FROM events
+		WHERE message = 'Sentinel removed an auto-ban on a shared address' AND ip_address = ?`, flyProxyPeer).
+		Scan(&requestURL, &metadata); err != nil {
+		t.Fatalf("reading the removal event: %v", err)
+	}
+	if requestURL != "/.env/.env" || !strings.Contains(metadata, "banned_at") || !strings.Contains(metadata, "Auto-banned for accessing") {
+		t.Fatalf("removal event kept url %q, metadata %s; want the triggering URL, note and ban time", requestURL, metadata)
+	}
+}
+
+// TestInitPurgeWorksOnOneConnection fails when the purge writes while its own
+// read is still open. An in-memory database runs on a single connection, where
+// that DELETE would wait for the open read forever and start-up would hang.
+func TestInitPurgeWorksOnOneConnection(t *testing.T) {
+	db, cleanup := testutil.TestDB(t)
+	t.Cleanup(cleanup)
+	useTrustedProxies(t, nil)
+	testModule(t, db)
+	seedBans(t, db, []seededBan{{flyProxyPeer, "/.env", 0}, {"127.0.0.1", "/.env", 0}})
+	db.SetMaxOpenConns(1)
+
+	ctx, _ := moduleutil.TestModuleContext(t, db)
+	done := make(chan error, 1)
+	go func() { done <- New().Init(ctx) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Init did not finish on a single-connection database")
+	}
+	if rows := bannedRows(t, db); len(rows) != 0 {
+		t.Fatalf("bans after Init = %v, want none", rows)
+	}
+}
+
+// TestInitFailsWhenPurgeFails pins the policy for a failed clean-up: Init
+// fails, which stops the server when Sentinel is active. Carrying on would load
+// the very ban that locks every visitor out, as a failed cache load already
+// would.
+func TestInitFailsWhenPurgeFails(t *testing.T) {
+	db, cleanup := testutil.TestDB(t)
+	t.Cleanup(cleanup)
+	useTrustedProxies(t, nil)
+	testModule(t, db)
+	seedBans(t, db, []seededBan{{flyProxyPeer, "/.env", 0}})
+	if _, err := db.Exec(`CREATE TRIGGER refuse_ban_delete BEFORE DELETE ON sentinel_banned_ips
+		BEGIN SELECT RAISE(ABORT, 'database is locked'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, _ := moduleutil.TestModuleContext(t, db)
+	err := New().Init(ctx)
+	if err == nil || !strings.Contains(err.Error(), "removing automatic ban on "+flyProxyPeer) {
+		t.Fatalf("Init error = %v, want the failed removal of %s", err, flyProxyPeer)
+	}
+}
+
+// TestSharedAddressReason checks the address classification directly,
+// including the edges of each range and forms the request path never
+// produces, such as IPv4-mapped and zoned addresses.
+func TestSharedAddressReason(t *testing.T) {
+	useTrustedProxies(t, []string{"2a09:8280:1::/48"})
+	for _, tt := range []struct {
+		ip, want string
+	}{
+		{"198.51.100.9", ""},
+		{"2606:4700::1111", ""},
+		{"100.63.255.255", ""}, // just below CGNAT
+		{"100.128.0.0", ""},    // just above CGNAT
+		{"100.64.0.1", sharedReasonCGNAT},
+		{"::ffff:100.64.0.1", sharedReasonCGNAT},
+		{"0.0.0.0", sharedReasonUnspecified},
+		{"::", sharedReasonUnspecified},
+		{"::ffff:0.0.0.0", sharedReasonUnspecified},
+		{"127.0.0.1", sharedReasonLoopback},
+		{"::1", sharedReasonLoopback},
+		{"10.1.2.3", sharedReasonPrivate},
+		{"::ffff:172.16.6.106", sharedReasonPrivate},
+		{"fd00::1", sharedReasonPrivate},
+		{"169.254.0.1", sharedReasonLinkLocal},
+		{"fe80::1", sharedReasonLinkLocal},
+		{"2a09:8280:1::cf:f0e6:0", sharedReasonTrustedProxy},
+		{"fe80::1%eth0", sharedReasonInvalid},
+		{"", sharedReasonInvalid},
+		{"unknown", sharedReasonInvalid},
+		{"198.51.100.9:80", sharedReasonInvalid},
+	} {
+		if got := sharedAddressReason(tt.ip); got != tt.want {
+			t.Errorf("sharedAddressReason(%q) = %q, want %q", tt.ip, got, tt.want)
+		}
+	}
+}
+
+// levelRecorder is a slog handler that counts Warn records and their hints.
+type levelRecorder struct {
+	mu    sync.Mutex
+	warns int
+	hints []string
+}
+
+func (h *levelRecorder) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *levelRecorder) Handle(_ context.Context, r slog.Record) error {
+	if r.Level != slog.LevelWarn {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.warns++
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "hint" {
+			h.hints = append(h.hints, a.Value.String())
+		}
+		return true
+	})
+	return nil
+}
+
+func (h *levelRecorder) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *levelRecorder) WithGroup(string) slog.Handler      { return h }
+
+// TestSharedAddressWarnings fails when an address past the warning cap is no
+// longer refused, when an address is warned about more than once, or when the
+// warning gives a trusted proxy the advice to trust it.
+func TestSharedAddressWarnings(t *testing.T) {
+	db, cleanup := testutil.TestDB(t)
+	t.Cleanup(cleanup)
+	useTrustedProxies(t, []string{"66.241.124.107"})
+	m := testModule(t, db)
+	recorder := &levelRecorder{}
+	m.ctx.Logger = slog.New(recorder)
+
+	for i := range maxSharedWarnings + 44 {
+		ip := fmt.Sprintf("10.0.%d.%d", i/250, i%250)
+		if !m.refuseSharedAutoBan(ip, "/.env") {
+			t.Fatalf("address %d (%s) was not refused", i, ip)
+		}
+		if !m.refuseSharedAutoBan(ip, "/.env") {
+			t.Fatalf("repeated address %s was not refused", ip)
+		}
+	}
+	if recorder.warns != maxSharedWarnings || len(m.sharedWarned) != maxSharedWarnings {
+		t.Fatalf("%d warnings for %d remembered addresses, want %d of each",
+			recorder.warns, len(m.sharedWarned), maxSharedWarnings)
+	}
+	if rows := bannedRows(t, db); len(rows) != 0 {
+		t.Fatalf("stored bans %v, want none", rows)
+	}
+
+	m.sharedWarned = nil
+	recorder.hints = nil
+	m.refuseSharedAutoBan("66.241.124.107", "/.env")
+	m.refuseSharedAutoBan("10.9.9.9", "/.env")
+	if len(recorder.hints) != 2 ||
+		!strings.Contains(recorder.hints[0], "X-Forwarded-For") ||
+		!strings.Contains(recorder.hints[1], "OCMS_TRUSTED_PROXIES") {
+		t.Fatalf("hints = %q, want the forwarding fix for a trusted proxy and the trust fix otherwise", recorder.hints)
+	}
 }
 
 // TestBannedIPInsertsGoThroughGuard fails when module code can store a ban
 // without the shared-address guard. Only autoBanIP, which starts with the
 // guard, and createBan, which records the admin who asked, may write to
-// sentinel_banned_ips, and createBan is never called with the automatic
-// creator 0.
+// sentinel_banned_ips, from SQL inside their own bodies; a package-level
+// constant or variable holding such SQL is refused too. createBan is never
+// called with a literal creator 0, the automatic creator.
 //
-// Bug state: add a second INSERT into sentinel_banned_ips in a new helper, or
-// move the refuseSharedAutoBan check below the insert, and this names it.
+// Bug state: add a second INSERT into sentinel_banned_ips in a new helper or
+// a package-level constant, or move the refuseSharedAutoBan check below the
+// insert, and this names it.
 func TestBannedIPInsertsGoThroughGuard(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -282,6 +460,16 @@ func TestBannedIPInsertsGoThroughGuard(t *testing.T) {
 			t.Fatalf("parsing %s: %v", name, err)
 		}
 		for _, decl := range file.Decls {
+			if gen, ok := decl.(*ast.GenDecl); ok {
+				ast.Inspect(gen, func(n ast.Node) bool {
+					if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING && writesBannedIPs(lit.Value) {
+						t.Errorf("%s: package-level SQL writes sentinel_banned_ips; keep it inside autoBanIP or createBan",
+							fset.Position(lit.Pos()))
+					}
+					return true
+				})
+				continue
+			}
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
 				continue

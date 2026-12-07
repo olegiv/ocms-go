@@ -41,7 +41,9 @@ func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
 	for _, name := range []string{script, ".gitignore", ".dockerignore"} {
 		write(name, string(readWorkflowFile(t, filepath.Join("..", "..", name))))
 	}
-	write("fly.toml", "app = 'ocms-demo'\n")
+	// The committed config trusts the addresses the dig stub resolves to.
+	const flyConfig = "app = 'ocms-demo'\n\n[env]\n  OCMS_TRUSTED_PROXIES = '172.16.6.106,2a09:8280:1::cf:f0e6:0,66.241.124.107'\n"
+	write("fly.toml", flyConfig)
 	write("custom/modules/doc.go", "package modules\n")
 	write("custom/modules/imports_bookmarks.go", "package modules\n")
 	write("custom/modules/bookmarks/register.go", "package bookmarks\n")
@@ -81,7 +83,9 @@ func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
 		{name: "reset and logs", args: []string{"--reset", "--logs"}},
 		{name: "build failure", failure: "build", want: 23},
 		{name: "archive failure", failure: "archive", want: 17},
+		{name: "untrusted public address", failure: "dns", want: 1},
 		{name: "public check failure", failure: "public", want: 1},
+		{name: "public check retries curl errors", failure: "flaky"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := t.TempDir()
@@ -117,11 +121,32 @@ set -e
 # and the script must still stop before it starts Docker.
 if [ "$FAILURE" = archive ] && [ "${3:-}" = archive ]; then exit 17; fi
 `,
-				// The public homepage check passes unless the case fails it.
+				// The app's hostname resolves to the trusted addresses, except in
+				// the dns case, where its IPv4 address is one fly.toml lacks.
+				"dig": `#!/bin/sh
+case "$2" in
+  A) if [ "$FAILURE" = dns ]; then printf '66.241.124.200\n'; else printf '66.241.124.107\n'; fi ;;
+  AAAA) printf '2a09:8280:1::cf:f0e6:0\n' ;;
+esac
+`,
+				// The public homepage check passes unless the case fails it. In
+				// the flaky case curl fails to connect twice before answering.
 				"curl": `#!/bin/sh
 for url do :; done
 printf '%s\n' "$url" >> "$FIXTURE/curl-calls"
-if [ "$FAILURE" = public ]; then printf 403; else printf 200; fi
+case "$FAILURE" in
+  public) printf 403 ;;
+  flaky)
+    failures=$(cat "$FIXTURE/curl-failures" 2>/dev/null || echo 0)
+    if [ "$failures" -lt 2 ]; then
+      echo $((failures + 1)) > "$FIXTURE/curl-failures"
+      printf 000
+      echo 'curl: (7) Failed to connect' >&2
+      exit 7
+    fi
+    printf 200 ;;
+  *) printf 200 ;;
+esac
 `,
 				"sleep": "#!/bin/sh\nexit 0\n",
 			})
@@ -147,10 +172,13 @@ if [ "$FAILURE" = public ]; then printf 403; else printf 200; fi
 			if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
 				t.Errorf("temporary build context was left behind: %v, %v", entries, err)
 			}
-			if tc.failure == "build" || tc.failure == "archive" {
+			if tc.failure == "build" || tc.failure == "archive" || tc.failure == "dns" {
 				requireWorkflowFileAbsent(t, filepath.Join(fixture, "fly-calls"))
 			}
-			if tc.failure == "archive" {
+			if tc.failure == "dns" && !strings.Contains(string(out), "resolves to 66.241.124.200") {
+				t.Errorf("an untrusted public address was not named:\n%s", out)
+			}
+			if tc.failure == "archive" || tc.failure == "dns" {
 				requireWorkflowFileAbsent(t, filepath.Join(fixture, "build-args"))
 				return
 			}
@@ -175,24 +203,43 @@ if [ "$FAILURE" = public ]; then printf 403; else printf 200; fi
 			if tc.failure == "build" {
 				return
 			}
-			if got := readWorkflowFile(t, filepath.Join(fixture, "deploy-config")); string(got) != "app = 'ocms-demo'\n" {
+			if got := readWorkflowFile(t, filepath.Join(fixture, "deploy-config")); string(got) != flyConfig {
 				t.Errorf("Fly saw modified config: %q", got)
 			}
 			curls := strings.Split(strings.TrimSpace(string(readWorkflowFile(t, filepath.Join(fixture, "curl-calls")))), "\n")
 			if last := curls[len(curls)-1]; last != "https://ocms-demo.fly.dev/" {
 				t.Errorf("deploy did not end by checking the public homepage; last curl was %q", last)
 			}
-			if tc.failure == "public" {
-				if len(curls) != 12 || !strings.Contains(string(out), "answered HTTP 403") {
-					t.Errorf("failing public check: %d attempts, output:\n%s", len(curls), out)
+			homepageChecks := 0
+			for _, curl := range curls {
+				if curl == "https://ocms-demo.fly.dev/" {
+					homepageChecks++
 				}
-				if strings.Contains(string(out), "Deployment complete") {
-					t.Errorf("a failing public check still reported success:\n%s", out)
+			}
+			wantChecks := map[string]int{"public": 12, "flaky": 3}[tc.failure]
+			if wantChecks == 0 {
+				wantChecks = 1
+			}
+			if homepageChecks != wantChecks {
+				t.Errorf("homepage checked %d times, want %d\n%s", homepageChecks, wantChecks, out)
+			}
+			succeeded := strings.Contains(string(out), "Deployment complete")
+			if succeeded != (tc.failure != "public") {
+				t.Errorf("success reported = %v for the %q case:\n%s", succeeded, tc.name, out)
+			}
+			if tc.failure == "public" {
+				for _, want := range []string{"answered HTTP 403", "Sentinel ban", "not rolled back"} {
+					if !strings.Contains(string(out), want) {
+						t.Errorf("failing public check does not say %q:\n%s", want, out)
+					}
 				}
 			}
 			calls := "deploy --local-only --image ocms-test\n"
 			if reset {
 				calls += "machines list -a ocms-demo -q\nssh console -C /app/scripts/reset-demo.sh -a ocms-demo\nmachines restart fixture-machine -a ocms-demo\nlogs -a ocms-demo --no-tail\n"
+			}
+			if tc.failure == "public" {
+				calls += "logs -a ocms-demo --no-tail\n" // recent logs come with the failure
 			}
 			if got := readWorkflowFile(t, filepath.Join(fixture, "fly-calls")); string(got) != calls {
 				t.Errorf("Fly commands = %q, want %q", got, calls)

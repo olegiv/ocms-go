@@ -15,7 +15,7 @@ Sentinel is an IP security module for oCMS that provides IP banning, automatic b
 - Admin UI for managing bans, paths, whitelist, and settings
 - Event logging for all auto-ban actions
 - Safe: admins cannot ban their own IP, authenticated editors/admins skip path auto-ban
-- Safe: automatic bans never land on a proxy, host or private-network address, which may stand for every visitor
+- Safe: automatic bans never land on a loopback, private-network or trusted-proxy address, which may stand for every visitor
 
 ### How It Works
 
@@ -104,11 +104,15 @@ Neither automatic trigger (path or honeypot) therefore stores a ban on:
 - link-local, unspecified and CGNAT (`100.64.0.0/10`) addresses
 - any address listed in `OCMS_TRUSTED_PROXIES`
 
-The offending request still gets 403; only the stored ban is skipped. Sentinel logs a warning the first time it skips an address, naming the fix: list the proxy in `OCMS_TRUSTED_PROXIES` (see [Reverse proxy](reverse-proxy.md)) so bans reach the real client. Manual bans are not limited: an admin can still ban a private address or range.
+A proxy on a public address (a CDN, a cloud load balancer, nginx on another host) is not in these classes. Until it is listed in `OCMS_TRUSTED_PROXIES`, one scan can still ban it, and with it every visitor.
 
-On start-up Sentinel removes any automatic ban an older version stored on such an address, logs it and records "Sentinel removed an auto-ban on a shared address" in the event log. A site locked out that way recovers on its next restart.
+A request to an auto-ban path still gets 403, and a honeypot submission still sees the usual success page; only the stored ban is skipped. Sentinel logs a warning the first time it skips an address, with a hint: list the proxy in `OCMS_TRUSTED_PROXIES` (see [Reverse proxy](reverse-proxy.md)), or, when it is already trusted, make it send `X-Forwarded-For`. Manual bans are not limited: an admin can still ban a private address or range.
 
-In demo mode (`OCMS_DEMO_MODE=true`) the Sentinel pages are read-only. The demo publishes its admin credentials, and a ban, auto-ban path (such as `/*`) or whitelist entry added by one visitor would apply to all the others.
+Keep `OCMS_TRUSTED_PROXIES` to your proxies' own addresses. A wide range stops automatic bans for every address in it, and the start-up clean-up below removes existing automatic bans in it.
+
+On start-up Sentinel removes any automatic ban an older version stored on such an address. It logs the removal with the ban's URL, note and time, and records "Sentinel removed an auto-ban on a shared address" in the event log. A site locked out that way recovers on its next restart.
+
+In demo mode (`OCMS_DEMO_MODE=true`) the Sentinel pages are read-only. The demo publishes its admin credentials, and a ban, auto-ban path (such as `/*`), whitelist entry or setting changed by one visitor would apply to all the others. A blocked change shows "Sentinel is read-only in demo mode".
 
 ### IP Whitelist
 

@@ -7,12 +7,15 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/olegiv/ocms-go/internal/middleware"
 )
 
 // demoDisposition records why the Fly demo survives a production posture gate.
@@ -157,6 +160,34 @@ func TestFlyDemoClassifiesEveryProductionGate(t *testing.T) {
 			t.Errorf("demoGates classifies %s but applyProductionSecurityDefaults "+
 				"no longer applies it; drop the entry", key)
 		}
+	}
+}
+
+// TestFlyDemoEnvironmentLoads fails when the demo's fly.toml [env] would stop
+// the app from starting, or when OCMS_TRUSTED_PROXIES holds anything but single
+// addresses. The demo trusts the verified Fly proxy peer and its own public
+// addresses, never a guessed range (docs/mcp-staging-fly.md, section 7), and a
+// typo there refuses startup only after the image is already deployed.
+//
+// Bug state: write 66.241.124.1077 in OCMS_TRUSTED_PROXIES and this fails.
+func TestFlyDemoEnvironmentLoads(t *testing.T) {
+	vars := flyEnv(t)
+	// The one owner-managed Fly secret the config needs (.fly/README.md).
+	vars["OCMS_SESSION_SECRET"] = "Hq4Wz9Lx2Vb7Np3Rt6Yc1Mk8Df5Gs0Ja4Ue7Xi2Zo="
+	cfg := loadIsolatedConfig(t, vars)
+
+	for entry := range strings.SplitSeq(cfg.TrustedProxies, ",") {
+		if _, err := netip.ParseAddr(strings.TrimSpace(entry)); err != nil {
+			t.Errorf("OCMS_TRUSTED_PROXIES entry %q is not a single address: %v", entry, err)
+		}
+	}
+	t.Cleanup(func() {
+		if err := middleware.ConfigureTrustedProxies(""); err != nil {
+			t.Errorf("resetting trusted proxies: %v", err)
+		}
+	})
+	if err := middleware.ConfigureTrustedProxies(cfg.TrustedProxies); err != nil {
+		t.Fatalf("the demo's OCMS_TRUSTED_PROXIES would refuse startup: %v", err)
 	}
 }
 

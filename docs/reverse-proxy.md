@@ -23,7 +23,7 @@ export OCMS_ENV=production
 export OCMS_TRUSTED_PROXIES=127.0.0.1
 ```
 
-oCMS honors the client-address headers `X-Forwarded-For` and `X-Real-IP`, and the `X-Forwarded-Host` and `X-Forwarded-Proto` headers used to resolve a page's public origin, only when the connection comes from an address in `OCMS_TRUSTED_PROXIES`. Without it every visitor appears with the proxy's address, so rate limiting, account lockout, analytics, hCaptcha and GeoIP all see the proxy instead of the client. With `OCMS_ENV=production`, startup fails while it is unset unless `OCMS_REQUIRE_TRUSTED_PROXIES=false`. See the [README](../README.md) for the other production requirements, such as `OCMS_API_ALLOWED_CIDRS`.
+oCMS honors the client-address headers `X-Forwarded-For` and `X-Real-IP`, and the `X-Forwarded-Host` and `X-Forwarded-Proto` headers used to resolve a page's public origin, only when the connection comes from an address in `OCMS_TRUSTED_PROXIES`. Without it every visitor appears with the proxy's address, so rate limiting, account lockout, analytics, hCaptcha and GeoIP all see the proxy instead of the client, and Sentinel stops auto-banning. When a loopback or private peer that is not listed sends these headers, oCMS logs a warning once per peer naming it, which usually means the list is unset or names an old proxy address. With `OCMS_ENV=production`, startup fails while it is unset unless `OCMS_REQUIRE_TRUSTED_PROXIES=false`. See the [README](../README.md) for the other production requirements, such as `OCMS_API_ALLOWED_CIDRS`.
 
 ---
 

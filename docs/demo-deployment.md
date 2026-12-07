@@ -131,7 +131,10 @@ Environment variables are set in `fly.toml` under `[env]` (excerpt):
 
 The file also sets `OCMS_ACTIVE_THEME` (`developer`), `OCMS_SITE_URL`, and switches off the production `OCMS_REQUIRE_*` checks that need configuration the demo does not have (API CIDRs, form captcha and so on). It sets `OCMS_MIGRATOR_ALLOWED_DB_HOSTS` to the unresolvable `db.invalid` to satisfy the Migrator startup audit.
 
-`OCMS_TRUSTED_PROXIES` lists Fly's proxy peer for the demo machine and the app's own public addresses, so each visitor resolves to their own IP and the production trusted-proxy check stays on. Without it every visitor shares the proxy's address: on 6 December 2026 a single Sentinel auto-ban on that address locked the whole demo out. The peer belongs to machine `7846235f2e1538`. If the machine is replaced, find the new peer with the probe procedure in [MCP staging on Fly](mcp-staging-fly.md) (section 7) and update `fly.toml`. A stale entry does not take the demo down, because Sentinel never auto-bans proxy or private addresses, but visitors share one address again.
+`OCMS_TRUSTED_PROXIES` lists Fly's proxy peer for the current demo machine and the app's own public addresses, so each visitor resolves to their own IP and the production trusted-proxy check stays on. Without it every visitor shares the proxy's address: on 6 December 2026 a single Sentinel auto-ban on that address locked the whole demo out.
+
+- If the machine is replaced, its proxy peer changes. Find the new one with the first probe of section 7 in [MCP staging on Fly](mcp-staging-fly.md), run against `ocms-demo`, and update `fly.toml`. Until then the demo stays up, because Sentinel never auto-bans private addresses, but every visitor shares one address: rate limits and login lockout count them together, auto-bans stop, and oCMS logs a warning about an untrusted proxy.
+- If the app's public addresses change (`fly ips`), an unlisted one could lock everyone out again, because it is public. `deploy.sh` therefore refuses to deploy while `ocms-demo.fly.dev` resolves to an address the list lacks.
 
 Secrets (set via `fly secrets set`):
 
@@ -149,7 +152,7 @@ Secrets (set via `fly secrets set`):
 ./.fly/scripts/deploy.sh --reset
 ```
 
-After deploying, the script requests the public homepage for up to a minute and fails unless it answers 200. Fly's own health checks reach the machine from another address, so they do not notice a ban that blocks visitors.
+Before building, the script checks that every address `ocms-demo.fly.dev` resolves to is in `OCMS_TRUSTED_PROXIES`. After deploying, it requests the public homepage up to 12 times, five seconds apart (one to three minutes), and fails unless it answers 200. On failure it prints recent logs; the new release stays live. Fly's own health checks reach the machine from another address, so they do not notice a ban that blocks visitors.
 
 ### Demo Reset
 

@@ -201,11 +201,6 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 // handleBanAjax handles POST /admin/sentinel/ban - AJAX endpoint to ban an IP.
 // Returns JSON response for use from the events page.
 func (m *Module) handleBanAjax(w http.ResponseWriter, r *http.Request) {
-	if middleware.IsDemoMode() {
-		writeJSONError(w, middleware.DemoModeMessageDetailed(middleware.RestrictionSentinel), http.StatusForbidden)
-		return
-	}
-
 	user := requireUser(w, r)
 	if user == nil {
 		return
@@ -700,13 +695,7 @@ func (m *Module) deleteWhitelistEntry(id int64) error {
 
 // handleUpdateSettings handles POST /admin/sentinel/settings - updates module settings.
 func (m *Module) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
-	// Block in demo mode
-	if middleware.IsDemoMode() {
-		m.ctx.Render.SetFlash(r, middleware.DemoModeMessageDetailed(middleware.RestrictionModuleSettings), "error")
-		http.Redirect(w, r, "/admin/sentinel", http.StatusSeeOther)
-		return
-	}
-
+	// Demo mode is refused before this handler (refuseWritesInDemoMode).
 	user := requireUser(w, r)
 	if user == nil {
 		return

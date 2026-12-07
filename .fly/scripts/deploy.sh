@@ -56,6 +56,27 @@ trap 'rm -rf -- "$CONTEXT"' EXIT
 )
 cd "$CONTEXT"
 
+# Fly's proxy can put the address a request arrived on last in
+# X-Forwarded-For. Every address the app's hostname resolves to must be in
+# OCMS_TRUSTED_PROXIES, or all visitors resolve to that one public address,
+# and a single Sentinel auto-ban locks them all out. Check the committed
+# fly.toml before building anything.
+echo "==> Checking OCMS_TRUSTED_PROXIES against ${APP_NAME}.fly.dev..."
+TRUSTED_PROXIES=$(sed -n "s/^[[:space:]]*OCMS_TRUSTED_PROXIES[[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" fly.toml)
+PUBLIC_ADDRESSES=$({ dig +short A "${APP_NAME}.fly.dev"; dig +short AAAA "${APP_NAME}.fly.dev"; } |
+    grep -E '^[0-9.]+$|^[0-9a-fA-F:]+$' || true)
+if [[ -z "$PUBLIC_ADDRESSES" ]]; then
+    echo "ERROR: could not resolve ${APP_NAME}.fly.dev (is dig installed?) to check OCMS_TRUSTED_PROXIES" >&2
+    exit 1
+fi
+for address in $PUBLIC_ADDRESSES; do
+    if [[ ",${TRUSTED_PROXIES// /}," != *",${address},"* ]]; then
+        echo "ERROR: ${APP_NAME}.fly.dev resolves to ${address}, which OCMS_TRUSTED_PROXIES in fly.toml does not list." >&2
+        echo "       Every visitor could then share that address. Add it (docs/demo-deployment.md) and commit before deploying." >&2
+        exit 1
+    fi
+done
+
 echo "==> Building Docker image (version: ${GIT_VERSION})..."
 BUILD_ARGS=(
     --build-arg "VERSION=${GIT_VERSION}"
@@ -104,17 +125,31 @@ fi
 # reach the machine from a different address, so they kept passing while
 # Sentinel answered every visitor with 403 (6 December 2026).
 PUBLIC_URL="https://${APP_NAME}.fly.dev/"
-echo "==> Checking the public homepage..."
+PUBLIC_ERROR="$CONTEXT/public-check.err"
+echo "==> Checking the public homepage (up to 12 attempts, 5 seconds apart)..."
 PUBLIC_STATUS=""
 for ((attempt = 1; attempt <= 12; attempt++)); do
-    PUBLIC_STATUS=$(curl --silent --output /dev/null --max-time 10 \
-        --write-out '%{http_code}' "$PUBLIC_URL" || true)
-    [[ "$PUBLIC_STATUS" == "200" ]] && break
-    sleep 5
+    PUBLIC_STATUS=$(curl --silent --show-error --output /dev/null --max-time 10 \
+        --write-out '%{http_code}' "$PUBLIC_URL" 2>"$PUBLIC_ERROR" || true)
+    if [[ "$PUBLIC_STATUS" == "200" ]]; then
+        break
+    fi
+    if ((attempt < 12)); then
+        sleep 5
+    fi
 done
 if [[ "$PUBLIC_STATUS" != "200" ]]; then
-    echo "ERROR: ${PUBLIC_URL} answered HTTP ${PUBLIC_STATUS:-000} after the deploy" >&2
-    echo "       A 403 'Access denied' is a Sentinel ban: check OCMS_TRUSTED_PROXIES in fly.toml." >&2
+    if [[ -z "$PUBLIC_STATUS" || "$PUBLIC_STATUS" == "000" ]]; then
+        echo "ERROR: ${PUBLIC_URL} did not respond after the deploy: $(cat "$PUBLIC_ERROR")" >&2
+    else
+        echo "ERROR: ${PUBLIC_URL} answered HTTP ${PUBLIC_STATUS} after the deploy" >&2
+    fi
+    if [[ "$PUBLIC_STATUS" == "403" ]]; then
+        echo "       A 403 'Access denied' is a Sentinel ban on the address this check came from:" >&2
+        echo "       look for this machine's public IP, or a manual range, in the Sentinel ban list." >&2
+    fi
+    echo "       The new release is live; it was not rolled back. Recent logs:" >&2
+    fly logs -a "$APP_NAME" --no-tail | tail -30 >&2 || true
     exit 1
 fi
 

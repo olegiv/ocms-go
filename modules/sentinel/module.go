@@ -336,20 +336,13 @@ func (m *Module) RegisterRoutes(_ chi.Router) {
 func (m *Module) RegisterAdminRoutes(r chi.Router) {
 	r.Get("/sentinel", m.handleAdminList)
 
-	// The event log's Ban button calls this with fetch and shows the JSON
-	// error it returns, so the handler refuses demo mode itself: the redirect
-	// BlockWriteInDemoMode answers with would read as an inactive module.
-	r.Post("/sentinel/ban", m.handleBanAjax)
-
-	// A demo publishes its admin credentials, and every ban, auto-ban path or
-	// whitelist entry one visitor adds applies to all the others: an auto-ban
-	// path of "/*" bans everyone who loads a page. The demo shows Sentinel
-	// read-only (TestSentinelWritesBlockedInDemoMode).
+	// The demo shows Sentinel read-only (TestSentinelWritesBlockedInDemoMode).
 	r.Group(func(r chi.Router) {
-		r.Use(middleware.BlockWriteInDemoMode(middleware.RestrictionSentinel))
+		r.Use(m.refuseWritesInDemoMode)
 
 		// Banned IPs
 		r.Post("/sentinel", m.handleCreate)
+		r.Post("/sentinel/ban", m.handleBanAjax)
 		r.Delete("/sentinel/{id}", m.handleDelete)
 
 		// Auto-ban paths
