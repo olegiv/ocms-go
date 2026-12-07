@@ -15,6 +15,7 @@ Sentinel is an IP security module for oCMS that provides IP banning, automatic b
 - Admin UI for managing bans, paths, whitelist, and settings
 - Event logging for all auto-ban actions
 - Safe: admins cannot ban their own IP, authenticated editors/admins skip path auto-ban
+- Safe: automatic bans never land on a loopback, private-network or trusted-proxy address, which may stand for every visitor
 
 ### How It Works
 
@@ -23,7 +24,7 @@ Sentinel registers its middleware early in the global chain: after `RequestID`, 
 1. Checks if the module is active (skips if deactivated at runtime)
 2. Checks the IP whitelist (whitelisted IPs bypass all checks)
 3. Checks if the IP is banned (returns 403 Forbidden)
-4. Checks auto-ban path patterns (bans IP and returns 403 if matched)
+4. Checks auto-ban path patterns (returns 403 if matched, and bans the IP unless it is a shared address; see below)
 
 Honeypot auto-banning works differently -- it fires via the hook system when a bot fills the hidden `_website` field on public forms.
 
@@ -86,11 +87,47 @@ The flow:
 2. Forms handler detects honeypot, logs a security warning event
 3. Fires the `security.honeypot_triggered` hook
 4. Sentinel hook handler checks the Auto-Ban on Honeypot setting, the whitelist, existing bans, and skips logged-in admins/editors
-5. Bans the IP via `sentinel_banned_ips` table
+5. Bans the IP via the `sentinel_banned_ips` table, unless it is a shared address (see below)
 6. Bot receives a fake success response (silent rejection)
-7. All subsequent requests from the IP are blocked with 403
+7. All subsequent requests from a banned IP are blocked with 403
 
 The ban record stores the form URL; `honeypot:<form_slug>` is recorded as the matched pattern in the event log entry.
+
+### Shared Addresses Are Never Auto-Banned
+
+Sentinel bans the client address oCMS resolves. Behind a reverse proxy that is not listed in `OCMS_TRUSTED_PROXIES`, that is the proxy's own address, shared by every visitor, so one scanner request to an auto-ban path would lock the whole site out. On 6 December 2026 this took the Fly.io demo down: a request for `/.env/.env` banned Fly's proxy address.
+
+Neither automatic trigger (path or honeypot) therefore stores a ban on:
+
+- loopback addresses (`127.0.0.0/8`, `::1`), as seen behind nginx or Apache on the same host
+- private addresses (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), as used by Docker, Fly.io and LAN proxies
+- link-local, unspecified and CGNAT (`100.64.0.0/10`) addresses
+- any address listed in `OCMS_TRUSTED_PROXIES`
+
+A proxy on a public address (a CDN, a cloud load balancer, nginx on another host) is not in these classes. Until it is listed in `OCMS_TRUSTED_PROXIES`, one scan can still ban it, and with it every visitor.
+
+A request to an auto-ban path still gets 403, and a honeypot submission still sees the usual success page; only the stored ban is skipped. The first time Sentinel skips an address, it records the security event "Sentinel did not auto-ban a shared address" in the event log, with a hint: list the proxy in `OCMS_TRUSTED_PROXIES` (see [Reverse proxy](reverse-proxy.md)), or, when it is already trusted, make it send `X-Forwarded-For`. Later refusals of the same address are logged at debug level only. Each process remembers at most 256 addresses this way. Manual bans are not limited: an admin can still ban a private address or range.
+
+Keep `OCMS_TRUSTED_PROXIES` to your proxies' own addresses. A wide range stops automatic bans for every address in it, and the start-up clean-up below removes existing automatic bans in it.
+
+On start-up Sentinel removes any automatic ban an older version stored on such an address. It logs the removal with the ban's URL, note and time, and records "Sentinel removed an auto-ban on a shared address" in the event log. A site locked out that way recovers on its next restart.
+
+In demo mode (`OCMS_DEMO_MODE=true`) the Sentinel pages are read-only. The demo publishes its admin credentials, and a ban, auto-ban path (such as `/*`), whitelist entry or setting changed by one visitor would apply to all the others. A blocked change shows "Sentinel is read-only in demo mode". Banned addresses are shown masked, because automatic bans hold visitors' addresses.
+
+### Every Trap Hit Is Banned
+
+Sentinel bans every address that requests an auto-ban path or fills the honeypot field, whatever headers the request carries. Fetch metadata such as `Sec-Fetch-Site` is set by the client, so a scanner could forge it to avoid the ban; Sentinel never reads it.
+
+This has a cost, accepted on purpose: missing an attacker is worse than banning a visitor by mistake. Any web page can embed an auto-ban path, such as `<img src="https://your-site/.env">`. The visitor's browser then requests it from the visitor's own address, and that address is banned. A signed-in admin is banned too: the session cookie is not sent with cross-site requests, and the ban check runs before the session is read.
+
+To keep your own access:
+
+- Whitelist the addresses you administer the site from (see below).
+- If you are locked out, sign in from another network and remove the ban on the Sentinel page. Or delete it from the database and restart oCMS, which reloads bans on start-up:
+
+  ```bash
+  sqlite3 ./data/ocms.db "DELETE FROM sentinel_banned_ips WHERE ip_pattern = '203.0.113.7'"
+  ```
 
 ### IP Whitelist
 

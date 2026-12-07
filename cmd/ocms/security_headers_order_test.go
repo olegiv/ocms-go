@@ -17,13 +17,14 @@ import (
 // only response among them is Recoverer's 500, which keeps the headers that
 // SecurityHeaders had already set when the panic happened further down.
 var middlewareBeforeSecurityHeaders = map[string]bool{
-	"preview.RedactRequest":            true, // only clones the URL/context; never answers a request
-	"chimw.RequestID":                  true,
-	"middleware.AnnotateTrustedProxy":  true,
-	"func literal":                     true, // trusted-proxy-aware RemoteAddr rewrite
-	"chimw.Logger":                     true,
-	"middleware.RedactedRequestLogger": true,
-	"chimw.Recoverer":                  true,
+	"preview.RedactRequest":              true, // only clones the URL/context; never answers a request
+	"chimw.RequestID":                    true,
+	"middleware.AnnotateTrustedProxy":    true,
+	"middleware.WarnUntrustedForwarding": true, // only logs; never answers a request
+	"func literal":                       true, // trusted-proxy-aware RemoteAddr rewrite
+	"chimw.Logger":                       true,
+	"middleware.RedactedRequestLogger":   true,
+	"chimw.Recoverer":                    true,
 }
 
 // TestSecurityHeadersPrecedeAnsweringMiddleware fails when a root middleware
@@ -158,4 +159,59 @@ func rootUseArg(stmt ast.Stmt) (string, bool) {
 		}
 	}
 	return "unrecognised middleware", true
+}
+
+// TestUntrustedForwardingWarningSeesThePeer fails when run() registers
+// middleware.WarnUntrustedForwarding after the inline RemoteAddr rewrite, or
+// not at all. After the rewrite RemoteAddr holds the resolved client, so the
+// warning could no longer see the untrusted proxy that a stale
+// OCMS_TRUSTED_PROXIES leaves in front of every visitor.
+//
+// Bug state: move r.Use(middleware.WarnUntrustedForwarding(...)) below the
+// inline r.Use(func(next http.Handler) ...) and this fails.
+func TestUntrustedForwardingWarningSeesThePeer(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "main.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parsing main.go: %v", err)
+	}
+	var order []string
+	warning, rewrite := -1, -1
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "run" {
+			for _, stmt := range fn.Body.List {
+				name, ok := rootUseArg(stmt)
+				if !ok {
+					continue
+				}
+				if name == "middleware.WarnUntrustedForwarding" && warning < 0 {
+					warning = len(order)
+				}
+				// The rewrite is the root middleware that assigns r.RemoteAddr.
+				if assignsRemoteAddr(stmt) && rewrite < 0 {
+					rewrite = len(order)
+				}
+				order = append(order, name)
+			}
+		}
+	}
+	if warning < 0 || rewrite < 0 || warning > rewrite {
+		t.Fatalf("WarnUntrustedForwarding must be registered before the RemoteAddr rewrite; root middleware order: %v", order)
+	}
+}
+
+// assignsRemoteAddr reports whether stmt assigns to a RemoteAddr field.
+func assignsRemoteAddr(stmt ast.Stmt) bool {
+	found := false
+	ast.Inspect(stmt, func(n ast.Node) bool {
+		if assign, ok := n.(*ast.AssignStmt); ok {
+			for _, lhs := range assign.Lhs {
+				if sel, ok := lhs.(*ast.SelectorExpr); ok && sel.Sel.Name == "RemoteAddr" {
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
 }

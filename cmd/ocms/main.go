@@ -2092,6 +2092,9 @@ func run(inspectRouter func(chi.Router) error) (runErr error) {
 	// so downstream code (e.g. X-Forwarded-Proto resolution) can still
 	// check the original peer via middleware.WasFromTrustedProxy.
 	r.Use(middleware.AnnotateTrustedProxy)
+	// Report a private proxy that is not trusted (a stale OCMS_TRUSTED_PROXIES)
+	// while RemoteAddr is still the peer.
+	r.Use(middleware.WarnUntrustedForwarding(slog.Default()))
 	// Trusted-proxy-aware RealIP: only trusts forwarding headers from
 	// configured OCMS_TRUSTED_PROXIES, preventing True-Client-IP /
 	// X-Forwarded-For spoofing by external clients.
