@@ -90,8 +90,13 @@ func lookupIDs(userName, groupName string) (uid, gid int, err error) {
 }
 
 // AddSite provisions a site: its directories, .env with generated secrets,
-// systemd drop-in and registry entry. It starts nothing.
+// systemd drop-in and registry entry. It starts nothing. It takes the
+// deploy lock: the registry is what every deploy reads.
 func (a *App) AddSite(ctx context.Context, spec SiteSpec) error {
+	return a.WithDeployLock(func() error { return a.addSite(ctx, spec) })
+}
+
+func (a *App) addSite(ctx context.Context, spec SiteSpec) error {
 	if !domainRe.MatchString(spec.Domain) {
 		return fmt.Errorf("invalid domain %q", spec.Domain)
 	}
@@ -171,6 +176,14 @@ func (a *App) AddSite(ctx context.Context, spec SiteSpec) error {
 		}
 		used[other.Port] = true
 	}
+	// A removed or disabled site's policies stay; a new site with its ID
+	// would inherit what they require.
+	if names, err := a.sharedRequirement(site.ID); err != nil || len(names) > 0 {
+		return errors.Join(err, fmt.Errorf("the shared policy still has an entry for %s (a removed or disabled site): choose another domain, or remove the entry", site.ID))
+	}
+	if _, err := os.Stat(a.siteTrack(site).policy()); !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(err, fmt.Errorf("%s holds the policy of an earlier site %s: choose another domain, or remove it", a.siteTrack(site).policy(), site.ID))
+	}
 	if site.Port == 0 {
 		for site.Port = a.BasePort; site.Port <= 65535 && used[site.Port]; site.Port++ {
 		}
@@ -206,7 +219,8 @@ func (a *App) AddSite(ctx context.Context, spec SiteSpec) error {
 	if err := writeFileAtomic(filepath.Join(dropInDir, "instance.conf"), dropIn, 0o644); err != nil {
 		return err
 	}
-	if err := a.systemctl(ctx, "daemon-reload"); err != nil {
+	// Reloads systemd once the unit's output has its place.
+	if err := a.ensureSiteLog(ctx, site, uid, gid); err != nil {
 		return err
 	}
 	if err := a.register(site); err != nil {
@@ -303,17 +317,33 @@ func (a *App) createSiteTree(vhost *os.Root, dir string, env []byte, uid, gid in
 }
 
 // RemoveSite stops and unregisters a site. Its directory is left alone.
+// It takes the deploy lock: it rewrites the registry and the shared policy.
 func (a *App) RemoveSite(ctx context.Context, site Site) error {
+	return a.WithDeployLock(func() error { return a.removeSite(ctx, site) })
+}
+
+func (a *App) removeSite(ctx context.Context, site Site) error {
+	// While the registry lists a site, it keeps its drop-ins (the user it
+	// runs as) and its entry in the shared policy (what it requires): the
+	// registry entry goes first after the unit stops, and they after it. A
+	// removal that stops after that leaves only cleanup (see the guide).
+	if err := a.usesDeletedShm(ctx, site); err != nil {
+		return fmt.Errorf("%s not removed: %w", site.ID, err)
+	}
 	if err := a.systemctl(ctx, "disable", "--now", a.unit(site.ID)); err != nil {
+		return err
+	}
+	if err := a.unregister(site.ID); err != nil {
+		return err
+	}
+	// What it required no longer holds the shared release back.
+	if err := a.setSharedRequirement(site.ID, nil); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(filepath.Join(a.SystemdDir, a.unit(site.ID)+".service.d")); err != nil {
 		return err
 	}
 	if err := a.systemctl(ctx, "daemon-reload"); err != nil {
-		return err
-	}
-	if err := a.unregister(site.ID); err != nil {
 		return err
 	}
 	if err := a.writeLogrotate(); err != nil {
@@ -325,9 +355,24 @@ func (a *App) RemoveSite(ctx context.Context, site Site) error {
 
 // Init prepares a server: directories, the systemd template unit, cron jobs
 // for backups and monitoring, and log rotation. It is safe to run again; it
-// does not replace an existing cron file.
+// does not replace an existing cron file, and refuses one that does not run
+// both jobs before it changes anything.
 func (a *App) Init(ctx context.Context) error {
-	for _, dir := range []string{a.binDir(), a.releasesDir(), a.ConfDir} {
+	// Their cron jobs would run beside this tool's: two backups at once.
+	if active := a.activeLegacyScripts(); len(active) > 0 {
+		return fmt.Errorf("%s from the shell scripts are still in place; run %s migrate, which retires them and sets up this server", strings.Join(active, " and "), filepath.Base(a.ctl()))
+	}
+	if err := a.checkCron(); err != nil {
+		return err
+	}
+	// bin/ and releases/ are on every site's launch path: open whatever
+	// the umask, when created here.
+	for _, dir := range []string{a.binDir(), a.releasesDir()} {
+		if err := mkdirOpen(dir); err != nil {
+			return err
+		}
+	}
+	for _, dir := range []string{a.ConfDir, a.LogDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
@@ -343,19 +388,7 @@ func (a *App) Init(ctx context.Context) error {
 	if err := a.systemctl(ctx, "daemon-reload"); err != nil {
 		return err
 	}
-	if _, err := os.Stat(a.CronFile); errors.Is(err, os.ErrNotExist) {
-		// A failed backup prints one line, outside its log: cron mails
-		// it whatever the alert hook and the monitor's state do.
-		cron := fmt.Sprintf("# Nightly backups and a health check every five minutes.\n"+
-			"# The check prints only when a site's state changes, and a failed backup\n"+
-			"# prints one line; set MAILTO to be told.\n"+
-			"SHELL=/bin/sh\n"+
-			"0 3 * * * root %[1]s backup --all >> /var/log/%[2]s-backup.log 2>&1 || echo \"%[1]s backup failed; see /var/log/%[2]s-backup.log\"\n"+
-			"*/5 * * * * root %[1]s check --all\n", a.ctl(), a.Name)
-		if err := writeFileAtomic(a.CronFile, []byte(cron), 0o644); err != nil {
-			return err
-		}
-	} else if err := a.checkCron(); err != nil {
+	if err := a.writeCron(); err != nil {
 		return err
 	}
 	if err := a.writeLogrotate(); err != nil {
@@ -365,23 +398,120 @@ func (a *App) Init(ctx context.Context) error {
 	return nil
 }
 
-// checkCron warns when the cron file, which Init leaves as it is, runs the
-// backup without the fallback that has cron mail a failed one.
-func (a *App) checkCron() error {
+// cronContent is the cron file this tool writes. A failed backup prints one
+// line, outside its log: cron mails it whatever the alert hook and the
+// monitor's state do.
+func (a *App) cronContent() string {
+	return fmt.Sprintf("# Nightly backups and a health check every five minutes.\n"+
+		"# The check prints only when a site's state changes, and a failed backup\n"+
+		"# prints one line; set MAILTO to be told.\n"+
+		"SHELL=/bin/sh\n"+
+		"0 3 * * * root %[1]s backup --all >> /var/log/%[2]s-backup.log 2>&1 || echo \"%[1]s backup failed; see /var/log/%[2]s-backup.log\"\n"+
+		"*/5 * * * * root %[1]s check --all\n", a.ctl(), a.Name)
+}
+
+// writeCron writes the cron file when there is none; one that is there
+// stays as it is (checkCron, or checkOwnCron before a migration, judges it).
+func (a *App) writeCron() error {
+	if _, err := os.Stat(a.CronFile); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return writeFileAtomic(a.CronFile, []byte(a.cronContent()), 0o644)
+}
+
+// checkOwnCron refuses a cron file other than the one writeCron writes, as
+// cron loads it: a plain file of the caller's with one link, writable by no
+// one else, holding exactly cronContent. Before the shell scripts' jobs are
+// retired, only that file is known to make cron run their replacement:
+// checkCron reads lines, and cron skips a whole file for things a line
+// reader passes (no final newline, a line it cannot parse, others' write
+// access, a second hard link). The file's type is checked before it is
+// read: a FIFO would block. A missing file passes: migrate writes it.
+func (a *App) checkOwnCron() error {
+	info, err := os.Lstat(a.CronFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	refused := fmt.Errorf("%s is there, and is not the file %s writes: move it aside before migrating; the migration writes its own, whose backup and check replace the scripts', and your lines (MAILTO) can go back into it afterwards",
+		a.CronFile, filepath.Base(a.ctl()))
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || !ok || int(stat.Uid) != os.Geteuid() || stat.Nlink != 1 || info.Mode().Perm()&0o022 != 0 {
+		return refused
+	}
 	data, err := os.ReadFile(a.CronFile)
 	if err != nil {
 		return err
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.Contains(line, a.ctl()+" backup") && !strings.HasPrefix(strings.TrimSpace(line), "#") && !strings.Contains(line, "||") {
-			a.logf("warning: %s runs the backup without `|| echo ...`: cron will not mail a failed backup (see the deploy guide)", a.CronFile)
-		}
+	if string(data) != a.cronContent() {
+		return refused
 	}
 	return nil
 }
 
+// checkCron refuses the cron file, which Init keeps, when no active line of
+// it runs the backup or the check as root: the server would have neither,
+// and a migration retires the shell scripts' own. A line counts when it has
+// the form cron reads in cron.d (a schedule of five fields or one @word,
+// the user, then the command), the user is root, and the command is this
+// tool (its path, quoted or not) with the job's name. It warns when the
+// backup runs without the fallback that has cron mail a failed one. It
+// reads the file only; it cannot tell that cron runs it. A missing file
+// passes: Init writes it.
+func (a *App) checkCron() error {
+	data, err := os.ReadFile(a.CronFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, job := range []string{"backup", "check"} {
+		found := false
+		for _, line := range strings.Split(string(data), "\n") {
+			if a.cronRuns(line) != job {
+				continue
+			}
+			found = true
+			if job == "backup" && !strings.Contains(line, "||") {
+				a.logf("warning: %s runs the backup without `|| echo ...`: cron will not mail a failed backup (see the deploy guide)", a.CronFile)
+			}
+		}
+		if !found {
+			missing = append(missing, a.ctl()+" "+job)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%s has no active line that runs %s as root (cron.d lines name the user after the schedule: 0 3 * * * root %s backup --all): add them (see the deploy guide), or remove the file for %s to write it",
+			a.CronFile, strings.Join(missing, " or "), a.ctl(), filepath.Base(a.ctl()))
+	}
+	return nil
+}
+
+// cronRuns returns the subcommand of this tool a cron.d line runs as root,
+// or "" for any other line.
+func (a *App) cronRuns(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+		return ""
+	}
+	user := 5
+	if strings.HasPrefix(fields[0], "@") {
+		user = 1
+	}
+	if len(fields) < user+3 || fields[user] != "root" || strings.Trim(fields[user+1], `"'`) != a.ctl() {
+		return ""
+	}
+	return fields[user+2]
+}
+
 // writeLogrotate regenerates the logrotate configuration from the registry.
 // copytruncate, because systemd keeps the log file open across a rotation.
+// The site's own logs rotate as the site user; the units' output, in root's
+// LogDir, as root.
 func (a *App) writeLogrotate() error {
 	sites, err := a.Sites()
 	if err != nil {
@@ -393,6 +523,7 @@ func (a *App) writeLogrotate() error {
 	for _, site := range sites {
 		fmt.Fprintf(&out, "\n%s/*.log {\n    su %s %s\n    daily\n%s    copytruncate\n}\n", filepath.Join(site.Dir, a.LogsPath), site.User, a.groupOf(site.Dir), options)
 	}
+	fmt.Fprintf(&out, "\n%s {\n    daily\n%s    copytruncate\n}\n", filepath.Join(a.LogDir, "*", "*.log"), options)
 	fmt.Fprintf(&out, "\n/var/log/%s-backup.log {\n    weekly\n%s}\n", a.Name, options)
 	return writeFileAtomic(a.LogrotateFile, []byte(out.String()), 0o644)
 }

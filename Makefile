@@ -1,4 +1,4 @@
-.PHONY: build-ctl deploy server-setup pull
+.PHONY: build-ctl deploy server-setup server-migrate server-layout pull
 .PHONY: run stop restart build build-prod build-linux-amd64 build-linux-arm64 build-darwin-arm64 build-all-platforms test coverage coverage-html clean clean-db migrate-up migrate-down migrate-status migrate-create assets dev sqlc templ commit-prepare commit-do code-quality security-audit commit-prepare-local commit-do-local code-quality-local security-audit-local install-hooks install-git-guard install-test-gate check-no-absolute-paths
 
 # Build variables
@@ -167,14 +167,40 @@ build-ctl:
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(SERVER_ARCH) $(GO) build -ldflags="-s -w" -trimpath -o "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)" ./cmd/ocmsctl
 
 # Build, upload, install and restart the sites behind a health check.
-# Usage: make deploy HOST=root@server.example.com SITES="site1 site2" [DEPLOY_OPTS=--themes]
+# SITES=--shared-sites names every site on the shared file; with RELEASE,
+# MODULES_FROM="../site-repo ..." adds those checkouts' committed modules.
+# Themes go per site, from that site's checkout (DEPLOY_OPTS=--themes-only),
+# or with the binary for a site alone on the shared file (--themes).
+# RELEASE=local deploys this checkout's working tree as it is (any branch,
+# uncommitted changes included). Only --themes-only runs without RELEASE: a
+# misspelt RELEASE must not put a local build on the server.
+# Usage: make deploy HOST=root@server.example.com SITES="site1 site2" RELEASE=vX.Y.Z|local [MODULES_FROM=DIR...]
+deploy_local_binary = --binary "$(BUILD_DIR)/$(BINARY_NAME)-linux-$(SERVER_ARCH)"
+deploy_needs_release = deploy: set RELEASE=vX.Y.Z to deploy that core release, or RELEASE=local to deploy this checkout's working tree as it is
 deploy: build-ctl
-	"$(BUILD_DIR)/ocmsctl" deploy $(HOST) $(SITES) --arch $(SERVER_ARCH) --binary "$(BUILD_DIR)/$(BINARY_NAME)-linux-$(SERVER_ARCH)" $(DEPLOY_OPTS)
+	"$(BUILD_DIR)/ocmsctl" deploy $(HOST) $(SITES) --arch $(SERVER_ARCH) \
+		$(if $(filter local,$(strip $(RELEASE))),$(deploy_local_binary),$(if $(strip $(RELEASE)),--release "$(RELEASE)" $(foreach dir,$(MODULES_FROM),--modules-from "$(dir)"),$(if $(filter --themes-only,$(DEPLOY_OPTS)),$(deploy_local_binary),$(error $(deploy_needs_release))))) $(DEPLOY_OPTS)
 
 # Install or update ocmsctl on a server and prepare it (unit, cron, logrotate).
 # Usage: make server-setup HOST=root@server.example.com
 server-setup: build-ctl
 	"$(BUILD_DIR)/ocmsctl" bootstrap $(HOST) --arch $(SERVER_ARCH) --ctl "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)"
+
+# Move a server the shell scripts set up onto ocmsctl; the adoption restarts
+# nothing. LAYOUT=separate|shared then moves it to that layout (see
+# server-layout); its restarts need MIGRATE_OPTS=--restart.
+# Usage: make server-migrate HOST=root@server.example.com [LAYOUT=… [PIN="site…"] [SHARED_FROM=site]] [MIGRATE_OPTS="--plan --require-module site:module"]
+server-migrate: build-ctl
+	"$(BUILD_DIR)/ocmsctl" migrate $(HOST) --arch $(SERVER_ARCH) --ctl "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)" \
+		$(if $(strip $(LAYOUT)),--layout $(LAYOUT)) $(foreach site,$(PIN),--pin $(site)) $(if $(strip $(SHARED_FROM)),--shared-from $(SHARED_FROM)) $(MIGRATE_OPTS)
+
+# Move a migrated server to a layout: separate (every site its own track) or
+# shared (every site but the PIN ones on one shared file, the executable
+# SHARED_FROM runs if named). Restarts need LAYOUT_OPTS=--restart.
+# Usage: make server-layout HOST=root@server.example.com LAYOUT=separate|shared [PIN="site…"] [SHARED_FROM=site] [LAYOUT_OPTS="--plan|--restart"]
+server-layout: build-ctl
+	"$(BUILD_DIR)/ocmsctl" layout $(HOST) $(LAYOUT) --arch $(SERVER_ARCH) --ctl "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)" \
+		$(foreach site,$(PIN),--pin $(site)) $(if $(strip $(SHARED_FROM)),--shared-from $(SHARED_FROM)) $(LAYOUT_OPTS)
 
 # Copy a scrubbed production snapshot into this checkout.
 # Usage: make pull HOST=root@server.example.com SITE=site1 [PULL_OPTS=--no-logs]

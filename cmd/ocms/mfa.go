@@ -13,7 +13,6 @@ import (
 	"os"
 
 	"github.com/olegiv/ocms-go/internal/config"
-	"github.com/olegiv/ocms-go/internal/dbfile"
 	"github.com/olegiv/ocms-go/internal/mfa"
 	"github.com/olegiv/ocms-go/internal/middleware"
 	"github.com/olegiv/ocms-go/internal/model"
@@ -77,9 +76,9 @@ func runMFAReset(args []string) error {
 		return err
 	}
 
-	lock, err := dbfile.LockDSN(*dbPath)
+	lock, err := lockDatabaseAlone(*dbPath, "mfa-reset")
 	if err != nil {
-		return fmt.Errorf("locking database: %w", err)
+		return err
 	}
 	if lock != nil {
 		defer func() { _ = lock.Close() }()

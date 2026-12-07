@@ -24,10 +24,11 @@ StartLimitBurst=5
 [Service]
 Type=simple
 
-# Per-instance User, Group, WorkingDirectory, EnvironmentFile,
-# and ReadWritePaths are set via drop-in overrides created by
-# ocmsctl site add at:
+# Per-instance User, Group, WorkingDirectory and ReadWritePaths are set
+# via drop-in overrides created by ocmsctl site add at:
 #   /etc/systemd/system/ocms@%i.service.d/instance.conf
+# No EnvironmentFile: systemd would read it as root. oCMS reads the
+# site's .env from its working directory, as the site user.
 
 # Application binary (shared across all instances)
 ExecStart=/opt/ocms/bin/ocms

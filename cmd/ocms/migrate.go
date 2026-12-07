@@ -8,10 +8,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/olegiv/ocms-go/internal/dbfile"
 	"github.com/olegiv/ocms-go/internal/store"
@@ -58,9 +60,9 @@ func runMigrate(args []string) error {
 		}
 	}
 	slog.Info("running migrations", "command", command, "db", *dbPath)
-	lock, err := dbfile.LockDSN(*dbPath)
+	lock, err := lockDatabaseAlone(*dbPath, "migrate")
 	if err != nil {
-		return fmt.Errorf("locking database: %w", err)
+		return err
 	}
 	if lock != nil {
 		defer func() { _ = lock.Close() }()
@@ -94,4 +96,33 @@ func requireDatabase(dbPath, purpose string) error {
 		return fmt.Errorf("no database to %s at %s: %w", purpose, dbPath, err)
 	}
 	return nil
+}
+
+// lockDatabaseAlone holds the database at dbPath alone for command, which
+// opens it itself: it refuses while a server (the site, or a dev server)
+// uses it, so no two processes open a live database
+// (TestDatabaseCommandsRefuseWhileTheServerRuns). The flock keeps out the
+// releases that take it; the SQLite lock check, every other process,
+// releases before v0.33.0 included.
+func lockDatabaseAlone(dbPath, command string) (io.Closer, error) {
+	stop := fmt.Sprintf("%s: %s is in use by a running oCMS server or another program: stop the site (or the dev server) first", command, dbPath)
+	path, ok := dbfile.Path(dbPath)
+	if !ok {
+		return nil, nil // an in-memory database: nothing to share
+	}
+	lock, err := dbfile.Lock(path, true)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, fmt.Errorf("%s: %w", stop, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("locking database: %w", err)
+	}
+	open, err := dbfile.OpenBySQLite(path)
+	if err == nil && open {
+		err = errors.New(stop)
+	}
+	if err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	return lock, nil
 }

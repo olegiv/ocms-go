@@ -131,18 +131,18 @@ BINARY_NAME ?= mysite
 include core/site.mk
 ```
 
-`make deploy` (see the [deployment guide](deploy-ubuntu-plesk.md))
-uploads the binary under whatever `BINARY_NAME` is.
+`make deploy RELEASE=TAG` builds the exact core tag in a temporary checkout,
+adds the site's committed modules and deploys to its managed release track.
+See the [deployment guide](deploy-ubuntu-plesk.md#site-release-tracks).
 
 Sharing one definition is the point: `git pull` in this repository updates the
 build logic for every site at once, so a site cannot end up unable to compile a
 module because its hand-copied Makefile predates the feature.
 
-`sync-modules` **adds**; it does not mirror. One binary serves every instance —
-`ocms@.service` execs `/opt/ocms/bin/ocms` for every site, and a site's
-`make deploy` replaces it for all of them — so that binary must carry
-the *union* of every site's modules. Evicting another site's modules here would
-build a binary without them and then ship it to the instance that needs them.
+`sync-modules` **adds** to the core checkout. If several sites follow the
+shared executable at `/opt/ocms/bin/ocms`, its build must carry the union of
+their modules. A tagged scoped build starts with a fresh core checkout and
+adds the named site's own modules.
 
 `sync-modules` records which site each copy came from, in
 `custom/modules/.owners`. That ownership record does two things: a module you
@@ -150,15 +150,14 @@ delete from your site repo is removed from this tree on your next sync (no glob
 over your tree could still find it), and two sites that pick the same module
 name get an error instead of silently overwriting one another.
 
-> **The union lives only in this working tree.** A site build knows about its own
-> `custom/modules/` and about whatever previous syncs left here — nothing else.
-> So after anything that empties the tree (a fresh clone, `git clean -fdx`, a
-> manual `rm -rf custom/modules/*`), a binary built from one site will **omit
-> every other site's modules**, and `make deploy` ships that binary to every
-> instance. Run `make sync-modules` from each site that owns modules before
-> building a binary you intend to deploy. If that rule is too easy to forget for
-> your deployment, the structural fix is to give each instance its own binary
-> path rather than sharing `/opt/ocms/bin/ocms`.
+When building a shared binary from a fresh core checkout, run
+`make sync-modules` from each site on the shared track that owns modules. For
+an exact tag, build it from core with those sites' committed modules instead:
+`make deploy HOST=… SITES=--shared-sites RELEASE=vX.Y.Z MODULES_FROM=../site`
+(see [layouts](deploy-ubuntu-plesk.md#layouts)). The server refuses a shared
+release that lacks a module a site on the shared file requires, as its policy
+records it (`--require-module`): the plans of `migrate` and `layout` name the
+modules no policy requires, apart from core's own, which every build carries.
 
 `sync-modules` refuses outright to overwrite a module that ships with oCMS, so a
 site module named `bookmarks` is an error rather than a silent clobber. Both it
@@ -206,7 +205,7 @@ func (m *Module) AllowedEnvs() []string {
 }
 ```
 
-Each instance has its own `.env` (systemd `EnvironmentFile=`), so only the sites
+Each instance has its own `.env` (which oCMS reads from its working directory), so only the sites
 that opt in register it active. Pair it with `ActivationGuard.CheckActivation`
 to refuse a manual toggle from the admin UI elsewhere — `AllowedEnvs` only sets
 the default at first registration; after that the `modules` table wins.

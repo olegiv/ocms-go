@@ -39,6 +39,7 @@ import (
 	"github.com/olegiv/ocms-go/internal/cache"
 	"github.com/olegiv/ocms-go/internal/config"
 	"github.com/olegiv/ocms-go/internal/dbfile"
+	"github.com/olegiv/ocms-go/internal/dbsnapshot"
 	"github.com/olegiv/ocms-go/internal/demo"
 	"github.com/olegiv/ocms-go/internal/handler"
 	"github.com/olegiv/ocms-go/internal/i18n"
@@ -1878,6 +1879,23 @@ func run(inspectRouter func(chi.Router) error) (runErr error) {
 	eventLogHandler := logging.NewEventLogHandler(withErrorLog(upgradedStdout, errorLogFile), db)
 	logger = slog.New(eventLogHandler)
 	slog.SetDefault(logger)
+
+	// ocmsctl's backups and snapshots ask this process for a copy of its
+	// database instead of opening it themselves (TestServerServesDatabaseCopies).
+	// After the Event Log handler, so a failure to serve lands in the Event
+	// Log; registered after the database's close, so it closes first.
+	if dbPath, ok := dbfile.Path(cfg.DBPath); ok {
+		copies, err := dbsnapshot.Serve(db, dbPath)
+		if err != nil {
+			slog.Error("database copies for ocmsctl unavailable: its backups of this site fail, or fall back to read-only copies if it never served one", "error", err)
+		} else {
+			defer func() {
+				if err := copies.Close(); err != nil {
+					slog.Warn("database copies: closing", "error", err)
+				}
+			}()
+		}
+	}
 	slog.Info("event log integration enabled", "min_level", "warn")
 	// The Event Log is written in the background: write what is queued,
 	// the failure logged below included, before the database closes.

@@ -49,13 +49,16 @@ make migrate-up          # Apply migrations
 make migrate-down        # Rollback
 make migrate-create      # Create new migration
 
-# Remove an account's second factor (lost authenticator, no other admin)
+# Remove an account's second factor (lost authenticator, no other admin; stop the server first)
 go run ./cmd/ocms mfa-reset [-db ./data/ocms.db] admin@example.com
 
 # Deployment with ocmsctl (cmd/ocmsctl; guide: docs/deploy-ubuntu-plesk.md)
 make build-ctl                                   # bin/ocmsctl + bin/ocmsctl-linux-amd64
 make server-setup HOST=root@server               # Install/update ocmsctl on a server
-make deploy HOST=root@server SITES="site1 site2" # Build, upload, install, restart, health-check
+make deploy HOST=root@server SITES="site1 site2" RELEASE=vX.Y.Z # Build, upload, install, restart, health-check (RELEASE=local: the working tree; none: refused, except DEPLOY_OPTS=--themes-only)
+make deploy HOST=root@server SITES=--shared-sites RELEASE=vX.Y.Z MODULES_FROM=../site  # Shared file, exact tag
+make server-migrate HOST=root@server LAYOUT=shared PIN=site1   # Shell-script server onto ocmsctl, then a layout
+make server-layout HOST=root@server LAYOUT=separate|shared     # Move every site: own tracks or one shared file
 make pull HOST=root@server SITE=site1            # Scrubbed production snapshot into this checkout
 ```
 

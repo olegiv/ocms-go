@@ -191,7 +191,7 @@ func TestSiteConfigurationIsReadAsTheSiteUser(t *testing.T) {
 			})
 		}
 	}
-	want := map[string]string{"SiteOp": " readSitePaths", "readSitePaths": " godotenv.Read", "readLocalConfig": " godotenv.Read"}
+	want := map[string]string{"SiteOp": " readSitePaths", "readSitePaths": " godotenv.Unmarshal", "readLocalConfig": " godotenv.Read"}
 	for fn, calls := range readers {
 		if want[fn] != calls {
 			t.Errorf("%s calls%s: a site's .env is read by readSitePaths, from SiteOp only", fn, calls)

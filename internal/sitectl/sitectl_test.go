@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,42 +24,133 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/olegiv/ocms-go/internal/dbfile"
 )
 
 // fakeHost stands in for the server's systemd and for every other external
 // command: it records each call and keeps a unit's state.
 type fakeHost struct {
-	mu     sync.Mutex
-	calls  []string
-	stdout string            // configured systemd StandardOutput
-	config string            // unit and drop-ins returned by systemctl cat
-	state  map[string]string // unit -> what `systemctl is-active` prints
-	fail   map[string]bool   // exact command line -> fails
+	mu      sync.Mutex
+	calls   []string
+	stdout  string            // configured systemd StandardOutput
+	config  string            // unit and drop-ins returned by systemctl cat
+	systemd string            // drop-ins answer show and cat when stdout and config are empty
+	state   map[string]string // unit -> what `systemctl is-active` prints
+	fail    map[string]bool   // exact command line -> fails
+	binary  string
+	proc    string
+	pids    map[string]int
+	nextPID int
+	launch  map[string]string
+	// followDropIns: a unit without a launch entry runs the last ExecStart
+	// of its drop-ins as systemd loaded them at the last daemon-reload.
+	followDropIns bool
+	loaded        map[string]string // unit -> its drop-ins at the last daemon-reload
+	// loadedProps: show answers, and a start uses, a unit's settings as
+	// systemd loaded them at the last daemon-reload, as systemd does; an
+	// edit on disk waits for the next reload.
+	loadedProps bool
+	props       map[string]string // unit -> its drop-ins at the last daemon-reload
+	crontab     *string           // root's crontab; nil: none
 }
 
 func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	line := c.String()
-	if c.Name != "systemctl" || c.Args[0] != "is-active" && c.Args[0] != "show" {
+	if c.Name != "systemctl" || !slices.Contains([]string{"is-active", "show", "cat", "list-units"}, c.Args[0]) {
 		h.calls = append(h.calls, line)
 	}
 	if h.fail[line] {
 		return errors.New("exit status 1")
 	}
+	if c.Name == "crontab" {
+		return h.crontabCmd(c)
+	}
 	if c.Name != "systemctl" {
+		if c.Name == "ssh" && slices.Contains(c.Args, "_deploy-check") {
+			_, _ = fmt.Fprintln(c.Stdout, DeployProtocol)
+		}
 		return nil
 	}
 	unit := c.Args[len(c.Args)-1]
 	switch c.Args[0] {
+	case "daemon-reload":
+		if h.loadedProps {
+			h.props = map[string]string{}
+			entries, _ := os.ReadDir(h.systemd)
+			for _, entry := range entries {
+				if name, ok := strings.CutSuffix(entry.Name(), ".service.d"); ok {
+					h.props[name] = h.dropIns(name)
+				}
+			}
+		}
+		if h.followDropIns {
+			if h.loaded == nil {
+				h.loaded = map[string]string{}
+			}
+			for name := range h.state {
+				h.loaded[name] = h.dropIns(name)
+			}
+		}
 	case "start", "restart":
 		h.state[unit] = "active"
+		h.nextPID++
+		h.pids[unit] = h.nextPID
+		dir := filepath.Join(h.proc, strconv.Itoa(h.nextPID))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		path := h.executable(unit)
+		if target, err := filepath.EvalSymlinks(path); err == nil {
+			path = target
+		}
+		if err := os.WriteFile(filepath.Join(dir, "environ"), []byte(h.environ(unit)), 0o600); err != nil {
+			return err
+		}
+		// The process sees the host's files: no mount of its own.
+		if err := os.Symlink("/", filepath.Join(dir, "root")); err != nil {
+			return err
+		}
+		return os.Symlink(path, filepath.Join(dir, "exe"))
 	case "stop", "disable":
 		h.state[unit] = "inactive"
+		delete(h.pids, unit)
 	case "show":
-		_, _ = fmt.Fprintln(c.Stdout, h.stdout)
+		switch c.Args[1] {
+		case "--property=ExecStart":
+			path := h.executable(unit)
+			_, _ = fmt.Fprintf(c.Stdout, "{ path=%s ; argv[]=%s ; ignore_errors=no ; }\n", path, path)
+		case "--property=MainPID":
+			_, _ = fmt.Fprintln(c.Stdout, h.pids[unit])
+		case "-p":
+			if c.Args[2] == "EnvironmentFiles" {
+				for _, file := range envFiles(h.unitConfig(unit)) {
+					_, _ = fmt.Fprintf(c.Stdout, "%s (ignore_errors=no)\n", file)
+				}
+				return nil
+			}
+			fallthrough
+		default:
+			stdout := h.stdout
+			if stdout == "" && h.config == "" {
+				stdout, _, _ = strings.Cut(unitSetting(h.unitConfig(unit), c.Args[2]), ":")
+			}
+			_, _ = fmt.Fprintln(c.Stdout, stdout)
+		}
 	case "cat":
-		_, _ = fmt.Fprintln(c.Stdout, h.config)
+		config := h.config
+		if config == "" {
+			config = h.dropIns(unit)
+		}
+		_, _ = fmt.Fprintln(c.Stdout, config)
+	case "show-environment":
+		_, _ = fmt.Fprintln(c.Stdout, "LANG=C.UTF-8\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin")
+	case "list-units":
+		for name, state := range h.state {
+			_, _ = fmt.Fprintf(c.Stdout, "%s.service loaded %s running unit\n", name, state)
+		}
 	case "is-active":
 		state := h.state[unit]
 		if state == "" {
@@ -68,6 +160,147 @@ func (h *fakeHost) exec(_ context.Context, c Cmd) error {
 		if state != "active" {
 			return errors.New("exit status 3")
 		}
+	}
+	return nil
+}
+
+// environ is the environment systemd starts the unit with: its own
+// variables, then those of the environment files it loaded, read as root.
+func (h *fakeHost) environ(unit string) string {
+	config, ok := h.loaded[unit]
+	if !ok {
+		config = h.unitConfig(unit)
+	}
+	env := "PATH=/usr/bin\x00HOME=/nonexistent\x00LANG=C.UTF-8\x00INVOCATION_ID=0123\x00"
+	for _, file := range envFiles(config) {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return env
+		}
+		for _, entry := range systemdEnv(string(data)) {
+			env += entry + "\x00"
+		}
+	}
+	return env
+}
+
+// envFiles returns the EnvironmentFile= entries of a unit's configuration,
+// an empty assignment resetting the list, as systemd reads them.
+func envFiles(config string) []string {
+	var files []string
+	section := ""
+	for line := range strings.SplitSeq(config, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			section = line
+		}
+		value, ok := strings.CutPrefix(line, "EnvironmentFile=")
+		if !ok || section != "[Service]" {
+			continue
+		}
+		if value = strings.TrimSpace(value); value == "" {
+			files = nil
+		} else {
+			files = append(files, strings.TrimPrefix(value, "-"))
+		}
+	}
+	return files
+}
+
+// systemdEnv parses an environment file as systemd does, for what the tests
+// write: KEY=VALUE lines, # and ; comments only at a line's start, one pair
+// of surrounding quotes, no $ expansion and no comment after a value.
+func systemdEnv(data string) []string {
+	var env []string
+	for line := range strings.SplitSeq(data, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+			value = value[1 : len(value)-1]
+		}
+		env = append(env, strings.TrimSpace(key)+"="+value)
+	}
+	return env
+}
+
+// unitConfig is the unit's configuration as show reports it: as loaded at
+// the last daemon-reload with loadedProps, else as on disk.
+func (h *fakeHost) unitConfig(unit string) string {
+	if config, ok := h.props[unit]; h.loadedProps && ok {
+		return config
+	}
+	return h.dropIns(unit)
+}
+
+// dropIns returns the unit's drop-ins on disk in systemd's order, as
+// `systemctl cat` shows them; none when the directory is missing.
+func (h *fakeHost) dropIns(unit string) string {
+	dir := filepath.Join(h.systemd, unit+".service.d")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var config strings.Builder
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return "unreadable drop-in " + entry.Name()
+		}
+		config.Write(data)
+		config.WriteString("\n")
+	}
+	return config.String()
+}
+
+func (h *fakeHost) executable(unit string) string {
+	if path := h.launch[unit]; path != "" {
+		return path
+	}
+	if h.followDropIns {
+		config, ok := h.loaded[unit]
+		if !ok {
+			config = h.dropIns(unit)
+		}
+		if path := unitSetting(config, "ExecStart"); path != "" {
+			return path
+		}
+	}
+	return h.binary
+}
+
+// launchOnDisk is what the unit would launch after the next daemon-reload.
+func (h *fakeHost) launchOnDisk(unit string) string {
+	if path := unitSetting(h.dropIns(unit), "ExecStart"); path != "" {
+		return path
+	}
+	return h.binary
+}
+
+// crontabCmd answers `crontab -u root -l` and `crontab -u root -`.
+func (h *fakeHost) crontabCmd(c Cmd) error {
+	switch strings.Join(c.Args, " ") {
+	case "-u root -l":
+		if h.crontab == nil {
+			_, _ = fmt.Fprintln(c.Stderr, "no crontab for root")
+			return errors.New("exit status 1")
+		}
+		_, _ = io.WriteString(c.Stdout, *h.crontab)
+	case "-u root -":
+		data, err := io.ReadAll(c.Stdin)
+		if err != nil {
+			return err
+		}
+		text := string(data)
+		h.crontab = &text
+	default:
+		return fmt.Errorf("unexpected crontab %v", c.Args)
 	}
 	return nil
 }
@@ -93,9 +326,10 @@ func (h *fakeHost) systemctlCalls() []string {
 
 type testEnv struct {
 	*App
-	host *fakeHost
-	out  *bytes.Buffer
-	now  time.Time
+	host   *fakeHost
+	out    *bytes.Buffer
+	now    time.Time
+	health map[string]*healthState // each site's health endpoints, by ID
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -106,7 +340,8 @@ func newTestEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := &testEnv{host: &fakeHost{state: map[string]string{}, fail: map[string]bool{}}, out: &bytes.Buffer{}}
+	env := &testEnv{host: &fakeHost{state: map[string]string{}, fail: map[string]bool{},
+		pids: map[string]int{}, launch: map[string]string{}, proc: filepath.Join(root, "proc")}, out: &bytes.Buffer{}}
 	env.now = time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
 	env.App = &App{
 		Name:           "app",
@@ -116,6 +351,9 @@ func newTestEnv(t *testing.T) *testEnv {
 		CronFile:       filepath.Join(root, "cron"),
 		LogrotateFile:  filepath.Join(root, "logrotate"),
 		StateDir:       filepath.Join(root, "run"),
+		LogDir:         filepath.Join(root, "log"),
+		ProcDir:        env.host.proc,
+		LockDatabase:   dbfile.Lock, // as ocmsctl sets it: backups and snapshots take the production path
 		SitesBase:      filepath.Join(root, "vhosts"),
 		DefaultGroup:   currentGroup(t),
 		BasePort:       8081,
@@ -127,6 +365,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		ErrorLog:       Setting{Name: "errorlog", Env: "APP_ERROR_LOG", Default: "logs/error.log"},
 		Port:           Setting{Name: "port", Env: "APP_PORT", Default: "8080"},
 		EnvFileEnv:     "APP_ENV_FILE",
+		EnvPrefix:      "APP_",
 		ThemesPath:     "themes",
 		ThemeFile:      "theme.json",
 		LogsPath:       "logs",
@@ -142,6 +381,8 @@ func newTestEnv(t *testing.T) *testEnv {
 		Settle:         0,
 		Now:            func() time.Time { return env.now },
 	}
+	env.host.binary = env.binary()
+	env.host.systemd = env.SystemdDir
 	for _, dir := range []string{env.SystemdDir, env.SitesBase} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -179,9 +420,9 @@ func currentGroup(t *testing.T) string {
 func (env *testEnv) addSite(t *testing.T, id string) (Site, *healthState) {
 	t.Helper()
 	health := &healthState{ok: true}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		health.mu.Lock()
-		ok, hook := health.ok, health.onProbe
+		ok, hook := health.ok && (!health.notReady || r.URL.Path != env.ReadyPath), health.onProbe
 		health.mu.Unlock()
 		if !ok {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -207,13 +448,25 @@ func (env *testEnv) addSite(t *testing.T, id string) (Site, *healthState) {
 		t.Fatal(err)
 	}
 	env.host.set(env.unit(id), "active")
+	if env.health == nil {
+		env.health = map[string]*healthState{}
+	}
+	env.health[id] = health
 	return site, health
 }
 
 type healthState struct {
-	mu      sync.Mutex
-	ok      bool
-	onProbe func()
+	mu       sync.Mutex
+	ok       bool
+	notReady bool // alive and healthy, but the readiness check fails
+	onProbe  func()
+}
+
+// setReady makes the readiness check pass or fail; /health still answers.
+func (h *healthState) setReady(ready bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.notReady = !ready
 }
 
 func (h *healthState) set(ok bool) {
@@ -336,21 +589,10 @@ func TestInstallVerifiesTheUploadBeforeTouchingAnything(t *testing.T) {
 	}
 }
 
-func TestInstallAdoptsLegacyBinarySwitchesAndPrunes(t *testing.T) {
+func TestInstallSwitchesAndPrunes(t *testing.T) {
 	env := newTestEnv(t)
 	a, _ := env.addSite(t, "a")
 	b, _ := env.addSite(t, "b")
-
-	// The shell scripts left a plain file at bin/app.
-	if err := os.MkdirAll(env.binDir(), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(env.binary(), []byte("legacy"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(env.binary(), env.now.Add(-time.Hour), env.now.Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
 
 	if err := env.install(t, "v1", a, b); err != nil {
 		t.Fatal(err)
@@ -366,14 +608,11 @@ func TestInstallAdoptsLegacyBinarySwitchesAndPrunes(t *testing.T) {
 		t.Errorf("bin/app is not a symlink to a release: %v", err)
 	}
 	releases, _ := env.Releases()
-	if len(releases) != 2 || !strings.HasSuffix(releases[0], "-legacy") || releases[1] != env.Current() {
-		t.Fatalf("releases = %v, current %s; want the legacy binary then the new one", releases, env.Current())
-	}
-	if got := readFile(t, filepath.Join(env.releasesDir(), releases[0], "app")); got != "legacy" {
-		t.Errorf("legacy release holds %q", got)
+	if len(releases) != 1 || releases[0] != env.Current() {
+		t.Fatalf("releases = %v, current %s; want the new one", releases, env.Current())
 	}
 
-	for i := 2; i <= 5; i++ {
+	for i := 2; i <= 6; i++ {
 		env.now = env.now.Add(time.Minute)
 		if err := env.install(t, "v"+strconv.Itoa(i), a, b); err != nil {
 			t.Fatal(err)
@@ -381,7 +620,7 @@ func TestInstallAdoptsLegacyBinarySwitchesAndPrunes(t *testing.T) {
 	}
 	releases, _ = env.Releases()
 	if len(releases) != keepReleases || releases[len(releases)-1] != env.Current() {
-		t.Errorf("after five installs: releases %v, current %s; want the newest %d", releases, env.Current(), keepReleases)
+		t.Errorf("after six installs: releases %v, current %s; want the newest %d", releases, env.Current(), keepReleases)
 	}
 	// What pruning removes, it says.
 	if got := strings.Count(env.out.String(), "Removed release "); got != 3 {
@@ -449,7 +688,7 @@ func TestInstallFailureKeepsTheReleaseAndSaysHowToGoBack(t *testing.T) {
 	if env.Current() == first {
 		t.Error("the failed release was rolled back automatically; migrations may already have run")
 	}
-	if want := "rollback <site>... --to " + first; !strings.Contains(env.out.String(), want) {
+	if want := "rollback --shared-sites --to " + first; !strings.Contains(env.out.String(), want) {
 		t.Errorf("output does not offer %q:\n%s", want, env.out.String())
 	}
 
@@ -586,14 +825,49 @@ func TestInitInstallsUnitAndKeepsAnExistingCronFile(t *testing.T) {
 	if !strings.Contains(cron, env.ctl()+" backup --all") || !strings.Contains(cron, env.ctl()+" check --all") {
 		t.Errorf("cron file:\n%s", cron)
 	}
-	if err := os.WriteFile(env.CronFile, []byte("# mine\n"), 0o644); err != nil {
-		t.Fatal(err)
+	// An edited file that still runs both jobs as root stays as it is:
+	// another schedule, an @word, the path quoted.
+	for _, mine := range []string{
+		"# mine\n30 2 * * * root " + env.ctl() + " backup a b || echo failed\n*/10 * * * * root " + env.ctl() + " check --all\n",
+		"@daily root \"" + env.ctl() + "\" backup --all || echo failed\n*/5 * * * * root '" + env.ctl() + "' check\n",
+	} {
+		if err := os.WriteFile(env.CronFile, []byte(mine), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.Init(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, env.CronFile); got != mine {
+			t.Errorf("init replaced an edited cron file with:\n%s", got)
+		}
 	}
-	if err := env.Init(context.Background()); err != nil {
-		t.Fatal(err)
+	// One that runs neither, has them commented out, runs them without
+	// the user field (lines for root's crontab) or as another user, is
+	// refused and kept: the server would have no backup or check (C7).
+	for _, edited := range []string{"# mine\n", "#0 3 * * * root " + env.ctl() + " backup --all\n# */5 * * * * root " + env.ctl() + " check --all\n",
+		"*/5 * * * * root " + env.ctl() + " check --all\n",
+		"0 3 * * * " + env.ctl() + " backup --all\n*/5 * * * * " + env.ctl() + " check --all\n",
+		"0 3 * * * ocms " + env.ctl() + " backup --all\n*/5 * * * * ocms " + env.ctl() + " check --all\n"} {
+		if err := os.WriteFile(env.CronFile, []byte(edited), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := env.Init(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "has no active line that runs "+env.ctl()+" backup") {
+			t.Errorf("init with %q: %v", edited, err)
+		}
+		if got := readFile(t, env.CronFile); got != edited {
+			t.Errorf("init changed a refused cron file to:\n%s", got)
+		}
 	}
-	if got := readFile(t, env.CronFile); got != "# mine\n" {
-		t.Errorf("init replaced an edited cron file with:\n%s", got)
+
+	// It refuses before it changes anything.
+	fresh := newTestEnv(t)
+	writeFiles(t, filepath.Dir(fresh.CronFile), map[string]string{filepath.Base(fresh.CronFile): "# mine\n"})
+	if err := fresh.Init(context.Background()); err == nil {
+		t.Fatal("init accepted a cron file without the jobs")
+	}
+	if _, err := os.Stat(filepath.Join(fresh.SystemdDir, "app@.service")); !errors.Is(err, os.ErrNotExist) || len(fresh.host.calls) != 0 {
+		t.Errorf("a refused init changed something: unit %v, calls %v", err, fresh.host.calls)
 	}
 }
 

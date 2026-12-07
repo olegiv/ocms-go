@@ -93,8 +93,8 @@ func within(path, dir string) bool {
 func resolved(path string) string {
 	missing := ""
 	for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
-		if real, err := filepath.EvalSymlinks(dir); err == nil {
-			return filepath.Join(real, missing)
+		if target, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(target, missing)
 		}
 		if dir == filepath.Dir(dir) {
 			return path
@@ -104,17 +104,23 @@ func resolved(path string) string {
 }
 
 // readSitePaths reads the site's .env without executing it, with the
-// caller's rights. Only SiteOp calls it, so a site's configuration is read
-// as the site user, never as root.
-func (a *App) readSitePaths(dir string) (sitePaths, error) {
-	values, err := godotenv.Read(filepath.Join(dir, ".env"))
+// caller's rights, and returns its paths, its variables and its bytes (none
+// when it has no .env). Only SiteOp calls it, so a site's configuration is
+// read as the site user, never as root. A parse error is reported without
+// the parser's message, which can hold a value.
+func (a *App) readSitePaths(dir string) (sitePaths, map[string]string, []byte, error) {
+	data, err := readSiteEnv(filepath.Join(dir, ".env"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return sitePaths{}, fmt.Errorf("site configuration: %w", err)
+		return sitePaths{}, nil, nil, fmt.Errorf("site configuration: %w", err)
+	}
+	values, err := godotenv.Unmarshal(string(data))
+	if err != nil {
+		return sitePaths{}, nil, nil, errors.New("site configuration: .env cannot be parsed")
 	}
 	return a.resolvePaths(dir, func(key string) (string, bool) {
 		v, ok := values[key]
 		return v, ok
-	}), nil
+	}), values, data, nil
 }
 
 // checkPath refuses a path that cannot cross ssh as one word, or that is not

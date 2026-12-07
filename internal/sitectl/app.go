@@ -40,6 +40,7 @@ type App struct {
 	CronFile      string // e.g. /etc/cron.d/ocms
 	LogrotateFile string // e.g. /etc/logrotate.d/ocms
 	StateDir      string // monitor state, cleared on reboot, e.g. /run/ocms
+	LogDir        string // each unit's output, <LogDir>/<site>/<Name>.log; root's alone, e.g. /var/log/ocms
 	SitesBase     string // parent of every site: <SitesBase>/<domain>/...
 
 	DefaultGroup string // group of a new site's files
@@ -55,9 +56,10 @@ type App struct {
 	ErrorLog   Setting // the application's error-only log; no Default: none
 	Port       Setting // port a development checkout's server listens on
 	EnvFileEnv string  // variable naming a checkout's env file instead of .env
+	EnvPrefix  string  // prefix of every variable a site's .env may set: the application's own
 	ThemesPath string  // themes directory, relative to Custom
 	ThemeFile  string  // file every theme directory holds, e.g. theme.json
-	LogsPath   string  // where the unit writes its output, relative to the site directory
+	LogsPath   string  // the site's own logs (its error log), relative to the site directory
 
 	Unit           []byte // systemd template unit <Name>@.service
 	EnvTemplate    string // a new site's .env (text/template)
@@ -65,11 +67,33 @@ type App struct {
 	ProxyTemplate  string // reverse-proxy snippet printed for a new site
 	ScrubSQL       string // query returning the statements that scrub a pulled database
 
-	Stdout       io.Writer
-	Stderr       io.Writer
-	Exec         func(ctx context.Context, c Cmd) error // runs external commands
-	LookupEnv    func(key string) (string, bool)        // the process environment (pull); nil: none
-	LockDatabase func(path string) (io.Closer, error)   // excludes local application use during pull
+	Stdout    io.Writer
+	Stderr    io.Writer
+	Exec      func(ctx context.Context, c Cmd) error // runs external commands
+	LookupEnv func(key string) (string, bool)        // the process environment (pull); nil: none
+	// LockDatabase locks the database at path: exclusive, alone, refused while
+	// the application runs on it; shared, beside it. A lock held elsewhere is
+	// an error wrapping syscall.EWOULDBLOCK, and it never returns (nil, nil).
+	// Copies of a site database need it (snapshotDB refuses without one).
+	LockDatabase func(path string, exclusive bool) (io.Closer, error)
+	// CopyRunning has the application process that runs on the database at
+	// db write a copy of it to w, so ocmsctl need not open a live database.
+	// An error wrapping ErrNoOwnCopy means none answered and none ever served
+	// a copy there (a release without in-process copies); ErrCopyServiceDown,
+	// that one served copies before and none answered now. nil: no
+	// application copies itself.
+	CopyRunning   func(ctx context.Context, db string, w io.Writer) error
+	VerifyModules func(binary string, required []string) error // inspects a binary without running it
+	ListModules   func(binary string) ([]string, error)        // the custom modules a binary has, without running it
+	// BuiltinModules are the application's own custom modules: every build
+	// carries them, so no deploy drops them, and plans do not list them as
+	// unprotected.
+	BuiltinModules []string
+	ProcDir        string // defaults to /proc
+
+	// Scripts in Root that the previous implementation ran from cron.
+	// Migrate retires them; Init refuses to run beside them.
+	LegacyScripts []string
 
 	HealthTimeout time.Duration // how long a restarted site gets to answer
 	Settle        time.Duration // pause before a healthy site is asked again
@@ -80,6 +104,8 @@ type App struct {
 type Cmd struct {
 	Name   string
 	Args   []string
+	Dir    string
+	Env    []string // overrides for this command
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
@@ -92,6 +118,10 @@ func (c Cmd) String() string { return strings.Join(append([]string{c.Name}, c.Ar
 // RunCmd is the default App.Exec.
 func RunCmd(ctx context.Context, c Cmd) error {
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...) // #nosec G204 -- argument list, no shell
+	cmd.Dir = c.Dir
+	if len(c.Env) != 0 {
+		cmd.Env = append(os.Environ(), c.Env...)
+	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, c.Stdout, c.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: c.Cred, Setpgid: c.Group}
 	if c.Group {
@@ -120,10 +150,10 @@ func (a *App) run(ctx context.Context, name string, args ...string) error {
 	return nil
 }
 
-// output executes a command and returns its trimmed standard output.
-func (a *App) output(ctx context.Context, name string, args ...string) (string, error) {
+// systemctlOutput returns the trimmed standard output of a systemctl command.
+func (a *App) systemctlOutput(ctx context.Context, args ...string) (string, error) {
 	var out bytes.Buffer
-	err := a.Exec(ctx, Cmd{Name: name, Args: args, Stdout: &out, Stderr: a.Stderr})
+	err := a.Exec(ctx, Cmd{Name: "systemctl", Args: args, Stdout: &out, Stderr: a.Stderr})
 	return strings.TrimSpace(out.String()), err
 }
 

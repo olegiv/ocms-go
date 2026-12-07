@@ -9,6 +9,7 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -60,10 +61,14 @@ func newWorld(t *testing.T) *world {
 	w.server.CronFile = filepath.Join(root, "cron")
 	w.server.LogrotateFile = filepath.Join(root, "logrotate")
 	w.server.StateDir = filepath.Join(root, "run")
+	w.server.LogDir = filepath.Join(root, "log")
+	w.server.ProcDir = filepath.Join(root, "proc")
 	w.server.SitesBase = filepath.Join(root, "vhosts")
 	w.server.DefaultGroup = group.Name
 	w.server.HealthTimeout, w.server.Settle = 0, 0
 	w.server.Stdout, w.server.Stderr = w.out, w.out
+	pid := 0
+	binary := filepath.Join(w.server.Root, "bin", "ocms")
 	w.server.Exec = func(_ context.Context, c sitectl.Cmd) error {
 		if c.Name != "systemctl" {
 			return fmt.Errorf("unexpected command on the server: %s", c)
@@ -72,7 +77,42 @@ func newWorld(t *testing.T) *world {
 			_, _ = fmt.Fprintln(c.Stdout, "active")
 			return nil
 		}
+		if c.Args[0] == "show" {
+			switch c.Args[1] {
+			case "--property=ExecStart":
+				_, _ = fmt.Fprintf(c.Stdout, "{ path=%s ; argv[]=%s ; ignore_errors=no ; }\n", binary, binary)
+			case "--property=MainPID":
+				_, _ = fmt.Fprintln(c.Stdout, pid)
+			case "-p": // the output streams: their mode, as systemd prints it
+				mode, _, _ := strings.Cut(lastSetting(dropIns(t, w.server, c.Args[len(c.Args)-1]), c.Args[2]), ":")
+				_, _ = fmt.Fprintln(c.Stdout, mode)
+			}
+			return nil
+		}
+		if c.Args[0] == "cat" {
+			_, _ = fmt.Fprint(c.Stdout, dropIns(t, w.server, c.Args[len(c.Args)-1]))
+			return nil
+		}
 		w.systemctl = append(w.systemctl, strings.Join(c.Args, " "))
+		if c.Args[0] == "start" {
+			pid++
+			dir := filepath.Join(w.server.ProcDir, strconv.Itoa(pid))
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
+			path, err := filepath.EvalSymlinks(binary)
+			if err != nil {
+				path = binary
+			}
+			return os.Symlink(path, filepath.Join(dir, "exe"))
+		}
+		if c.Args[0] == "stop" {
+			pid = 0
+			// The old process directory goes away, as on Linux.
+			if err := os.RemoveAll(w.server.ProcDir); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 
@@ -112,6 +152,35 @@ func newWorld(t *testing.T) *world {
 
 // canonicalTempDir returns a new temporary directory with symlinks resolved:
 // on macOS t.TempDir sits behind the /var -> /private/var symlink.
+// dropIns returns a unit's drop-ins on the test server, as `systemctl cat`
+// shows them.
+func dropIns(t *testing.T, server *sitectl.App, unit string) string {
+	dir := filepath.Join(server.SystemdDir, unit+".service.d")
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	} else if err != nil {
+		t.Error(err)
+		return ""
+	}
+	var config strings.Builder
+	for _, entry := range entries {
+		config.WriteString(read(t, filepath.Join(dir, entry.Name())) + "\n")
+	}
+	return config.String()
+}
+
+// lastSetting returns the last value config gives key.
+func lastSetting(config, key string) string {
+	var value string
+	for line := range strings.SplitSeq(config, "\n") {
+		if name, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok && name == key {
+			value = v
+		}
+	}
+	return value
+}
+
 func canonicalTempDir(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -238,17 +307,54 @@ func TestSiteAddWritesAStartableProductionConfig(t *testing.T) {
 		}
 	}
 
-	dropIn := read(t, filepath.Join(w.server.SystemdDir, "ocms@example_com.service.d", "instance.conf"))
-	for _, want := range []string{"EnvironmentFile=" + dir + "/.env", "ReadWritePaths=" + dir, "StandardOutput=append:" + dir + "/logs/ocms.log"} {
-		if !strings.Contains(dropIn, want) {
-			t.Errorf("drop-in lacks %q:\n%s", want, dropIn)
+	dropIns := filepath.Join(w.server.SystemdDir, "ocms@example_com.service.d")
+	dropIn := read(t, filepath.Join(dropIns, "instance.conf"))
+	if !strings.Contains(dropIn, "ReadWritePaths="+dir) {
+		t.Errorf("drop-in lacks ReadWritePaths=%s:\n%s", dir, dropIn)
+	}
+	// systemd would read an environment file as root: oCMS reads .env itself.
+	if strings.Contains(dropIn, "EnvironmentFile") {
+		t.Errorf("drop-in names an environment file:\n%s", dropIn)
+	}
+	// The unit's output goes to a file in root's log directory, created
+	// before systemd would create it readable by everyone.
+	logFile := filepath.Join(w.server.LogDir, "example_com", "ocms.log")
+	managed := read(t, filepath.Join(dropIns, "zzzzzzzzzz-managed-log.conf"))
+	for _, want := range []string{"StandardOutput=append:" + logFile, "StandardError=append:" + logFile} {
+		if !strings.Contains(managed, want) {
+			t.Errorf("managed log drop-in lacks %q:\n%s", want, managed)
 		}
+	}
+	if info, err := os.Lstat(logFile); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o640 {
+		t.Errorf("site log %s: %v, %v", logFile, info, err)
 	}
 	// nginx variables must survive the template untouched.
 	for _, want := range []string{"proxy_pass http://127.0.0.1:" + env["OCMS_SERVER_PORT"] + ";", "proxy_set_header Host $host;", `location ~ /\. {`} {
 		if !strings.Contains(w.out.String(), want) {
 			t.Errorf("nginx snippet lacks %q:\n%s", want, w.out.String())
 		}
+	}
+}
+
+// TestSiteLogMovesEverySiteOutOfItsTree: `site log --all` repairs a site
+// whose drop-ins send its output into its own tree, as v0.33.0's did.
+func TestSiteLogMovesEverySiteOutOfItsTree(t *testing.T) {
+	w := newWorld(t)
+	dir := w.addSite(t)
+	dropIns := filepath.Join(w.server.SystemdDir, "ocms@example_com.service.d")
+	managed := filepath.Join(dropIns, "zzzzzzzzzz-managed-log.conf")
+	if err := os.Remove(managed); err != nil {
+		t.Fatal(err)
+	}
+	inTree := "[Service]\nStandardOutput=append:" + dir + "/logs/ocms.log\n"
+	if err := os.WriteFile(filepath.Join(dropIns, "instance.conf"), []byte(inTree), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), w.server, []string{"site", "log", "--all"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, managed); !strings.Contains(got, "StandardOutput=append:"+filepath.Join(w.server.LogDir, "example_com", "ocms.log")) {
+		t.Errorf("managed log drop-in:\n%s", got)
 	}
 }
 
@@ -295,6 +401,52 @@ func TestDeployInstallsOverSSHAndRestartsBehindTheHealthGate(t *testing.T) {
 	}
 	if got := read(t, filepath.Join(w.server.Root, "bin", "ocms")); got != "\x7fELFnew build" {
 		t.Errorf("after a refused upload the server runs %q", got)
+	}
+}
+
+// TestDeployToTheSharedSites: --shared-sites names every site on the shared
+// file, as the server sees it, and a deploy to some of them is refused.
+func TestDeployToTheSharedSites(t *testing.T) {
+	w := newWorld(t)
+	w.addSite(t)
+	health := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(health.Close)
+	u, err := url.Parse(health.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(w.server.SitesBase, "example.org"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), w.server, []string{"site", "add", "example.org", me.Username, "--port", u.Port()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	chdirTemp(t)
+	if err := os.MkdirAll("bin", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("bin/ocms-linux-amd64", []byte("\x7fELFshared build"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.systemctl = nil
+	err = run(context.Background(), w.local, []string{"deploy", "root@server", "example_com", "--no-build"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "also runs example_org") || len(w.systemctl) != 0 {
+		t.Fatalf("deploy to part of the shared file: %v, systemctl %v", err, w.systemctl)
+	}
+	if err := run(context.Background(), w.local, []string{"deploy", "root@server", "--shared-sites", "--no-build"}, nil); err != nil {
+		t.Fatalf("%v\n%s", err, w.out.String())
+	}
+	for _, unit := range []string{"ocms@example_com", "ocms@example_org"} {
+		if !slices.Contains(w.systemctl, "start "+unit) {
+			t.Errorf("%s did not restart: %v", unit, w.systemctl)
+		}
+	}
+	if err := run(context.Background(), w.local, []string{"deploy", "root@server", "--shared-sites", "example_com"}, nil); err == nil {
+		t.Error("--shared-sites with a named site was accepted")
 	}
 }
 

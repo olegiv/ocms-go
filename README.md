@@ -252,6 +252,7 @@ The server applies pending database migrations when it starts. To run the
 core ones without starting it, use `ocms migrate [-db <path>]
 up|down|status|version`, which reads `./.env` (or the file `OCMS_ENV_FILE`
 names) like `serve`; module migrations still run when the server starts.
+It refuses while a server uses the database: stop the site or dev server first.
 `make migrate-up`, `migrate-down` and `migrate-status` run it (add
 `DB_PATH=<path>` for another database). `make migrate-create` still uses the
 goose CLI, which does not know the Go migration and cannot roll it back.
@@ -270,7 +271,7 @@ authenticator-app secrets of two-factor authentication, and without it enrolled
 users can sign in only with recovery codes. Someone who lost both their
 authenticator and recovery codes is reset by an administrator on the user page,
 or with `ocms mfa-reset [-db <path>] <email>`, which reads `./.env` like
-`ocms migrate`.
+`ocms migrate` and likewise needs the server stopped.
 The generated `.env` explicitly sets `OCMS_ENV=development` for the seeded
 bootstrap. An older scaffold without this setting needs it for a local
 bootstrap. Production startup rejects default seeded credentials.
@@ -499,7 +500,9 @@ make run
 | `make templ` | Regenerate templ Go code from `.templ` files |
 | `make build-ctl` | Build `ocmsctl`, the deployment tool, for this machine and the server |
 | `make server-setup HOST=...` | Install or update `ocmsctl` on a server and prepare it |
-| `make deploy HOST=... SITES="..."` | Build, upload, install and restart sites behind a health check ([guide](docs/deploy-ubuntu-plesk.md)) |
+| `make deploy HOST=... SITES="..." RELEASE=vX.Y.Z\|local` | Build, upload, install and restart sites behind a health check; `RELEASE=local` deploys the working tree as it is ([guide](docs/deploy-ubuntu-plesk.md)) |
+| `make server-migrate HOST=... [LAYOUT=...]` | Move a shell-script server onto `ocmsctl`, optionally into a layout |
+| `make server-layout HOST=... LAYOUT=separate\|shared` | Give every site its own track, or put sites on one shared file ([layouts](docs/deploy-ubuntu-plesk.md#layouts)) |
 | `make pull HOST=... SITE=...` | Copy a scrubbed production snapshot into this checkout |
 | `make commit-prepare` | Test the staged tree and draft a message from its diff |
 | `make commit-do` | Recheck the prepared tree and approve the commit in a terminal |
@@ -982,7 +985,7 @@ Modules can be enabled/disabled from the admin UI at **Admin > Modules**. When a
 ### Site instances
 
 Several sites can share one checkout of oCMS, each a small repository holding
-only its own `custom/themes/`, `custom/modules/`, `.env` and deploy wrappers,
+only its own `custom/themes/`, `custom/modules/`, environment and target settings,
 with `core` symlinked here. Their entire build is shared — the site Makefile is
 usually one line:
 
@@ -997,8 +1000,8 @@ site repo for the full list, and override variables *before* the include.
 `sync-modules` copies the site's Go modules into this tree so the compiler can
 see them. Things worth knowing about it:
 
-- **It adds; it does not replace.** One binary serves every instance, so it must
-  carry every site's modules. `make clean-modules` removes a site's own copies.
+- **It adds to the working tree.** A shared binary must carry the modules for all
+  sites that use it. `make clean-modules` removes a site's own copies.
 - **Ownership is tracked** in `custom/modules/.owners`, so a module you delete
   from your site repo is removed here on your next sync, and two sites picking
   the same module name is an error rather than a silent overwrite.
@@ -1006,10 +1009,11 @@ see them. Things worth knowing about it:
   and `make build` cannot disagree about the generated output.
 - **Targets that touch this tree hold a lock** (`.site-build.lock`), so two sites
   cannot build into it at once.
-- **The union lives only in this working tree.** After a fresh clone or a
-  `git clean -fdx` here, run `make sync-modules` from *each* site that owns
-  modules before building a binary you intend to deploy — otherwise that binary
-  omits the others' modules and the deploy scripts ship it to every instance.
+- **Tagged site builds use an isolated checkout.** `make deploy RELEASE=TAG`
+  uses core's controller to build the site artifact with the site's committed
+  modules and deploy it to its release track. For a shared binary built from a
+  fresh checkout, sync modules from the sites that will use it, or build an
+  exact tag from core with `MODULES_FROM=../site`.
 
 Set `OCMS_DB_PATH` in each site's `.env`; it and `OCMS_CUSTOM_DIR` /
 `OCMS_UPLOADS_DIR` are resolved against the site directory, because `dev` and

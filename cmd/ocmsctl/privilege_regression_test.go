@@ -97,7 +97,7 @@ func TestRootLogsReadAsTheSiteUser(t *testing.T) {
 func TestRootMaintenanceLockAllowsSiteUserAccess(t *testing.T) {
 	const dbEnv = "OCMS_TEST_MAINTENANCE_LOCK_DB"
 	if path := os.Getenv(dbEnv); path != "" {
-		lock, err := dbfile.LockDSN(path)
+		lock, err := dbfile.Lock(path, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +113,7 @@ func TestRootMaintenanceLockAllowsSiteUserAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock, err := dbfile.LockDSN(db)
+	lock, err := dbfile.Lock(db, false)
 	if err != nil {
 		t.Fatal(err)
 	}

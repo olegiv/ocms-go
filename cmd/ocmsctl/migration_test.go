@@ -27,8 +27,8 @@ func TestDeploymentMakeTargetsUseGoCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, file := range []string{"Makefile", "site.mk"} {
-		for _, command := range []string{"deploy", "pull", "server-setup", "deploy-binary"} {
-			if file == "site.mk" && command == "server-setup" {
+		for _, command := range []string{"deploy", "pull", "server-setup", "server-migrate", "deploy-binary"} {
+			if file == "site.mk" && strings.HasPrefix(command, "server-") {
 				continue
 			} // server setup belongs to the core checkout
 			t.Run(file+"/"+command, func(t *testing.T) {
@@ -36,7 +36,7 @@ func TestDeploymentMakeTargetsUseGoCLI(t *testing.T) {
 				buildDir := "custom build"
 				cmd := exec.Command(makeBin, "-n", "-f", filepath.Join(root, file), "SITE_DIR="+site, "CORE_DIR="+root,
 					"BUILD_DIR="+buildDir, "BINARY_NAME=custom-ocms", "VERSION=test", "GIT_COMMIT=test", "BUILD_TIME=test",
-					"HOST=root@server", "SITES=example_com", "SITE=example_com", "DEPLOY_HOST=root@server", "DEPLOY_SITES=example_com", "SERVER_ARCH=arm64", command)
+					"HOST=root@server", "SITES=example_com", "SITE=example_com", "DEPLOY_HOST=root@server", "DEPLOY_SITES=example_com", "SERVER_ARCH=arm64", "RELEASE=local", command)
 				cmd.Dir = site
 				out, err := cmd.CombinedOutput()
 				if command == "deploy-binary" {
@@ -49,8 +49,11 @@ func TestDeploymentMakeTargetsUseGoCLI(t *testing.T) {
 					t.Fatalf("make %s: %v\n%s", command, err, out)
 				}
 				verb := command
-				if command == "server-setup" {
+				switch command {
+				case "server-setup":
 					verb = "bootstrap"
+				case "server-migrate":
+					verb = "migrate"
 				}
 				if want := "/ocmsctl"; !strings.Contains(string(out), want) || !strings.Contains(string(out), verb+" root@server") {
 					t.Fatalf("not routed to Go CLI: %s", out)
