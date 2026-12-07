@@ -1139,11 +1139,10 @@ func (h *FormsHandler) Submit(w http.ResponseWriter, r *http.Request) {
 		// Fire hook for modules (e.g., Sentinel auto-ban)
 		if h.hookRegistry != nil {
 			_ = h.hookRegistry.CallNoResult(r.Context(), module.HookSecurityHoneypotTriggered, map[string]any{
-				"ip":             clientIP,
-				"form_slug":      slug,
-				"form_id":        form.ID,
-				"request_url":    middleware.GetRequestURL(r),
-				"sec_fetch_site": r.Header.Get("Sec-Fetch-Site"),
+				"ip":          clientIP,
+				"form_slug":   slug,
+				"form_id":     form.ID,
+				"request_url": middleware.GetRequestURL(r),
 			})
 		}
 		h.renderFormSuccess(w, r, *form, fields)

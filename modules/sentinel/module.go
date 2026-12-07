@@ -237,13 +237,6 @@ func (m *Module) registerHooks() {
 				return data, nil
 			}
 
-			// CSRF refuses cross-site form posts in production, but trusted
-			// origins (development's loopback origins) can still send one.
-			if secFetchSite, _ := params["sec_fetch_site"].(string); isCrossSiteFetch(secFetchSite) {
-				m.ctx.Logger.Debug("skipping honeypot auto-ban for a cross-site browser request", "ip", ip)
-				return data, nil
-			}
-
 			formSlug, _ := params["form_slug"].(string)
 			requestURL, _ := params["request_url"].(string)
 
@@ -881,27 +874,6 @@ func (m *Module) GetMiddleware() func(http.Handler) http.Handler {
 	return m.Middleware()
 }
 
-// isCrossSiteBrowserRequest reports whether a browser marked the request as
-// coming from another site. Such a request is refused but not banned: any
-// page can embed <img src="https://this-site/.env">, and the visitor's
-// browser then requests it from the visitor's own address. The session cookie
-// is SameSite=Strict, so even a signed-in admin arrives without it and would
-// be banned and locked out. A scanner that sends this header itself avoids the
-// ban, though its request is still refused.
-func isCrossSiteBrowserRequest(r *http.Request) bool {
-	return isCrossSiteFetch(r.Header.Get("Sec-Fetch-Site"))
-}
-
-// isCrossSiteFetch reports whether a Sec-Fetch-Site value marks a request
-// that another site triggered. The honeypot hook gets the value as data.
-func isCrossSiteFetch(secFetchSite string) bool {
-	switch secFetchSite {
-	case "cross-site", "same-site":
-		return true
-	}
-	return false
-}
-
 // normalizePath strips trailing slashes for consistent pattern matching.
 // Root path "/" is preserved as-is.
 func normalizePath(path string) string {
@@ -960,13 +932,12 @@ func (m *Module) Middleware() func(http.Handler) http.Handler {
 						return
 					}
 
-					if isCrossSiteBrowserRequest(r) {
-						m.ctx.Logger.Debug("skipping auto-ban for a cross-site browser request",
-							"ip", ip,
-							"path", util.BoundedLogField(path),
-							"pattern", matchedPattern,
-						)
-					} else if err := m.autoBanIP(ip, path, matchedPattern); err != nil {
+					// Every trap hit is banned, path or honeypot, whatever its
+					// headers say. Fetch metadata such as Sec-Fetch-Site is set
+					// by the client, so a scanner could forge it to avoid the
+					// ban. The cost is accepted: a page that embeds a trap URL can
+					// get its visitors banned (docs/sentinel-module.md).
+					if err := m.autoBanIP(ip, path, matchedPattern); err != nil {
 						m.ctx.Logger.Error("failed to auto-ban IP", "error", err, "ip", ip)
 					}
 					http.Error(w, i18n.T("en", "sentinel.access_denied"), http.StatusForbidden)

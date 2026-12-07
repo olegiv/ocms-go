@@ -666,22 +666,49 @@ func (l *failingCountingLogger) LogEvent(context.Context, string, string, string
 	return errors.New("database is locked")
 }
 
-// TestHoneypotHookSkipsCrossSiteSubmissions fails when a honeypot submission
-// that a browser marked as cross-site stores a ban. CSRF refuses such posts in
-// production, but trusted origins can still send one, and the visitor's own
-// address would be banned.
-func TestHoneypotHookSkipsCrossSiteSubmissions(t *testing.T) {
+// TestFetchMetadataNeverPreventsAutoBan fails when a trap hit escapes the ban
+// because of its Fetch metadata. Sec-Fetch-Site is set by the client, so a
+// scanner can send any value: every value, and none, must be banned, through
+// the path trigger and the honeypot hook alike. Before the hit the address's
+// ordinary requests pass; after it they are refused, whatever header they
+// carry.
+//
+// Bug state: skip or defer the ban for any Sec-Fetch-Site value, or let the
+// header lift a stored ban, and this fails.
+func TestFetchMetadataNeverPreventsAutoBan(t *testing.T) {
 	useTrustedProxies(t, nil)
-	for _, tt := range []struct {
-		site   string
-		banned bool
-	}{
-		{"cross-site", false},
-		{"same-site", false},
-		{"same-origin", true},
-		{"", true},
-	} {
-		t.Run("Sec-Fetch-Site="+tt.site, func(t *testing.T) {
+	for _, site := range []string{"cross-site", "same-site", "same-origin", "none", ""} {
+		t.Run("path Sec-Fetch-Site="+site, func(t *testing.T) {
+			db, cleanup := testutil.TestDB(t)
+			t.Cleanup(cleanup)
+			m := testModule(t, db)
+			handler := m.GetMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			for _, step := range []struct {
+				path string
+				want int
+			}{
+				{"/", http.StatusOK},
+				{"/.env", http.StatusForbidden},
+				{"/", http.StatusForbidden},
+			} {
+				req := httptest.NewRequest(http.MethodGet, step.path, nil)
+				req.RemoteAddr = "198.51.100.7:4000"
+				if site != "" {
+					req.Header.Set("Sec-Fetch-Site", site)
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, req)
+				if w.Code != step.want {
+					t.Fatalf("%s = %d, want %d", step.path, w.Code, step.want)
+				}
+			}
+			if rows := bannedRows(t, db); !slices.Equal(rows, []string{"198.51.100.7"}) {
+				t.Fatalf("stored bans %v, want the address banned", rows)
+			}
+		})
+		t.Run("honeypot Sec-Fetch-Site="+site, func(t *testing.T) {
 			db, cleanup := testutil.TestDB(t)
 			t.Cleanup(cleanup)
 			m := testModule(t, db)
@@ -689,66 +716,48 @@ func TestHoneypotHookSkipsCrossSiteSubmissions(t *testing.T) {
 				"ip":             "198.51.100.7",
 				"form_slug":      "contact",
 				"request_url":    "/forms/contact",
-				"sec_fetch_site": tt.site,
+				"sec_fetch_site": site,
 			}); err != nil {
 				t.Fatalf("honeypot hook: %v", err)
 			}
-			var want []string
-			if tt.banned {
-				want = []string{"198.51.100.7"}
-			}
-			if rows := bannedRows(t, db); !slices.Equal(rows, want) {
-				t.Fatalf("stored bans %v, want %v", rows, want)
+			if rows := bannedRows(t, db); !slices.Equal(rows, []string{"198.51.100.7"}) {
+				t.Fatalf("stored bans %v, want the address banned", rows)
 			}
 		})
 	}
 }
 
-// TestCrossSiteRequestsAreNotBanned fails when a browser request that another
-// site triggered stores a ban. Any page can embed <img src=".../.env">; the
-// visitor's browser requests it from the visitor's own address and, with the
-// SameSite=Strict session cookie left behind, even a signed-in admin would be
-// banned and locked out. The request itself is still refused. (The honeypot
-// trigger follows the same rule; see TestHoneypotHookSkipsCrossSiteSubmissions.)
+// TestSentinelIgnoresFetchMetadata fails when Sentinel's code reads Fetch
+// metadata: a Sec-Fetch-* header or a sec_fetch_* hook key. Those values are
+// set by the client, so no ban decision may depend on them. The behaviour test
+// above covers today's triggers; this one covers new code paths.
 //
-// Bug state: drop the isCrossSiteBrowserRequest check in Middleware and
-// this fails.
-func TestCrossSiteRequestsAreNotBanned(t *testing.T) {
-	useTrustedProxies(t, nil)
-	for _, tt := range []struct {
-		site   string
-		banned bool
-	}{
-		{"cross-site", false},
-		{"same-site", false},
-		{"same-origin", true},
-		{"none", true},
-		{"", true}, // scanners send no Fetch metadata
-	} {
-		t.Run("Sec-Fetch-Site="+tt.site, func(t *testing.T) {
-			db, cleanup := testutil.TestDB(t)
-			t.Cleanup(cleanup)
-			m := testModule(t, db)
-			handler := m.GetMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusOK)
-			}))
-			req := httptest.NewRequest(http.MethodGet, "/.env", nil)
-			req.RemoteAddr = "198.51.100.7:4000"
-			if tt.site != "" {
-				req.Header.Set("Sec-Fetch-Site", tt.site)
+// Bug state: read r.Header.Get("Sec-Fetch-Site") or params["sec_fetch_site"]
+// anywhere in the package and this names it.
+func TestSentinelIgnoresFetchMetadata(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parsing %s: %v", name, err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
 			}
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, req)
-			if w.Code != http.StatusForbidden {
-				t.Fatalf("auto-ban path = %d, want 403", w.Code)
+			if value := strings.ToLower(lit.Value); strings.Contains(value, "sec-fetch") || strings.Contains(value, "sec_fetch") {
+				t.Errorf("%s: Sentinel reads Fetch metadata (%s); the client sets it, so bans must not depend on it",
+					fset.Position(lit.Pos()), lit.Value)
 			}
-			var want []string
-			if tt.banned {
-				want = []string{"198.51.100.7"}
-			}
-			if rows := bannedRows(t, db); !slices.Equal(rows, want) {
-				t.Fatalf("stored bans %v, want %v", rows, want)
-			}
+			return true
 		})
 	}
 }

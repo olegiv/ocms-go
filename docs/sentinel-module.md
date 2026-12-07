@@ -24,7 +24,7 @@ Sentinel registers its middleware early in the global chain: after `RequestID`, 
 1. Checks if the module is active (skips if deactivated at runtime)
 2. Checks the IP whitelist (whitelisted IPs bypass all checks)
 3. Checks if the IP is banned (returns 403 Forbidden)
-4. Checks auto-ban path patterns (returns 403 if matched, and bans the IP unless it is a shared address or the request is cross-site; see below)
+4. Checks auto-ban path patterns (returns 403 if matched, and bans the IP unless it is a shared address; see below)
 
 Honeypot auto-banning works differently -- it fires via the hook system when a bot fills the hidden `_website` field on public forms.
 
@@ -114,9 +114,20 @@ On start-up Sentinel removes any automatic ban an older version stored on such a
 
 In demo mode (`OCMS_DEMO_MODE=true`) the Sentinel pages are read-only. The demo publishes its admin credentials, and a ban, auto-ban path (such as `/*`), whitelist entry or setting changed by one visitor would apply to all the others. A blocked change shows "Sentinel is read-only in demo mode". Banned addresses are shown masked, because automatic bans hold visitors' addresses.
 
-### Cross-Site Requests Are Not Banned
+### Every Trap Hit Is Banned
 
-Any web page can embed an image or script pointing at an auto-ban path, such as `<img src="https://your-site/.env">`. The visitor's browser then requests it from the visitor's own address, and the session cookie is not sent with cross-site requests, so even a signed-in admin would be banned and locked out. A request the browser marks as cross-site or same-site (`Sec-Fetch-Site`) therefore still gets 403, but no ban is stored. Scanners do not send that header; one that adds it avoids the ban, though its request is still refused. The CSRF protection refuses most cross-site form posts. One that a trusted origin still sends, and that fills the honeypot field, gets the usual success page without a ban, by the same rule.
+Sentinel bans every address that requests an auto-ban path or fills the honeypot field, whatever headers the request carries. Fetch metadata such as `Sec-Fetch-Site` is set by the client, so a scanner could forge it to avoid the ban; Sentinel never reads it.
+
+This has a cost, accepted on purpose: missing an attacker is worse than banning a visitor by mistake. Any web page can embed an auto-ban path, such as `<img src="https://your-site/.env">`. The visitor's browser then requests it from the visitor's own address, and that address is banned. A signed-in admin is banned too: the session cookie is not sent with cross-site requests, and the ban check runs before the session is read.
+
+To keep your own access:
+
+- Whitelist the addresses you administer the site from (see below).
+- If you are locked out, sign in from another network and remove the ban on the Sentinel page. Or delete it from the database and restart oCMS, which reloads bans on start-up:
+
+  ```bash
+  sqlite3 ./data/ocms.db "DELETE FROM sentinel_banned_ips WHERE ip_pattern = '203.0.113.7'"
+  ```
 
 ### IP Whitelist
 
