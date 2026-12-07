@@ -1,4 +1,4 @@
-// Copyright (c) 2026 Oleg Ivanchenko
+// Copyright (c) 2025-2026 Oleg Ivanchenko
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package sitectl
@@ -470,15 +470,19 @@ func (a *App) planMigration(m *migration, o MigrateOpts) error {
 			return fmt.Errorf("no executable runs more sites than the others (%s); name the sites to give their own track with --pin", runners(adopt))
 		}
 		m.shared = digests[0]
+		var refused error
 		for _, g := range adopt {
 			if g.digest == m.shared {
-				if m.source, _ = a.adoptableExecutable(g.launch); m.source != "" {
+				source, err := a.adoptableExecutable(g.launch)
+				if source != "" {
+					m.source = source
 					break
 				}
+				refused = err
 			}
 		}
 		if m.source == "" {
-			return fmt.Errorf("the shared sites' executable (%s) is not root's own within %s", m.shared[:8], a.Root)
+			return fmt.Errorf("the shared sites' executable (%s) cannot be adopted: %w", m.shared[:8], refused)
 		}
 	}
 	var sharedModules []string
@@ -1137,7 +1141,7 @@ func (a *App) printMigration(m *migration, plan, warn bool) {
 		a.logf("  %s, a plain file no site launches then, goes to %s", a.binary(), a.preMigrationDir())
 	}
 	for _, path := range m.scripts {
-		a.logf("  %s: retired from root's crontab and replaced by a script that does nothing", path)
+		a.logf("  %s: retired from root's crontab and replaced by a script that says where its jobs run now and exits 1", path)
 	}
 	if warn {
 		a.logUnprotected(unprotected)

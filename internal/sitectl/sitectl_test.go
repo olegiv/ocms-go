@@ -24,6 +24,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/olegiv/ocms-go/internal/dbfile"
 )
 
 // fakeHost stands in for the server's systemd and for every other external
@@ -351,6 +353,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		StateDir:       filepath.Join(root, "run"),
 		LogDir:         filepath.Join(root, "log"),
 		ProcDir:        env.host.proc,
+		LockDatabase:   dbfile.Lock, // as ocmsctl sets it: backups and snapshots take the production path
 		SitesBase:      filepath.Join(root, "vhosts"),
 		DefaultGroup:   currentGroup(t),
 		BasePort:       8081,

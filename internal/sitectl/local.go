@@ -494,7 +494,7 @@ func (a *App) lockLocalDatabase(ctx context.Context, o PullOpts) (io.Closer, err
 	if err := os.MkdirAll(filepath.Dir(o.LocalDB), 0o700); err != nil {
 		return nil, err
 	}
-	lock, err := a.LockDatabase(o.LocalDB)
+	lock, err := a.LockDatabase(o.LocalDB, true)
 	if err != nil {
 		return nil, fmt.Errorf("cannot lock the local database for replacement: %w", err)
 	}

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -170,9 +171,55 @@ func (a *App) stillRegistered(site Site) error {
 }
 
 // Stop stops the sites' units. systemd waits for the graceful drain
-// (TimeoutStopSec in the unit).
+// (TimeoutStopSec in the unit). A site whose process uses a deleted -shm is
+// refused (usesDeletedShm).
 func (a *App) Stop(ctx context.Context, sites []Site) error {
-	return a.each(sites, func(site Site) error { return a.systemctl(ctx, "stop", a.unit(site.ID)) })
+	return a.each(sites, func(site Site) error {
+		if err := a.usesDeletedShm(ctx, site); err != nil {
+			return err
+		}
+		return a.systemctl(ctx, "stop", a.unit(site.ID))
+	})
+}
+
+// usesDeletedShm refuses a site whose running process still maps a SQLite
+// -shm file that has been deleted. Such a process keeps its WAL index in the
+// deleted file; a graceful stop makes it checkpoint through that stale index,
+// and a restart of such a process damaged a production database on 7
+// December 2026 (the mechanism is not proven). Every ocmsctl command that
+// stops a site, and every copy of its database, asks first
+// (TestEveryStopIsGuarded, TestCopiesOfASiteThatUsesADeletedShmAreRefused).
+// A reboot or a stop outside ocmsctl is not covered, and the answer holds
+// only for the moment it is read.
+func (a *App) usesDeletedShm(ctx context.Context, site Site) error {
+	pid, err := a.mainPID(ctx, site)
+	if err != nil {
+		return fmt.Errorf("cannot check its process before stopping it: %w", err)
+	}
+	if pid == 0 {
+		return nil // not running
+	}
+	maps, err := os.ReadFile(a.procFile(pid, "maps"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // it exited meanwhile
+	}
+	if err != nil {
+		return fmt.Errorf("cannot check its process before stopping it: %w", err)
+	}
+	for _, line := range strings.Split(string(maps), "\n") {
+		path, deleted := strings.CutSuffix(line, " (deleted)")
+		if !deleted || !strings.HasSuffix(path, "-shm") {
+			continue
+		}
+		if i := strings.Index(path, "/"); i >= 0 {
+			path = path[i:]
+		}
+		return fmt.Errorf("its process (pid %d) still uses %s, which has been deleted: "+
+			"a graceful stop or restart now may damage its database. "+
+			"Freeze the process, copy the database, and end it without a graceful stop, "+
+			"as the guide's \"A site uses a deleted -shm\" describes", pid, path)
+	}
+	return nil
 }
 
 // each runs fn for every site and reports every failure, so one broken site
@@ -208,6 +255,10 @@ func (a *App) restart(ctx context.Context, sites []Site, expected string) error 
 
 	var stopped, started, healthy []Site
 	for _, site := range sites {
+		if err := a.usesDeletedShm(ctx, site); err != nil {
+			fail(site, "not stopped, left as it is: %v", err)
+			continue
+		}
 		if err := a.systemctl(ctx, "stop", a.unit(site.ID)); err != nil {
 			fail(site, "did not stop, left as it is: %v", err)
 			continue

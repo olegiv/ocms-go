@@ -25,6 +25,7 @@ Thumbs.db
 
 /cookies.txt
 /ocms
+/ocmsctl
 
 # User content directory
 custom/themes/*

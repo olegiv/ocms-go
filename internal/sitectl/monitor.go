@@ -57,7 +57,8 @@ var (
 // outage is what the monitor remembers about a site that is down.
 type outage struct {
 	Restarts  int    `json:"restarts"`
-	GaveUp    bool   `json:"gave_up"`
+	GaveUp    bool   `json:"gave_up"`              // restarts ran out (NEEDS ATTENTION sent)
+	Refused   bool   `json:"refused,omitempty"`    // a restart was refused (usesDeletedShm) and said so
 	LastError string `json:"last_error,omitempty"` // why the last restart failed
 }
 
@@ -196,6 +197,22 @@ func (a *App) checkSites(ctx context.Context, pick func() ([]Site, error), st *m
 		}
 		if !wasDown {
 			s.send(ctx, a.siteEvent(site, "DOWN", l.reason))
+		}
+		if l.restart {
+			// A restart may damage its database (usesDeletedShm): no check
+			// restarts it, and the first says why. Its own flag, so the
+			// restarts that may follow once it clears still end in "still
+			// down" when they fail.
+			if err := a.usesDeletedShm(lookCtx, site); err != nil {
+				if !out.Refused {
+					out.Refused = true
+					s.send(ctx, a.siteEvent(site, "NEEDS ATTENTION", "not restarted: "+err.Error()))
+				}
+				st.Outages[site.ID] = out
+				down = append(down, site.ID)
+				continue
+			}
+			out.Refused = false
 		}
 		if l.restart && out.Restarts < maxRestarts {
 			out.Restarts++

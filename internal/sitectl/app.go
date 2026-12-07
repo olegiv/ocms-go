@@ -67,11 +67,22 @@ type App struct {
 	ProxyTemplate  string // reverse-proxy snippet printed for a new site
 	ScrubSQL       string // query returning the statements that scrub a pulled database
 
-	Stdout        io.Writer
-	Stderr        io.Writer
-	Exec          func(ctx context.Context, c Cmd) error       // runs external commands
-	LookupEnv     func(key string) (string, bool)              // the process environment (pull); nil: none
-	LockDatabase  func(path string) (io.Closer, error)         // excludes local application use during pull
+	Stdout    io.Writer
+	Stderr    io.Writer
+	Exec      func(ctx context.Context, c Cmd) error // runs external commands
+	LookupEnv func(key string) (string, bool)        // the process environment (pull); nil: none
+	// LockDatabase locks the database at path: exclusive, alone, refused while
+	// the application runs on it; shared, beside it. A lock held elsewhere is
+	// an error wrapping syscall.EWOULDBLOCK, and it never returns (nil, nil).
+	// Copies of a site database need it (snapshotDB refuses without one).
+	LockDatabase func(path string, exclusive bool) (io.Closer, error)
+	// CopyRunning has the application process that runs on the database at
+	// db write a copy of it to w, so ocmsctl need not open a live database.
+	// An error wrapping ErrNoOwnCopy means none answered and none ever served
+	// a copy there (a release without in-process copies); ErrCopyServiceDown,
+	// that one served copies before and none answered now. nil: no
+	// application copies itself.
+	CopyRunning   func(ctx context.Context, db string, w io.Writer) error
 	VerifyModules func(binary string, required []string) error // inspects a binary without running it
 	ListModules   func(binary string) ([]string, error)        // the custom modules a binary has, without running it
 	// BuiltinModules are the application's own custom modules: every build

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/olegiv/ocms-go/internal/dbfile"
+	"github.com/olegiv/ocms-go/internal/dbsnapshot"
 	"github.com/olegiv/ocms-go/internal/sitectl"
 )
 
@@ -80,7 +81,7 @@ On the server, as root:
   ocmsctl site log <site>...|--all         send the unit's output to /var/log/ocms/<site>/
   ocmsctl status [site...]                 unit state and health (all sites by default);
                                            exits 1 while a site is down
-  ocmsctl start|stop <site>...|--all
+  ocmsctl start|stop <site>...|--all       stop refuses a site that uses a deleted -shm
   ocmsctl restart <site>...|--all          stop, start, require healthy
   ocmsctl health <site>
   ocmsctl logs <site> [-f] [--errors]
@@ -130,7 +131,8 @@ func newApp() *sitectl.App {
 		Stderr:         os.Stderr,
 		Exec:           sitectl.RunCmd,
 		LookupEnv:      os.LookupEnv,
-		LockDatabase:   func(path string) (io.Closer, error) { return dbfile.Lock(path, true) },
+		LockDatabase:   dbfile.Lock,
+		CopyRunning:    copyRunning,
 		VerifyModules:  verifyModules,
 		ListModules:    listModules,
 		// Core's own custom modules, which every build carries
@@ -146,6 +148,10 @@ func newApp() *sitectl.App {
 
 func main() {
 	runOnWhenDetached()
+	// A write to a closed standard output or error (a dropped ssh session)
+	// is an error to handle, not a signal that kills a site-user child
+	// mid-notice and fails a copy that succeeded (TestIgnoresSIGPIPE).
+	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, newApp(), os.Args[1:], os.Stdin)
 	stop()
@@ -776,4 +782,20 @@ func runSite(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, all *bool,
 		return app.PinSite(ctx, site, required)
 	}
 	return errors.New("usage: ocmsctl site add <domain> <user> | site remove/show/paths/pin/share/launch <site> | site log <site>...|--all")
+}
+
+// copyRunning has the oCMS server running on the database at db send a copy
+// of it (internal/dbsnapshot), so ocmsctl need not open a live database.
+// Nothing answering is a release without copies only when none ever served
+// copies of this database; otherwise the service is broken or restarting,
+// and the copy fails rather than falling back to a read-only one.
+func copyRunning(ctx context.Context, db string, w io.Writer) error {
+	err := dbsnapshot.Copy(ctx, db, w)
+	if !errors.Is(err, dbsnapshot.ErrNotServing) {
+		return err
+	}
+	if dbsnapshot.HasServed(db) {
+		return fmt.Errorf("%w, though it served copies of this database before (%s): see the site's log; if it was killed and now runs a release from before in-process copies, remove that directory: %w", sitectl.ErrCopyServiceDown, dbsnapshot.Dir(db), err)
+	}
+	return errors.Join(sitectl.ErrNoOwnCopy, err)
 }

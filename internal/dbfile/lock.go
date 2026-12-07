@@ -71,18 +71,10 @@ func decodePart(part string) string {
 	return decoded.String()
 }
 
-// LockDSN holds a shared lock for commands that use the existing database.
-// It returns no lock for an in-memory database.
-func LockDSN(dsn string) (io.Closer, error) {
-	path, ok := Path(dsn)
-	if !ok {
-		return nil, nil
-	}
-	return Lock(path, false)
-}
-
-// Lock holds a shared lock while an oCMS process uses path, or an exclusive
-// lock while pull replaces it. Close releases the lock. The file stays in
+// Lock holds a shared lock while an oCMS server uses path, or an exclusive
+// one while a process has it alone: ocms migrate and mfa-reset, ocmsctl's
+// copy of a stopped site, a pull replacing a local database. Close releases
+// the lock. The file stays in
 // place so a concurrent process always locks the same inode.
 func Lock(path string, exclusive bool) (io.Closer, error) {
 	target, err := filepath.EvalSymlinks(path)

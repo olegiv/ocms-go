@@ -49,7 +49,7 @@ make migrate-up          # Apply migrations
 make migrate-down        # Rollback
 make migrate-create      # Create new migration
 
-# Remove an account's second factor (lost authenticator, no other admin)
+# Remove an account's second factor (lost authenticator, no other admin; stop the server first)
 go run ./cmd/ocms mfa-reset [-db ./data/ocms.db] admin@example.com
 
 # Deployment with ocmsctl (cmd/ocmsctl; guide: docs/deploy-ubuntu-plesk.md)

@@ -252,6 +252,7 @@ The server applies pending database migrations when it starts. To run the
 core ones without starting it, use `ocms migrate [-db <path>]
 up|down|status|version`, which reads `./.env` (or the file `OCMS_ENV_FILE`
 names) like `serve`; module migrations still run when the server starts.
+It refuses while a server uses the database: stop the site or dev server first.
 `make migrate-up`, `migrate-down` and `migrate-status` run it (add
 `DB_PATH=<path>` for another database). `make migrate-create` still uses the
 goose CLI, which does not know the Go migration and cannot roll it back.
@@ -270,7 +271,7 @@ authenticator-app secrets of two-factor authentication, and without it enrolled
 users can sign in only with recovery codes. Someone who lost both their
 authenticator and recovery codes is reset by an administrator on the user page,
 or with `ocms mfa-reset [-db <path>] <email>`, which reads `./.env` like
-`ocms migrate`.
+`ocms migrate` and likewise needs the server stopped.
 The generated `.env` explicitly sets `OCMS_ENV=development` for the seeded
 bootstrap. An older scaffold without this setting needs it for a local
 bootstrap. Production startup rejects default seeded credentials.

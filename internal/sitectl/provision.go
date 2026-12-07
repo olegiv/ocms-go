@@ -327,6 +327,9 @@ func (a *App) removeSite(ctx context.Context, site Site) error {
 	// runs as) and its entry in the shared policy (what it requires): the
 	// registry entry goes first after the unit stops, and they after it. A
 	// removal that stops after that leaves only cleanup (see the guide).
+	if err := a.usesDeletedShm(ctx, site); err != nil {
+		return fmt.Errorf("%s not removed: %w", site.ID, err)
+	}
 	if err := a.systemctl(ctx, "disable", "--now", a.unit(site.ID)); err != nil {
 		return err
 	}

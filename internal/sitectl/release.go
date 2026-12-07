@@ -491,6 +491,9 @@ func (a *App) snapshotDir(site Site) string {
 // releaseSnapshot keeps a copy of the site's database from before release,
 // and returns "" when the site has no database yet.
 func (a *App) releaseSnapshot(ctx context.Context, site Site, release string) (string, error) {
+	if err := a.copyable(ctx, site); err != nil {
+		return "", err
+	}
 	dir := a.snapshotDir(site)
 	// The site's directory stays open: a track there runs as the site user.
 	if err := errors.Join(mkdirOpen(filepath.Dir(dir)), os.MkdirAll(dir, 0o700)); err != nil {

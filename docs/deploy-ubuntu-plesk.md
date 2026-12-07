@@ -574,8 +574,8 @@ On the server, as root:
 | Command | Does |
 |---|---|
 | `ocmsctl status [site...]` | unit state and health of the sites (all by default), then why each down site is down; exits 1 while one is down (a stopped site is not) |
-| `ocmsctl start\|stop <site>...\|--all` | `systemctl start\|stop ocms@<site>` |
-| `ocmsctl restart <site>...\|--all` | stop, start, require healthy (as a deploy does) |
+| `ocmsctl start\|stop <site>...\|--all` | `systemctl start\|stop ocms@<site>`; stop refuses a site whose process uses a deleted `-shm` (see [Troubleshooting](#troubleshooting)) |
+| `ocmsctl restart <site>...\|--all` | stop, start, require healthy (as a deploy does); the same refusal |
 | `ocmsctl health <site>` | exit 0 when `/health` answers 200 |
 | `ocmsctl site log <site>...\|--all` | send the unit's output to `/var/log/ocms/<site>/ocms.log` and let oCMS read `.env` itself, from its next start (see the layout); the release track stays as it is |
 | `ocmsctl site pin <site>` / `site share <site>` | move a site to its own track, or back to the shared release (see [site release tracks](#site-release-tracks)) |
@@ -603,6 +603,28 @@ as root, so a directory a site user swapped for a symlink cannot redirect a root
 write; an uploads or custom directory that is itself a symlink is archived
 from its target, and one that holds `backups/` fails the backup.
 
+No second process writes to a running site's database. The site writes the
+snapshot itself, asked over a socket in a private directory beside its
+database (`data/ocms.db.ocms-copy/`, the site user's alone), and sends it to
+ocmsctl. A site that is not running is copied by ocmsctl while it holds the
+database lock alone, so the site cannot start meanwhile (a start in that
+moment fails, and systemd tries again). A site on a release from before these
+copies is copied by a second, read-only process, which cannot checkpoint its
+WAL or remove its `-wal` and `-shm` files; while `ocms migrate` or
+`ocms mfa-reset` holds the database, that copy fails and the next run takes
+it. A site whose copy service served copies before (its private directory
+exists) and does not answer is not copied that way: the copy fails, so a
+broken service is reported rather than hidden. No copy is made of a site
+whose process uses a deleted `-shm` (see Troubleshooting). The same goes for
+the snapshot `pull` copies and the one before a release, which are
+integrity-checked too. Two production databases were damaged in December
+2026 after a second process opened them; the cause is not proven, and this
+removes that suspect. For the same reason, `ocms migrate` and
+`ocms mfa-reset` refuse while any process has the database open: stop the
+site first. A site on a release before v0.33.0 takes no database lock, so the
+refusal cannot see it reopen its database later: keep such a site stopped for
+the whole operation.
+
 A backup fails, and keeps every earlier copy, when the site directory or its
 database is missing or anything in it cannot be read. A site provisioned but
 not yet started has no database, so its backup fails until it first runs. Only
@@ -626,16 +648,41 @@ which cron mails when `MAILTO` is set, and calls the
 [alert hook](#monitoring) with the status `BACKUP FAILED`; without a hook, the
 next check prints the failure too. The error carries every part that failed.
 
-Restore a database:
+Restore a database (never open a running site's database with `sqlite3`).
+Each step runs only when the one before it worked, so a stop that ocmsctl
+refuses leaves the database as it is. After the stop, the shell holds
+ocmsctl's deploy lock, so no deploy starts the site while its files are
+replaced, and it lets go just before the start. The files are replaced as the
+site's user, never as root, as ocmsctl does: whatever the site's directory
+holds (a link, say) reaches nothing that user cannot already change. The
+damaged database and any `-wal` the stop left are kept under the time of the
+restore. The backup is unpacked into a new file that only the site's user can
+read, removed again if a step fails:
 
 ```bash
-ocmsctl stop example_com
-cd /var/www/vhosts/example.com/ocms
-gunzip -k backups/ocms_<time>.db.gz
-mv data/ocms.db data/ocms.db.old && rm -f data/ocms.db-wal data/ocms.db-shm
-mv backups/ocms_<time>.db data/ocms.db && chown example_com:psaserv data/ocms.db
-ocmsctl start example_com
+cd /var/www/vhosts/example.com/ocms &&
+  ocmsctl stop example_com &&
+  exec 9>>/run/ocms/deploy.lock && flock -n 9 &&
+  systemctl show -p ActiveState --value ocms@example_com | grep -qxE 'inactive|failed' &&
+  runuser -u example_com -- sh -ec '
+    umask 077
+    t=$(date -u +%Y%m%dT%H%M%SZ)
+    tmp=$(mktemp data/.restore.XXXXXX)
+    trap "rm -f $tmp" EXIT
+    gunzip -c "backups/$1" > "$tmp"
+    mv data/ocms.db "data/ocms.db.damaged-$t"
+    if [ -e data/ocms.db-wal ]; then mv data/ocms.db-wal "data/ocms.db.damaged-$t-wal"; fi
+    rm -f data/ocms.db-shm
+    mv "$tmp" data/ocms.db' sh ocms_<time>.db.gz &&
+  exec 9>&- &&
+  ocmsctl start example_com
 ```
+
+If a step fails while the shell holds the lock, it keeps the lock, and no file
+was replaced unless the step that failed came after the replacement. (A deploy
+that started the site between the stop and the lock fails the state check,
+before any file is touched.) Put things right, then `exec 9>&-` and
+`ocmsctl start example_com`.
 
 ## Monitoring
 
@@ -674,8 +721,8 @@ the site ID, the status and a message:
 
 | Status | Sent by |
 |---|---|
-| `DOWN`, `NEEDS ATTENTION`, `recovered` | the check, for a site |
-| `BACKUP FAILED` | the nightly backup, for a site, or for `_server` when it cannot select the sites |
+| `DOWN`, `NEEDS ATTENTION`, `recovered` | the check, for a site; `NEEDS ATTENTION` also when it will not restart a down site whose process uses a deleted `-shm` |
+| `BACKUP FAILED` | the nightly backup, for a site (a damaged copy, a copy refused because the site uses a deleted `-shm`, or a site whose copy service served copies before and does not answer), or for `_server` when it cannot select the sites |
 | `MONITOR FAILED`, `recovered` | the check, for `_server`, when the check itself fails: the registry is missing or malformed, its state cannot be read or saved, it ran out of time (3 minutes), or the deploy lock has kept it from the sites for 30 minutes |
 
 ```bash
@@ -789,8 +836,71 @@ line has a URI after the port (`.../$1$is_args$args`). Remove it:
 **Sites are down after a reboot.** Their units were never enabled:
 `systemctl enable --now ocms@<site>` for each.
 
-**Database corruption.** `sqlite3 data/ocms.db "PRAGMA integrity_check;"`, then
-restore a backup as shown under [Backups](#backups).
+**Database corruption.** Every backup checks its copy's integrity. A
+`BACKUP FAILED` naming an integrity check means the copy is damaged; as the
+copy is consistent, the live database most likely is too. Do not open the live
+database with `sqlite3` while the site runs. Keep the damaged files
+(`ocms.db` and its `-wal`), then restore a backup as shown under
+[Backups](#backups).
+
+**A site uses a deleted -shm.** Its process keeps SQLite's WAL index in a
+`-shm` file that has been deleted, and a graceful stop makes it checkpoint
+through that stale index; a restart of such a process damaged a production
+database in December 2026 (the mechanism is not proven). So `ocmsctl stop`,
+`restart` and `site remove` refuse such a site, no backup or snapshot copies
+it (`BACKUP FAILED`), and when the check finds it down, it reports it
+`NEEDS ATTENTION` instead of restarting it (a site that answers is not
+inspected). A deploy or rollback that finds such a site when it takes its
+snapshot stops before switching, so the site stays on its release; if the
+`-shm` is deleted only after the snapshot, the restart refuses the site with
+the new release already linked, and the rescue's start below runs the new
+one. ocmsctl looks at the process just
+before it would stop or copy it: a `-shm` deleted after that is not seen. Any
+other graceful stop, a reboot or a `systemctl stop` by hand included, has the
+same effect: do not reboot the server while a site is in this state.
+
+To end such a process without that checkpoint: take ocmsctl's deploy lock,
+so neither a deploy nor the check starts the site meanwhile; freeze the unit;
+copy its database, as the site's user, into a new directory; turn its
+automatic restart off; kill its process; and start the site again only when
+the copy passes its check. Each step runs only when the one before it worked,
+and the shell lets go of the lock only after the start:
+
+```bash
+u=ocms@example_com d=/var/www/vhosts/example.com/ocms/data owner=example_com
+dd=/run/systemd/system/$u.service.d
+exec 9>>/run/ocms/deploy.lock && flock -n 9 &&
+  r=$(runuser -u "$owner" -- mktemp -d /var/tmp/rescue.XXXXXX) &&
+  systemctl freeze "$u" &&
+  [ "$(systemctl show -p FreezerState --value "$u")" = frozen ] &&
+  runuser -u "$owner" -- cp -p "$d/ocms.db" "$d/ocms.db-wal" "$r/" &&
+  mkdir -p "$dd" && printf '[Service]\nRestart=no\n' > "$dd/zz-rescue.conf" &&
+  systemctl daemon-reload &&
+  [ "$(systemctl show -p Restart --value "$u")" = no ] &&
+  systemctl kill --kill-whom=main --signal=SIGKILL "$u" &&
+  timeout 30 sh -c "until systemctl show -p ActiveState --value $u | grep -qxE 'inactive|failed'; do sleep 1; done" &&
+  runuser -u "$owner" -- sqlite3 "$r/ocms.db" "PRAGMA integrity_check;" | grep -qx ok &&
+  rm "$dd/zz-rescue.conf" && systemctl daemon-reload &&
+  systemctl start "$u" && systemctl thaw "$u" &&
+  exec 9>&-
+```
+
+The killed process writes nothing more, so the files on disk stay those the
+copy was made from, and the site starts on them. The final `thaw` only resets
+the state systemd reports. If a step fails, nothing after it runs and the
+shell keeps the lock:
+
+- Before the kill: `systemctl thaw "$u"` resumes the site as it was; if the
+  drop-in was written, `rm "$dd/zz-rescue.conf"` and `systemctl daemon-reload`
+  too. Then `exec 9>&-`.
+- After the kill, the site stays down. Run the check on the copy again to
+  read its report: `runuser -u "$owner" -- sqlite3 "$r/ocms.db" "PRAGMA integrity_check;"`.
+  If it reports damage, the copy and the same files on disk are damaged:
+  replace them with a backup's as the restore above does: `cd "$d/.."`, then
+  its `runuser` step (the site is already stopped, and the shell already
+  holds the lock). If it prints an error instead, find out why the copy could not
+  be read before going back to an older backup. Then remove the drop-in,
+  `systemctl daemon-reload`, `systemctl start "$u"` and `exec 9>&-`.
 
 ## Security checklist
 

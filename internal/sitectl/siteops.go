@@ -87,6 +87,17 @@ func (a *App) asSiteUser(ctx context.Context, site Site, op string, stdin io.Rea
 	return a.siteUserChild(ctx, site, op, cred, stdin, stdout)
 }
 
+// bestEffort passes writes on to w and reports them done whatever w says: a
+// child's diagnostics copied to a terminal that went away (a dropped ssh
+// session) must not fail an operation that succeeded
+// (TestChildDiagnosticsOnAClosedTerminalDoNotFailIt).
+type bestEffort struct{ w io.Writer }
+
+func (b bestEffort) Write(p []byte) (int, error) {
+	_, _ = b.w.Write(p) // the copy to the operator's terminal only
+	return len(p), nil
+}
+
 // siteOpLimits bounds each site operation root runs as the site user. The
 // site controls what the operation reads (a database swapped for a FIFO
 // blocks a snapshot), the nightly backup runs every site in turn, and some
@@ -118,7 +129,7 @@ func (a *App) siteUserChild(ctx context.Context, site Site, op string, cred *sys
 	// The buffer first: io.MultiWriter stops at the first writer that fails,
 	// and a log on a full disk would take the error with it.
 	var stderr tailBuffer
-	err := a.Exec(opCtx, Cmd{Name: a.ctl(), Args: []string{SiteOpCommand, op, site.Dir}, Stdin: stdin, Stdout: stdout, Stderr: io.MultiWriter(&stderr, a.Stderr), Cred: cred, Group: true})
+	err := a.Exec(opCtx, Cmd{Name: a.ctl(), Args: []string{SiteOpCommand, op, site.Dir}, Stdin: stdin, Stdout: stdout, Stderr: io.MultiWriter(&stderr, bestEffort{a.Stderr}), Cred: cred, Group: true})
 	if err != nil && ctx.Err() == nil && errors.Is(opCtx.Err(), context.DeadlineExceeded) {
 		return fmt.Errorf("%s: %s did not finish within %s, so it was stopped (%w)", site.ID, op, limit, err)
 	}
@@ -169,14 +180,14 @@ func (a *App) SiteOp(ctx context.Context, op, dir string, stdin io.Reader, stdou
 	case "backup":
 		return a.backupSite(ctx, dir, paths)
 	case "snapshot":
-		return snapshotSite(ctx, dir, paths.DB, stdout)
+		return a.snapshotSite(ctx, dir, paths.DB, stdout)
 	case "release-snapshot":
 		// Before a release: a site that has not started yet has no
 		// database, and writes nothing.
 		if _, err := os.Stat(paths.DB); errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return snapshotSite(ctx, dir, paths.DB, stdout)
+		return a.snapshotSite(ctx, dir, paths.DB, stdout)
 	case "themes":
 		return installThemes(paths.themes(a), stdin)
 	case "env":
@@ -206,7 +217,10 @@ func (a *App) Backup(ctx context.Context, pick func() ([]Site, error)) error {
 	} else {
 		err = a.each(sites, func(site Site) error {
 			a.logf("Backing up %s", site.ID)
-			err := a.asSiteUser(ctx, site, "backup", nil, a.Stdout)
+			err := a.copyable(ctx, site)
+			if err == nil {
+				err = a.asSiteUser(ctx, site, "backup", nil, a.Stdout)
+			}
 			if err != nil {
 				s.send(ctx, a.siteEvent(site, "BACKUP FAILED", err.Error()))
 			}
@@ -263,7 +277,7 @@ func (a *App) backupSite(ctx context.Context, dir string, paths sitePaths) error
 	var written []backupKind
 
 	dbKind := backupKind{a.Name + "_", ".db.gz"}
-	if err := backupDB(ctx, paths.DB, filepath.Join(backups, dbKind.name(stamp))); err != nil {
+	if err := a.backupDB(ctx, paths.DB, filepath.Join(backups, dbKind.name(stamp))); err != nil {
 		errs = append(errs, err)
 	} else {
 		written = append(written, dbKind)
@@ -306,7 +320,7 @@ func (a *App) backupSite(ctx context.Context, dir string, paths sitePaths) error
 // backupDB writes a gzipped, integrity-checked snapshot of the database db to
 // the new file dst. A missing database is an error: a registered site without
 // one is broken or names the wrong file in its configuration.
-func backupDB(ctx context.Context, db, dst string) error {
+func (a *App) backupDB(ctx context.Context, db, dst string) error {
 	if _, err := os.Stat(db); err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
@@ -316,7 +330,7 @@ func backupDB(ctx context.Context, db, dst string) error {
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	snapshot := filepath.Join(tmp, "snapshot.db")
-	if err := snapshotDB(ctx, db, snapshot); err != nil {
+	if err := a.snapshotDB(ctx, db, snapshot); err != nil {
 		return err
 	}
 	if err := checkIntegrity(ctx, snapshot); err != nil {
@@ -378,12 +392,29 @@ func contentRoot(path string) (string, error) {
 // Snapshot writes a gzipped snapshot of the site's database to the app's
 // standard output; `pull` reads it over ssh.
 func (a *App) Snapshot(ctx context.Context, site Site) error {
+	if err := a.copyable(ctx, site); err != nil {
+		return err
+	}
 	return a.asSiteUser(ctx, site, "snapshot", nil, a.Stdout)
 }
 
-// snapshotSite writes a gzipped, consistent copy of the site's database db
-// to w. The site keeps running: VACUUM INTO reads inside one transaction.
-func snapshotSite(ctx context.Context, dir, db string, w io.Writer) error {
+// copyable refuses a copy of the site's database while its process uses a
+// deleted -shm (usesDeletedShm): a copy from another process, the read-only
+// fallback included, creates a new -shm beside the deleted one. Every copy
+// of a live database asks first (TestCopiesOfASiteThatUsesADeletedShmAreRefused).
+func (a *App) copyable(ctx context.Context, site Site) error {
+	if err := a.usesDeletedShm(ctx, site); err != nil {
+		return fmt.Errorf("database not copied: %w", err)
+	}
+	return nil
+}
+
+// snapshotSite writes a gzipped, consistent, integrity-checked copy of the
+// site's database db to w, for pull and for the snapshot before a release.
+// The site keeps running (see snapshotDB). A damaged copy is an error: a
+// release must not switch, and a pull must not land, on a snapshot nobody
+// can restore.
+func (a *App) snapshotSite(ctx context.Context, dir, db string, w io.Writer) error {
 	backups := filepath.Join(dir, "backups")
 	if err := os.MkdirAll(backups, 0o700); err != nil {
 		return err
@@ -394,7 +425,10 @@ func snapshotSite(ctx context.Context, dir, db string, w io.Writer) error {
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	snapshot := filepath.Join(tmp, "snapshot.db")
-	if err := snapshotDB(ctx, db, snapshot); err != nil {
+	if err := a.snapshotDB(ctx, db, snapshot); err != nil {
+		return err
+	}
+	if err := checkIntegrity(ctx, snapshot); err != nil {
 		return err
 	}
 	src, err := os.Open(snapshot) // #nosec G304 -- file this function just created
@@ -423,8 +457,95 @@ func openDB(path, mode string) (*sql.DB, error) {
 	return db, nil
 }
 
-// snapshotDB copies the SQLite database src into the new file dst (0600).
-func snapshotDB(ctx context.Context, src, dst string) error {
+// ErrNoOwnCopy means no application process answered for a copy of its
+// database, and none ever served one there: a release without in-process
+// copies (CopyRunning). The copy falls back to a read-only one.
+var ErrNoOwnCopy = errors.New("the running site does not copy its own database")
+
+// ErrCopyServiceDown means the site has served copies of its database before
+// but none answered now: its copy service is broken, or the site is just
+// stopping or starting. It is no reason to fall back to a read-only copy.
+var ErrCopyServiceDown = errors.New("the site's copy service did not answer")
+
+// copyServiceRetry is the pause before snapshotDB asks again after
+// ErrCopyServiceDown, for a site that was stopping or starting.
+var copyServiceRetry = 2 * time.Second
+
+// snapshotDB copies the site's database src into the new file dst (0600).
+// It is ocmsctl's only reader of a site's live database
+// (TestLiveDatabaseCopiesGoThroughSnapshotDB), and no second process writes
+// to one: a site that is not running is copied here while its exclusive
+// database lock keeps it from starting; a running site copies its database
+// itself; and a running release without that is copied read-only under a
+// shared lock, which cannot checkpoint its WAL or remove its -wal and -shm
+// files. Two production databases were damaged in December 2026 after a
+// second process opened them; the cause is not proven, and this removes that
+// suspect.
+func (a *App) snapshotDB(ctx context.Context, src, dst string) error {
+	if a.LockDatabase == nil {
+		return errors.New("no database lock: the application gave none (LockDatabase)")
+	}
+	err := a.snapshotOnce(ctx, src, dst)
+	if !errors.Is(err, ErrCopyServiceDown) {
+		return err
+	}
+	if err := sleep(ctx, copyServiceRetry); err != nil {
+		return err
+	}
+	return a.snapshotOnce(ctx, src, dst)
+}
+
+func (a *App) snapshotOnce(ctx context.Context, src, dst string) error {
+	lock, err := a.LockDatabase(src, true)
+	if err == nil {
+		return errors.Join(vacuumInto(ctx, src, dst), lock.Close())
+	}
+	if !errors.Is(err, syscall.EWOULDBLOCK) {
+		return fmt.Errorf("database lock: %w", err)
+	}
+	if a.CopyRunning != nil {
+		err := a.copyRunning(ctx, src, dst)
+		if !errors.Is(err, ErrNoOwnCopy) {
+			return err
+		}
+	}
+	// No process answered and none ever served copies here: the site runs a
+	// release without its own copies. The shared lock admits a running site
+	// but not a maintenance command holding the database alone, and it keeps
+	// one from starting during the copy.
+	shared, err := a.LockDatabase(src, false)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return fmt.Errorf("%s is held by a maintenance command (ocms migrate, mfa-reset or another copy); try again when it ends: %w", src, err)
+	}
+	if err != nil {
+		return fmt.Errorf("database lock: %w", err)
+	}
+	// Standard output may carry the copy (snapshot): the notice goes to
+	// standard error, and a write that fails there changes nothing.
+	_, _ = fmt.Fprintf(a.Stderr, "%s: the running release does not copy its own database; copying it read-only\n", src)
+	return errors.Join(vacuumInto(ctx, src, dst), shared.Close())
+}
+
+// copyRunning has the running site write a copy of its database src to the
+// new file dst (0600).
+func (a *App) copyRunning(ctx context.Context, src, dst string) error {
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- dst is in a directory the caller just created
+	if err != nil {
+		return err
+	}
+	err = errors.Join(a.CopyRunning(ctx, src, f), f.Sync())
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(dst))
+	}
+	return nil
+}
+
+// vacuumInto copies the database src into the new file dst (0600) through a
+// read-only connection of this process. Only snapshotDB calls it.
+func vacuumInto(ctx context.Context, src, dst string) error {
 	db, err := openDB(src, "ro")
 	if err != nil {
 		return err
