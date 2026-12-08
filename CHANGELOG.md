@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-09 - Safer deployments with ocmsctl and Sentinel fixes
+
+### Upgrade notes
+
+- **Stop the site before `ocms migrate` or `ocms mfa-reset`.** Both now refuse while any process has the database open. [#242](https://github.com/olegiv/ocms-go/pull/242)
+- **`make deploy` needs `RELEASE`.** Pass `RELEASE=vX.Y.Z` or `RELEASE=local`; a shared deploy names the whole group with `SITES=--shared-sites`. [#242](https://github.com/olegiv/ocms-go/pull/242)
+- **Site logs move to `/var/log/ocms/<site>/ocms.log`** from each site's next start. Point log readers at the new path. [#242](https://github.com/olegiv/ocms-go/pull/242)
+- **Regenerate custom module views with templ 0.3.1118** before rebuilding. Source builds require Go 1.27.5. [#243](https://github.com/olegiv/ocms-go/pull/243), [#244](https://github.com/olegiv/ocms-go/pull/244)
+
+### Deployment with ocmsctl
+
+- **Deploy from a release download.** Every release archive now carries `ocmsctl` next to `ocms`, so a server can be set up and updated without a checkout. Before contacting the server, `bootstrap`, `migrate` and `layout` check that the file is a Linux build of ocmsctl for the server's architecture (`--arch`) and no older than the installed tool (`--allow-downgrade` overrides this). The server test-runs the upload before it replaces its tool, and `ocmsctl version` prints the build's version. [Release download guide](https://github.com/olegiv/ocms-go/blob/v0.34.0/docs/deploy-ubuntu-plesk.md#from-a-release-download), [#244](https://github.com/olegiv/ocms-go/pull/244)
+- **Move a shell-script server onto ocmsctl.** `make server-migrate` adopts the running sites without restarting them and retires the scripts' cron jobs; `/etc/cron.d/ocms` then runs `ocmsctl backup` and `ocmsctl check`. [#242](https://github.com/olegiv/ocms-go/pull/242)
+- **Give a site its own release track.** `ocmsctl site pin` and `deploy --release` with `--modules-from` let one site run a build with its own modules. `ocmsctl layout` moves a server between separate tracks and one shared file with a module policy. [#242](https://github.com/olegiv/ocms-go/pull/242)
+- **Back up without writing to a live database.** Backups, `pull` and the snapshot before every deploy and rollback ask the running site for its own copy over a private socket, and an older release is copied read-only. Snapshots are integrity-checked. [#242](https://github.com/olegiv/ocms-go/pull/242)
+- **Refuse what can damage a database.** ocmsctl will not stop, restart or copy a site whose process maps a deleted `-shm`, and the five-minute check alerts instead of restarting it. The deployment guide describes the rescue. [#242](https://github.com/olegiv/ocms-go/pull/242)
+
+### Security
+
+- systemd no longer reads a site's `.env` or writes its log inside the site's tree as root: oCMS reads `.env` itself, and unit output goes to a root-owned directory. Deploys refuse a unit that has not been converted. [#242](https://github.com/olegiv/ocms-go/pull/242)
+- A separate job attests the release archives and `checksums.txt`, and the release workflow checks each binary's recorded version and platform before publishing. [#244](https://github.com/olegiv/ocms-go/pull/244)
+- Findings from the security audits of these changes are fixed, each with a drift test. [#242](https://github.com/olegiv/ocms-go/pull/242), [#244](https://github.com/olegiv/ocms-go/pull/244)
+
+### Sentinel
+
+- **No more lockouts from shared addresses.** Automatic bans skip loopback, private, CGNAT and trusted-proxy addresses (the request is still refused), and start-up removes such bans, recording each one. Every trap hit is banned, whatever headers it carries. [#241](https://github.com/olegiv/ocms-go/pull/241)
+- Start-up refuses an `OCMS_TRUSTED_PROXIES` entry that is an IPv4-mapped CIDR shorter than /96, and oCMS warns when an untrusted private proxy sends forwarding headers. In demo mode, Sentinel is read-only and visitor IP addresses are masked. [#241](https://github.com/olegiv/ocms-go/pull/241)
+
+### Other changes
+
+- Go 1.27.5 and updated modules, among them modernc.org/sqlite 1.64.0, huma 2.41.0, the MCP Go SDK 1.9.1 and goose 3.30.2. [#243](https://github.com/olegiv/ocms-go/pull/243), [#244](https://github.com/olegiv/ocms-go/pull/244)
+- The generated logrotate configuration names who rotates each log, so Ubuntu's group-writable `/var/log` no longer stops the backup log from rotating. [#244](https://github.com/olegiv/ocms-go/pull/244)
+
 ## [0.33.0] - 2026-11-22 - Go deployment and media tools
 
 ### Go deployment
@@ -2335,7 +2368,8 @@ structural dependency.
 - **Import/Export**: JSON/ZIP with conflict resolution
 - **Caching**: In-memory + Redis support
 
-[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/olegiv/ocms-go/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/olegiv/ocms-go/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/olegiv/ocms-go/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/olegiv/ocms-go/compare/v0.30.0...v0.31.0
