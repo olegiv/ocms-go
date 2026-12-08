@@ -30,6 +30,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/olegiv/ocms-go/internal/sitectl"
+	"github.com/olegiv/ocms-go/internal/testutil/elfstub"
 )
 
 // world is a development machine and a server joined by a fake ssh: an ssh
@@ -55,6 +56,7 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	w.server = newApp()
+	w.server.ServerArch = "" // the fixtures are short stubs, not executables for this machine
 	w.server.Root = filepath.Join(root, "opt")
 	w.server.ConfDir = filepath.Join(root, "etc")
 	w.server.SystemdDir = filepath.Join(root, "systemd")
@@ -118,6 +120,15 @@ func newWorld(t *testing.T) *world {
 
 	w.local = newApp()
 	w.local.Root = w.server.Root // where the server's ocmsctl lives
+	// The fixtures are ELF stubs, not Go builds: a file named ocmsctl* stands
+	// for a build of ocmsctl (TestVersionPrintsTheRecordedModuleVersion tests
+	// the real check).
+	w.local.ToolVersion = func(path string) (string, error) {
+		if strings.HasPrefix(filepath.Base(path), "ocmsctl") {
+			return "(devel)", nil
+		}
+		return "", fmt.Errorf("%s is not ocmsctl", path)
+	}
 	w.local.Stdout, w.local.Stderr = w.out, w.out
 	// Never the developer's environment: an OCMS_DB_PATH there would
 	// have pull replace that database.
@@ -362,7 +373,7 @@ func TestDeployInstallsOverSSHAndRestartsBehindTheHealthGate(t *testing.T) {
 	w := newWorld(t)
 	dir := w.addSite(t)
 	chdirTemp(t)
-	for path, content := range map[string]string{"bin/ocms-linux-amd64": "\x7fELFnew build", "custom/themes/mine/theme.json": "{}"} {
+	for path, content := range map[string]string{"bin/ocms-linux-amd64": string(elfstub.Linux("amd64", "new build")), "custom/themes/mine/theme.json": "{}"} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -376,7 +387,7 @@ func TestDeployInstallsOverSSHAndRestartsBehindTheHealthGate(t *testing.T) {
 	if err := run(context.Background(), w.local, []string{"deploy", "root@server", "example_com", "--no-build", "--themes"}, nil); err != nil {
 		t.Fatalf("%v\n%s", err, w.out.String())
 	}
-	if got := read(t, filepath.Join(w.server.Root, "bin", "ocms")); got != "\x7fELFnew build" {
+	if got := read(t, filepath.Join(w.server.Root, "bin", "ocms")); got != string(elfstub.Linux("amd64", "new build")) {
 		t.Errorf("the server runs %q", got)
 	}
 	if got := read(t, filepath.Join(dir, "custom", "themes", "mine", "theme.json")); got != "{}" {
@@ -399,7 +410,7 @@ func TestDeployInstallsOverSSHAndRestartsBehindTheHealthGate(t *testing.T) {
 	if err == nil || len(w.systemctl) != 0 {
 		t.Errorf("tampered upload: err = %v, systemctl calls %v", err, w.systemctl)
 	}
-	if got := read(t, filepath.Join(w.server.Root, "bin", "ocms")); got != "\x7fELFnew build" {
+	if got := read(t, filepath.Join(w.server.Root, "bin", "ocms")); got != string(elfstub.Linux("amd64", "new build")) {
 		t.Errorf("after a refused upload the server runs %q", got)
 	}
 }
@@ -429,7 +440,7 @@ func TestDeployToTheSharedSites(t *testing.T) {
 	if err := os.MkdirAll("bin", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile("bin/ocms-linux-amd64", []byte("\x7fELFshared build"), 0o644); err != nil {
+	if err := os.WriteFile("bin/ocms-linux-amd64", elfstub.Linux("amd64", "shared build"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	w.systemctl = nil

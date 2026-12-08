@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"go/parser"
 	"go/token"
@@ -22,6 +24,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/olegiv/ocms-go/internal/testutil/elfstub"
 )
 
 func TestProbeRequiresSuccessFromTheRequestedEndpoint(t *testing.T) {
@@ -363,7 +367,9 @@ func sshCalls(env *testEnv) []string {
 func TestDeploySendsTheDigestOfTheBinaryItUploads(t *testing.T) {
 	env := newTestEnv(t)
 	dir := t.TempDir()
-	data, sum := binaryFixture("v1")
+	data := elfstub.Linux("amd64", "v1")
+	digest := sha256.Sum256(data)
+	sum := hex.EncodeToString(digest[:])
 	binary := filepath.Join(dir, "app-linux-amd64")
 	if err := os.WriteFile(binary, data, 0o755); err != nil {
 		t.Fatal(err)
@@ -378,7 +384,7 @@ func TestDeploySendsTheDigestOfTheBinaryItUploads(t *testing.T) {
 		}
 		return exec(ctx, c)
 	}
-	o := DeployOpts{Host: "root@server", Sites: []string{"a"}, Binary: binary, Build: []string{"make", "build-linux-amd64"}, Themes: true, ThemesDir: filepath.Join(dir, "themes")}
+	o := DeployOpts{Host: "root@server", Sites: []string{"a"}, Binary: binary, Arch: "amd64", Build: []string{"make", "build-linux-amd64"}, Themes: true, ThemesDir: filepath.Join(dir, "themes")}
 	if err := env.Deploy(context.Background(), o); err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +411,7 @@ func TestDeployVariants(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"themes/mine/theme.json": "{}", "placeholders/.gitkeep": "", "placeholders/README.md": "x"})
 	ctl := env.ctl()
-	base := DeployOpts{Host: "prod", Binary: filepath.Join(dir, "missing"), ThemesDir: filepath.Join(dir, "themes")}
+	base := DeployOpts{Host: "prod", Binary: filepath.Join(dir, "missing"), Arch: "amd64", ThemesDir: filepath.Join(dir, "themes")}
 
 	themesOnly := base
 	themesOnly.Sites, themesOnly.ThemesOnly = []string{"a"}, true
@@ -434,7 +440,7 @@ func TestDeployVariants(t *testing.T) {
 	}
 
 	for name, bad := range map[string]DeployOpts{
-		"missing binary":        {Host: "prod", Sites: []string{"a"}, Binary: base.Binary},
+		"missing binary":        {Host: "prod", Sites: []string{"a"}, Binary: base.Binary, Arch: "amd64"},
 		"option as host":        {Host: "-oProxyCommand=evil", Sites: []string{"a"}, ThemesOnly: true, ThemesDir: base.ThemesDir},
 		"shell text in a site":  {Host: "prod", Sites: []string{"a;reboot"}, ThemesOnly: true, ThemesDir: base.ThemesDir},
 		"sites and --all":       {Host: "prod", Sites: []string{"a"}, All: true, Binary: base.Binary},
@@ -455,7 +461,7 @@ func TestDeployVariants(t *testing.T) {
 func TestLegacyControllerReceivesNoUpload(t *testing.T) {
 	env := newTestEnv(t)
 	bin := filepath.Join(t.TempDir(), "app")
-	if err := os.WriteFile(bin, []byte("\x7fELFrelease"), 0o600); err != nil {
+	if err := os.WriteFile(bin, elfstub.Linux("amd64", "release"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var calls int
@@ -466,7 +472,7 @@ func TestLegacyControllerReceivesNoUpload(t *testing.T) {
 		}
 		return nil // A legacy controller cannot return the protocol reply.
 	}
-	err := env.Deploy(t.Context(), DeployOpts{Host: "prod", Sites: []string{"a"}, Binary: bin})
+	err := env.Deploy(t.Context(), DeployOpts{Host: "prod", Sites: []string{"a"}, Binary: bin, Arch: "amd64"})
 	if err == nil || !strings.Contains(err.Error(), DeployProtocol) || calls != 1 {
 		t.Fatalf("legacy controller got %d commands, error %v", calls, err)
 	}

@@ -223,11 +223,17 @@ Building from source requires:
 
 ### Prebuilt binary (recommended)
 
-Download the latest release archive for your OS and architecture:
+Download the latest release archive for your OS and architecture, verify it
+with the [GitHub CLI](https://cli.github.com/) (`gh`), then extract it; each
+step runs only when the one before it worked:
 
 ```bash
-curl -L https://github.com/olegiv/ocms-go/releases/latest/download/ocms-linux-amd64.tar.gz | tar -xz
-./ocms -version
+v=$(gh release view --repo olegiv/ocms-go --json tagName --jq .tagName) &&
+  curl -fLO "https://github.com/olegiv/ocms-go/releases/download/$v/ocms-linux-amd64.tar.gz" &&
+  gh attestation verify ocms-linux-amd64.tar.gz --repo olegiv/ocms-go \
+    --source-ref "refs/tags/$v" --signer-workflow olegiv/ocms-go/.github/workflows/release.yml &&
+  tar -xzf ocms-linux-amd64.tar.gz &&
+  ./ocms -version
 ```
 
 First run — scaffold a site and start it:
@@ -282,14 +288,20 @@ Available release archives:
 - `ocms-linux-arm64.tar.gz`
 - `ocms-darwin-arm64.tar.gz`
 
-Each release also ships `checksums.txt`, and every archive published after
-v0.28.0 carries a signed build-provenance attestation that ties it to the
-release workflow run, commit and tag. Verify a download before running it:
+Every archive published after v0.28.0 carries a signed build-provenance
+attestation that ties it to the release workflow run, commit and tag, which
+`gh attestation verify` checks: here against the latest release's tag, so an
+older genuine archive does not pass. Each release also ships
+`checksums.txt`, attested the same way from v0.34.0.
 
-```bash
-curl -LO https://github.com/olegiv/ocms-go/releases/latest/download/ocms-linux-amd64.tar.gz
-gh attestation verify ocms-linux-amd64.tar.gz --repo olegiv/ocms-go
-```
+From v0.34.0 every archive also contains `ocmsctl`, the deployment tool for
+Ubuntu servers with Plesk that run sites under systemd. It runs on your
+workstation, installs itself on the server and deploys the server's `ocms`,
+so a setup takes the archive for your workstation and the one for the
+server, from the same release (one archive, on a Linux workstation with the
+server's architecture):
+[From a release download](https://github.com/olegiv/ocms-go/blob/master/docs/deploy-ubuntu-plesk.md#from-a-release-download)
+shows how to verify them and set up a server.
 
 `go install` is not supported for the CMS binary because Go does not run the frontend asset pipeline before evaluating `//go:embed`.
 

@@ -11,13 +11,14 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/olegiv/ocms-go/internal/testutil/elfstub"
 )
 
 // TestRepairOfAJoinerKeepsItsRollback: a site joining from its own track
@@ -910,7 +911,7 @@ func TestBootstrapOpensWhatItCreates(t *testing.T) {
 		t.Fatalf("root before bootstrap: %v", err)
 	}
 	tool := filepath.Join(t.TempDir(), "appctl")
-	if err := os.WriteFile(tool, []byte("\x7fELFtool"), 0o600); err != nil {
+	if err := os.WriteFile(tool, elfstub.Linux("amd64", "tool"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ran := false
@@ -919,12 +920,11 @@ func TestBootstrapOpensWhatItCreates(t *testing.T) {
 			return fmt.Errorf("unexpected command: %s", c)
 		}
 		ran = true
-		sh := exec.CommandContext(ctx, "sh", "-c", c.Args[2])
-		sh.Stdin, sh.Stdout, sh.Stderr = c.Stdin, c.Stdout, c.Stderr
-		return sh.Run()
+		// The server test-runs the upload: here, a script that runs.
+		return runInstallLine(ctx, c, strings.NewReader("#!/bin/sh\nexit 0\n"))
 	}
 	old := syscall.Umask(0o077)
-	err := env.UpdateController(context.Background(), "root@server", tool, false)
+	err := env.UpdateController(context.Background(), "root@server", ToolInstall{Binary: tool, Arch: "amd64"}, false)
 	syscall.Umask(old)
 	if err != nil || !ran {
 		t.Fatalf("bootstrap: %v (line run: %v)", err, ran)

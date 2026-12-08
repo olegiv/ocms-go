@@ -8,6 +8,7 @@ import (
 	"debug/elf"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/olegiv/ocms-go/internal/sitectl"
+	"github.com/olegiv/ocms-go/internal/testutil/elfstub"
 )
 
 func TestTaggedModuleDeclarations(t *testing.T) {
@@ -35,21 +37,44 @@ func TestTaggedModuleDeclarations(t *testing.T) {
 func TestControllerUpdateDoesNotInitializeServer(t *testing.T) {
 	w := newWorld(t)
 	binary := filepath.Join(t.TempDir(), "ocmsctl-linux")
-	if err := os.WriteFile(binary, []byte("\x7fELFtool"), 0o600); err != nil {
+	if err := os.WriteFile(binary, elfstub.Linux("amd64", "tool"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var calls []string
 	w.local.Exec = func(_ context.Context, c sitectl.Cmd) error {
 		calls = append(calls, c.String())
+		if asked, err := answerVersion(c); asked {
+			return err
+		}
 		if c.Name != "ssh" || c.Stdin == nil {
 			return fmt.Errorf("unexpected command %s", c)
 		}
 		return nil
 	}
 	err := run(t.Context(), w.local, []string{"bootstrap", "root@server", "--tool-only", "--ctl", binary}, nil)
-	if err != nil || len(calls) != 1 {
+	if err != nil || len(afterVersionQuery(t, calls)) != 1 {
 		t.Fatalf("controller-only upgrade ran %v, error %v", calls, err)
 	}
+}
+
+// answerVersion answers the install's version query as an ocmsctl without
+// a release version does, and reports whether c was that query.
+func answerVersion(c sitectl.Cmd) (bool, error) {
+	if !strings.HasSuffix(c.String(), "/ocmsctl version") {
+		return false, nil
+	}
+	_, err := io.WriteString(c.Stdout, "ocmsctl (devel)\n")
+	return true, err
+}
+
+// afterVersionQuery checks that an install first asks the server's ocmsctl
+// for its version (the downgrade check) and returns the calls after it.
+func afterVersionQuery(t *testing.T, calls []string) []string {
+	t.Helper()
+	if len(calls) == 0 || !strings.HasSuffix(calls[0], "/ocmsctl version") {
+		t.Fatalf("the install did not ask the server's ocmsctl for its version first: %q", calls)
+	}
+	return calls[1:]
 }
 
 func TestVerifyModulesFromStrippedLinuxBinary(t *testing.T) {
@@ -222,17 +247,18 @@ func TestTaggedReleaseFollowsTheCheckout(t *testing.T) {
 func TestMigrateRunsOnTheServerItInstalls(t *testing.T) {
 	w := newWorld(t)
 	binary := filepath.Join(t.TempDir(), "ocmsctl-linux")
-	if err := os.WriteFile(binary, []byte("\x7fELFtool"), 0o600); err != nil {
+	if err := os.WriteFile(binary, elfstub.Linux("amd64", "tool"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var calls []string
 	w.local.Exec = func(_ context.Context, c sitectl.Cmd) error {
 		calls = append(calls, c.String())
-		return nil
+		_, err := answerVersion(c)
+		return err
 	}
 	err := run(t.Context(), w.local, []string{"migrate", "root@server", "--ctl", binary, "--pin", "tunisie_ru", "--require-module", "tunisie_ru:weather", "--plan"}, nil)
-	if err != nil || len(calls) != 2 || !strings.Contains(calls[0], "ocmsctl.new") ||
-		!strings.HasSuffix(calls[1], "/opt/bin/ocmsctl migrate --pin tunisie_ru --require-module tunisie_ru:weather --plan") {
+	if rest := afterVersionQuery(t, calls); err != nil || len(rest) != 2 || !strings.Contains(rest[0], "mktemp ") ||
+		!strings.HasSuffix(rest[1], "/opt/bin/ocmsctl migrate --pin tunisie_ru --require-module tunisie_ru:weather --plan") {
 		t.Fatalf("calls %q, error %v", calls, err)
 	}
 	if err := run(t.Context(), w.server, []string{"migrate", "--dry-run"}, nil); err == nil || !strings.Contains(err.Error(), "--plan") {
@@ -246,17 +272,18 @@ func TestMigrateRunsOnTheServerItInstalls(t *testing.T) {
 func TestLayoutRunsOnTheServerItInstalls(t *testing.T) {
 	w := newWorld(t)
 	binary := filepath.Join(t.TempDir(), "ocmsctl-linux")
-	if err := os.WriteFile(binary, []byte("\x7fELFtool"), 0o600); err != nil {
+	if err := os.WriteFile(binary, elfstub.Linux("amd64", "tool"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var calls []string
 	w.local.Exec = func(_ context.Context, c sitectl.Cmd) error {
 		calls = append(calls, c.String())
-		return nil
+		_, err := answerVersion(c)
+		return err
 	}
 	err := run(t.Context(), w.local, []string{"layout", "root@server", "shared", "--ctl", binary, "--pin", "tunisie_ru", "--shared-from", "it_digest", "--restart", "--plan"}, nil)
-	if err != nil || len(calls) != 2 || !strings.Contains(calls[0], "ocmsctl.new") ||
-		!strings.HasSuffix(calls[1], "/opt/bin/ocmsctl layout shared --pin tunisie_ru --shared-from it_digest --restart --plan") {
+	if rest := afterVersionQuery(t, calls); err != nil || len(rest) != 2 || !strings.Contains(rest[0], "mktemp ") ||
+		!strings.HasSuffix(rest[1], "/opt/bin/ocmsctl layout shared --pin tunisie_ru --shared-from it_digest --restart --plan") {
 		t.Fatalf("calls %q, error %v", calls, err)
 	}
 	if err := run(t.Context(), w.server, []string{"layout", "shared", "--dry-run"}, nil); err == nil || !strings.Contains(err.Error(), "--plan") {
@@ -267,8 +294,8 @@ func TestLayoutRunsOnTheServerItInstalls(t *testing.T) {
 	}
 	calls = nil
 	err = run(t.Context(), w.local, []string{"migrate", "root@server", "--ctl", binary, "--layout", "shared", "--shared-from", "tunisie_ru", "--require-module", "tunisie_ru:weather", "--restart"}, nil)
-	if err != nil || len(calls) != 2 ||
-		!strings.HasSuffix(calls[1], "/opt/bin/ocmsctl migrate --layout shared --shared-from tunisie_ru --require-module tunisie_ru:weather --restart") {
+	if rest := afterVersionQuery(t, calls); err != nil || len(rest) != 2 ||
+		!strings.HasSuffix(rest[1], "/opt/bin/ocmsctl migrate --layout shared --shared-from tunisie_ru --require-module tunisie_ru:weather --restart") {
 		t.Fatalf("migrate --layout: calls %q, error %v", calls, err)
 	}
 }
@@ -278,13 +305,14 @@ func TestLayoutRunsOnTheServerItInstalls(t *testing.T) {
 func TestRestartFalseAllowsNoRestart(t *testing.T) {
 	w := newWorld(t)
 	binary := filepath.Join(t.TempDir(), "ocmsctl-linux")
-	if err := os.WriteFile(binary, []byte("\x7fELFtool"), 0o600); err != nil {
+	if err := os.WriteFile(binary, elfstub.Linux("amd64", "tool"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var calls []string
 	w.local.Exec = func(_ context.Context, c sitectl.Cmd) error {
 		calls = append(calls, c.String())
-		return nil
+		_, err := answerVersion(c)
+		return err
 	}
 	for _, args := range [][]string{
 		{"layout", "root@server", "shared", "--restart=false"},
@@ -293,11 +321,11 @@ func TestRestartFalseAllowsNoRestart(t *testing.T) {
 		{"migrate", "root@server", "--layout", "shared", "--restart", "--restart=false"},
 	} {
 		calls = nil
-		if err := run(t.Context(), w.local, append(args, "--ctl", binary), nil); err != nil || len(calls) != 2 {
+		if err := run(t.Context(), w.local, append(args, "--ctl", binary), nil); err != nil || len(afterVersionQuery(t, calls)) != 2 {
 			t.Fatalf("%q: calls %q, error %v", args, calls, err)
 		}
-		if strings.Contains(calls[1], "--restart") {
-			t.Errorf("%q runs %q on the server", args, calls[1])
+		if strings.Contains(calls[2], "--restart") {
+			t.Errorf("%q runs %q on the server", args, calls[2])
 		}
 	}
 }

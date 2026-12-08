@@ -85,6 +85,7 @@ type DeployOpts struct {
 	Shared     bool     // restart every site on the shared file
 	Scoped     bool     // require a managed per-site release track
 	Binary     string   // Linux binary to upload
+	Arch       string   // server architecture (amd64, arm64): Binary must be built for it; required unless ThemesOnly
 	Build      []string // command that builds Binary; empty skips the build
 	Themes     bool     // also replace the named sites' themes with ThemesDir
 	ThemesOnly bool     // replace themes and restart, leave the binary alone
@@ -189,9 +190,26 @@ func (a *App) Deploy(ctx context.Context, o DeployOpts) error {
 		return r.ctl(ctx, archive, nil, append([]string{"_deploy-themes"}, targets...)...)
 	}
 
+	if err := checkServerArch(o.Arch); err != nil {
+		return err
+	}
 	if len(o.Build) > 0 {
 		if err := r.exec(ctx, "", nil, o.Build[0], o.Build[1:]...); err != nil {
 			return err
+		}
+	}
+	// Built or given, the binary is checked before the server is contacted
+	// (in a dry run, when it exists): a Linux build for o.Arch, and not a
+	// build of this tool (TestADeployRefusesABinaryForAnotherArchitecture,
+	// TestADeployRefusesTheToolAsTheApplication).
+	if _, statErr := os.Stat(o.Binary); !o.DryRun || statErr == nil {
+		if err := checkServerExecutable(o.Binary, o.Arch); err != nil {
+			return err
+		}
+		if a.ToolVersion != nil {
+			if _, err := a.ToolVersion(o.Binary); err == nil {
+				return fmt.Errorf("%s is a build of %s, not of the application: deploy the application binary (%s goes to bootstrap --ctl)", o.Binary, filepath.Base(a.ctl()), o.Binary)
+			}
 		}
 	}
 	sum, err := fileSHA256(o.Binary)
@@ -242,23 +260,23 @@ func fileSHA256(path string) (string, error) {
 // Bootstrap installs this tool on a server and prepares the server (Init).
 // It is the one place a shell line is sent, because the tool is not there
 // yet; the line is fixed and carries nothing but the tool's own path.
-func (a *App) Bootstrap(ctx context.Context, host, ctlBinary string, dryRun bool) error {
-	return a.bootstrap(ctx, host, ctlBinary, dryRun, false)
+func (a *App) Bootstrap(ctx context.Context, host string, t ToolInstall, dryRun bool) error {
+	return a.bootstrap(ctx, host, t, dryRun, false)
 }
 
 // MigrateServer installs this tool on a server the shell scripts set up and
 // runs its migrate there (Migrate) with args.
-func (a *App) MigrateServer(ctx context.Context, host, ctlBinary string, args []string, dryRun bool) error {
-	return a.installAndRun(ctx, host, ctlBinary, append([]string{"migrate"}, args...), dryRun)
+func (a *App) MigrateServer(ctx context.Context, host string, t ToolInstall, args []string, dryRun bool) error {
+	return a.installAndRun(ctx, host, t, append([]string{"migrate"}, args...), dryRun)
 }
 
 // LayoutServer installs this tool on a migrated server and runs its layout
 // there (Layout) with args.
-func (a *App) LayoutServer(ctx context.Context, host, ctlBinary string, args []string, dryRun bool) error {
-	return a.installAndRun(ctx, host, ctlBinary, append([]string{"layout"}, args...), dryRun)
+func (a *App) LayoutServer(ctx context.Context, host string, t ToolInstall, args []string, dryRun bool) error {
+	return a.installAndRun(ctx, host, t, append([]string{"layout"}, args...), dryRun)
 }
 
-func (a *App) installAndRun(ctx context.Context, host, ctlBinary string, args []string, dryRun bool) error {
+func (a *App) installAndRun(ctx context.Context, host string, t ToolInstall, args []string, dryRun bool) error {
 	r, err := a.remote(host, dryRun)
 	if err != nil {
 		return err
@@ -266,18 +284,26 @@ func (a *App) installAndRun(ctx context.Context, host, ctlBinary string, args []
 	if err := checkArgs(args...); err != nil {
 		return err
 	}
-	if err := a.bootstrap(ctx, host, ctlBinary, dryRun, true); err != nil {
+	if err := a.bootstrap(ctx, host, t, dryRun, true); err != nil {
 		return err
 	}
 	return r.ctl(ctx, "", nil, args...)
 }
 
 // UpdateController replaces the tool on an already configured server.
-func (a *App) UpdateController(ctx context.Context, host, ctlBinary string, dryRun bool) error {
-	return a.bootstrap(ctx, host, ctlBinary, dryRun, true)
+func (a *App) UpdateController(ctx context.Context, host string, t ToolInstall, dryRun bool) error {
+	return a.bootstrap(ctx, host, t, dryRun, true)
 }
 
-func (a *App) bootstrap(ctx context.Context, host, ctlBinary string, dryRun, toolOnly bool) error {
+// bootstrap checks t before it uploads anything, in a dry run too: the
+// file is a Linux build for t.Arch, without contacting the server
+// (TestABootstrapRefusesAToolTheServerCannotRun); then it is a build of
+// this tool, and the server's tool is no newer unless allowed, which asks
+// the server (TestABootstrapRefusesADowngrade). The server stages the
+// upload under a name of its own and test-runs it before replacing its
+// tool, so a build it cannot run never replaces one that works
+// (TestAToolTheServerCannotRunReplacesNothing).
+func (a *App) bootstrap(ctx context.Context, host string, t ToolInstall, dryRun, toolOnly bool) error {
 	r, err := a.remote(host, dryRun)
 	if err != nil {
 		return err
@@ -285,14 +311,22 @@ func (a *App) bootstrap(ctx context.Context, host, ctlBinary string, dryRun, too
 	if err := checkArgs(a.ctl()); err != nil {
 		return err
 	}
-	if head, err := readHead(ctlBinary, 4); !dryRun && (err != nil || !bytes.Equal(head, []byte("\x7fELF"))) {
-		return fmt.Errorf("%s is not a Linux executable (build it with GOOS=linux)", ctlBinary)
+	if err := checkServerExecutable(t.Binary, t.Arch); err != nil {
+		return err
+	}
+	installed, err := a.checkToolInstall(ctx, host, t, dryRun)
+	if err != nil {
+		return err
 	}
 	// umask 022: the root and bin/ it creates are on every site's launch
 	// path, whatever root's own umask.
-	script := fmt.Sprintf("set -e; umask 022; mkdir -p %[1]s; cat > %[2]s.new; chmod 755 %[2]s.new; mv -f %[2]s.new %[2]s", a.binDir(), a.ctl())
-	if err := r.exec(ctx, ctlBinary, nil, "ssh", "-C", host, script); err != nil {
+	script := fmt.Sprintf(`set -e; umask 022; mkdir -p %[1]s; t=$(mktemp %[1]s/.%[3]s.XXXXXX); trap 'rm -f "$t"' EXIT; cat > "$t"; chmod 755 "$t"; "$t" help >/dev/null || { echo "the uploaded %[3]s does not run on this server" >&2; exit 1; }; mv -f "$t" %[2]s`,
+		a.binDir(), a.ctl(), filepath.Base(a.ctl()))
+	if err := r.exec(ctx, t.Binary, nil, "ssh", "-C", host, script); err != nil {
 		return err
+	}
+	if installed != "" {
+		a.logf("%s", installed)
 	}
 	if toolOnly {
 		return nil

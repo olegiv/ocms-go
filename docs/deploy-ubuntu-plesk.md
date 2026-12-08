@@ -175,7 +175,8 @@ Each site listens on its own loopback port (8081, 8082, ...).
 
 ## First-time server setup
 
-From a checkout of oCMS, with root ssh access to the server:
+From a checkout of oCMS, with root ssh access to the server (without a
+checkout, see [From a release download](#from-a-release-download)):
 
 ```bash
 make server-setup HOST=root@server.example.com
@@ -205,6 +206,85 @@ make deploy HOST=root@server.example.com SITES=--all RELEASE=local
 ```
 
 With an empty registry this installs `/opt/ocms/bin/ocms` without starting any units.
+
+### From a release download
+
+Release archives from v0.34.0 hold `ocms` and `ocmsctl` for their platform,
+so a server can be set up and deployed without a checkout. That takes two
+archives from the same release: one for your workstation (Linux, or macOS on
+Apple silicon; there is none for Intel Macs or Windows) and one for the
+server's architecture (`uname -m`: `x86_64` is `linux-amd64`, `aarch64` is
+`linux-arm64`). Download them with `curl` or `gh release download` (a
+browser marks them for macOS Gatekeeper), verify each, and extract each into
+a new directory. The block stops at the first failure:
+
+```bash
+v=v0.34.0
+(
+  set -eu
+  for a in ocms-darwin-arm64 ocms-linux-amd64; do
+    curl -fLO "https://github.com/olegiv/ocms-go/releases/download/$v/$a.tar.gz"
+    gh attestation verify "$a.tar.gz" --repo olegiv/ocms-go \
+      --source-ref "refs/tags/$v" \
+      --signer-workflow olegiv/ocms-go/.github/workflows/release.yml
+  done
+  mkdir "workstation-$v" "server-$v"
+  tar -xzf ocms-darwin-arm64.tar.gz -C "workstation-$v"
+  tar -xzf ocms-linux-amd64.tar.gz -C "server-$v"
+)
+```
+
+`gh attestation verify` checks that the archive was built by this
+repository's release workflow from that tag. It verifies the archive, not
+the files in it, so it runs before they are extracted. Then set up the
+server with the workstation's `ocmsctl` and the server's files:
+
+```bash
+w=workstation-$v s=server-$v
+"$w/ocmsctl" bootstrap root@server.example.com --ctl "$s/ocmsctl" &&
+  "$w/ocmsctl" deploy root@server.example.com --all --no-build --binary "$s/ocms"
+```
+
+`bootstrap` is what `make server-setup` runs, and the `deploy` installs the
+CMS binary on the fresh server, as `make deploy ... RELEASE=local` does
+above; it runs only when `bootstrap` worked. `bootstrap` installs only a
+build of ocmsctl: the server test-runs the upload before it replaces its
+tool, so a build it cannot run never replaces one that works. A deploy
+refuses ocmsctl as `--binary`. For an ARM server, take `ocms-linux-arm64`
+and add `--arch arm64` to both commands: ocmsctl refuses a file not built
+for `--arch` (default `amd64`), and the server refuses one built for
+another architecture. On a Linux workstation with the server's
+architecture, one archive serves both: use its `ocmsctl` and `ocms` for
+`--ctl` and `--binary`.
+
+On a server the shell scripts set up, run `migrate` with the same `--ctl`
+(and `--arch`) instead of `bootstrap`, which is what `make server-migrate`
+runs, and leave out that deploy: after a migration, deploy as the next
+paragraph does.
+
+To update, download and verify the new release's two archives the same way,
+run `bootstrap` with its `ocmsctl` first (a deploy refuses a server whose
+ocmsctl speaks another protocol), then deploy its `ocms` with
+`--no-build --binary` as under [Deploying](#deploying): to every site on the
+shared file (`--shared-sites`, or `--all` while every site is on it), or to
+one site on its own track by name, when the release carries the modules
+that site requires.
+
+`bootstrap`, `migrate` and `layout` refuse to replace a newer `ocmsctl`, or a
+release with a build that has no release version, unless `--allow-downgrade`
+(`SETUP_OPTS=--allow-downgrade` for `make server-setup`). `ocmsctl version`
+prints the version Go recorded in a build: a release's tag, or for a build
+from a checkout a version after the last tag it contains. A build of master
+made after a release therefore counts as newer than that release, and going
+back to the release takes `--allow-downgrade`. Installs are not coordinated:
+run one at a time.
+
+ocmsctl from a release download does not build: `--release` and a deploy
+without `--no-build` need a checkout, and theme deploys upload the themes of
+the site checkout in the working directory. `pull` writes into the working
+directory, where its configuration says (see
+[Copying production to development](#copying-production-to-development)):
+run it in the checkout the snapshot is for.
 
 ## Adding a site
 
@@ -342,7 +422,7 @@ ocmsctl deploy root@server example_com --dry-run       # print the commands only
 ```
 
 To deploy a published release instead of a local build, download and verify it
-(`gh attestation verify <archive> --repo olegiv/ocms-go`), then use
+as [From a release download](#from-a-release-download) shows, then use
 `--no-build --binary <file>`. Or build the tag: `--release vX.Y.Z` (from the
 core checkout, `make deploy ... RELEASE=vX.Y.Z`) builds that exact tag in a
 temporary directory, for every site on the shared file (`--shared-sites`) or

@@ -58,13 +58,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     needs: validate
-    # id-token and attestations let this job sign build provenance for the
-    # release archives with Sigstore (the public-good instance, as the
-    # repository is public); nothing else here needs more than read access.
+    # This job runs npm and Go build code, so it cannot sign: the attest job
+    # holds id-token and attestations and runs no package manager.
     permissions:
       contents: read
-      id-token: write
-      attestations: write
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -134,9 +131,22 @@ jobs:
           build_time="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
           ldflags="-s -w -X main.appVersion=${version} -X main.appGitCommit=${git_commit} -X main.appBuildTime=${build_time}"
 
-          mkdir -p release build/release
+          mkdir -p release build/release build/check
 
-          while read -r goos goarch archive; do
+          # The targets, read once: the builds and the archive-set check
+          # below both come from this list.
+          mapfile -t targets <<'TARGETS'
+          linux amd64 ocms-linux-amd64
+          linux arm64 ocms-linux-arm64
+          darwin arm64 ocms-darwin-arm64
+          TARGETS
+          want=""
+          for target in "${targets[@]}"; do
+            want="${want}${target##* }.tar.gz "
+          done
+
+          for target in "${targets[@]}"; do
+            read -r goos goarch archive <<<"${target}"
             workdir="build/release/${archive}"
             mkdir -p "${workdir}"
 
@@ -146,22 +156,52 @@ jobs:
               -o "${workdir}/ocms" \
               ./cmd/ocms
 
+            # ocmsctl deploys a release download without a checkout:
+            # docs/deploy-ubuntu-plesk.md, "From a release download". Its
+            # version is the one Go records from the tag (ocmsctl version),
+            # which the check below requires.
+            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build \
+              -ldflags="-s -w" \
+              -trimpath \
+              -o "${workdir}/ocmsctl" \
+              ./cmd/ocmsctl
+
             cp LICENSE README.md "${workdir}/"
-            tar -C "${workdir}" -czf "release/${archive}.tar.gz" ocms LICENSE README.md
-          done <<'TARGETS'
-          linux amd64 ocms-linux-amd64
-          linux arm64 ocms-linux-arm64
-          darwin arm64 ocms-darwin-arm64
-          TARGETS
+            tar -C "${workdir}" -czf "release/${archive}.tar.gz" ocms ocmsctl LICENSE README.md
 
-          (cd release && sha256sum *.tar.gz > checksums.txt)
+            # Each archive holds exactly these files, and each binary is the
+            # right program, built from this tag for the target's platform
+            # (TestReleaseArchivesShipOcmsctl).
+            listed="$(tar -tzf "release/${archive}.tar.gz" | LC_ALL=C sort | tr '\n' ' ')"
+            if [ "${listed}" != "LICENSE README.md ocms ocmsctl " ]; then
+              echo "::error::release/${archive}.tar.gz holds: ${listed}"
+              exit 1
+            fi
+            mkdir "build/check/${archive}"
+            tar -xzf "release/${archive}.tar.gz" -C "build/check/${archive}"
+            for bin in ocms ocmsctl; do
+              meta="$(go version -m "build/check/${archive}/${bin}")"
+              for line in "$(printf '\tpath\tgithub.com/olegiv/ocms-go/cmd/%s' "${bin}")" \
+                "$(printf '\tmod\tgithub.com/olegiv/ocms-go\t%s\t' "${version}")" \
+                "$(printf '\tbuild\tGOOS=%s' "${goos}")" \
+                "$(printf '\tbuild\tGOARCH=%s' "${goarch}")"; do
+                if ! grep -qxF -- "${line}" <<<"${meta}"; then
+                  echo "::error::${archive}: ${bin} lacks [${line//$'\t'/ }]"
+                  exit 1
+                fi
+              done
+            done
+          done
 
-      # Provenance ties each archive to this workflow run, commit and tag.
-      # Verify a download with: gh attestation verify <archive> --repo olegiv/ocms-go
-      - name: Attest release archives
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: release/*.tar.gz
+          # Exactly the targets' archives, no more and no fewer.
+          found="$(cd release && ls -1 -- *.tar.gz | LC_ALL=C sort | tr '\n' ' ')"
+          want="$(printf '%s\n' ${want} | LC_ALL=C sort | tr '\n' ' ')"
+          if [ "${found}" != "${want}" ]; then
+            echo "::error::release/ holds ${found}, expected ${want}"
+            exit 1
+          fi
+
+          (cd release && sha256sum -- *.tar.gz > checksums.txt)
 
       - name: Prepare release notes
         run: |
@@ -191,9 +231,52 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  publish:
+  # Provenance ties each archive, and the checksums, to this workflow run,
+  # commit and tag. Only this job can sign, and it runs no package manager or
+  # build code: it downloads what build produced, checks it against the
+  # checksums and attests it. Verify a download with gh attestation verify
+  # (docs/deploy-ubuntu-plesk.md, "From a release download").
+  attest:
     runs-on: ubuntu-latest
     needs: build
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download release assets
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-assets
+          path: release
+
+      - name: Check the archives against their checksums
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum --check --strict checksums.txt
+          want="ocms-darwin-arm64.tar.gz ocms-linux-amd64.tar.gz ocms-linux-arm64.tar.gz "
+          listed="$(awk '{print $2}' checksums.txt | LC_ALL=C sort | tr '\n' ' ')"
+          present="$(ls -1 -- *.tar.gz | LC_ALL=C sort | tr '\n' ' ')"
+          if [ "${listed}" != "${want}" ] || [ "${present}" != "${want}" ]; then
+            echo "::error::checksums.txt lists ${listed}and release/ holds ${present}; expected ${want}"
+            exit 1
+          fi
+
+      - name: Attest release archives
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*.tar.gz
+
+      - name: Attest release checksums
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/checksums.txt
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: attest
     permissions:
       contents: write
 
@@ -211,15 +294,27 @@ jobs:
         run: |
           set -euo pipefail
 
+          # What attest checked and signed is what goes out.
+          (cd release && sha256sum --check --strict checksums.txt)
+
           title="$(cat release/title.txt)"
           if [ -z "$title" ]; then
             echo "::error::release/title.txt is empty."
             exit 1
           fi
 
+          # A release that exists (made by hand, or left by a run that
+          # failed while uploading) keeps its assets: attested files are
+          # never overwritten. Recovery: delete the release, keeping the tag
+          # (gh release delete <tag>), then re-run this workflow.
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" release/*.tar.gz release/checksums.txt --clobber
-            gh release edit "${GITHUB_REF_NAME}" --title "$title" --notes-file release/notes.md
+            assets="$(gh release view "${GITHUB_REF_NAME}" --json assets --jq '.assets | length')"
+            if [ "${assets}" != 0 ]; then
+              echo "::error::release ${GITHUB_REF_NAME} already has ${assets} assets: delete it (gh release delete ${GITHUB_REF_NAME}), then re-run this workflow"
+              exit 1
+            fi
+            gh release upload "${GITHUB_REF_NAME}" release/*.tar.gz release/checksums.txt
+            gh release edit "${GITHUB_REF_NAME}" --title "$title" --notes-file release/notes.md --draft=false
           else
             gh release create "${GITHUB_REF_NAME}" release/*.tar.gz release/checksums.txt \
               --verify-tag \
