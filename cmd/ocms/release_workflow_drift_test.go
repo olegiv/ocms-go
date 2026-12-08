@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,9 +18,13 @@ import (
 
 // workflowFile is the part of a GitHub Actions workflow these tests read.
 type workflowFile struct {
-	Jobs map[string]struct {
+	// Permissions is the workflow's own, which jobs without theirs inherit.
+	Permissions any `yaml:"permissions"`
+	Jobs        map[string]struct {
 		// Permissions is a scope map or a shorthand such as "read-all".
 		Permissions any `yaml:"permissions"`
+		Needs       any `yaml:"needs"` // a job name or a list of them
+		If          any `yaml:"if"`
 		Steps       []struct {
 			Name            string            `yaml:"name"`
 			Uses            string            `yaml:"uses"`
@@ -106,57 +111,296 @@ func TestReleaseVersionPolicy(t *testing.T) {
 	}
 }
 
-// TestReleaseArchivesAreAttested fails when the release workflow stops
-// signing build provenance for the archives it publishes, or loses the
-// permissions that signing needs.
-//
-// Release archives used to ship with checksums.txt only, which proves
-// integrity against the release page but not where the archive was built
-// (security audit 2026-10-17, I-9). The attestation lets a user check an
-// archive with `gh attestation verify <archive> --repo olegiv/ocms-go`.
-//
-// Bug state: delete the "Attest release archives" step and this fails.
+// canSign reports whether permissions (a scope map, or a shorthand such as
+// "write-all") let a job request an OIDC token or write attestations.
+func canSign(perms any) bool {
+	switch p := perms.(type) {
+	case string:
+		return p == "write-all"
+	case map[string]any:
+		return p["id-token"] == "write" || p["attestations"] == "write"
+	}
+	return false
+}
+
+// TestReleaseArchivesAreAttested: only the attest job can sign, and nothing
+// above it grants signing to every job. It needs build and runs only the
+// artifact download, the check of the archives against checksums.txt
+// (exactly the README's archives, listed and present) and unconditional
+// attestations of the archives and checksums.txt. publish waits for it,
+// checks the checksums again before uploading what was attested, never over
+// assets a release already has, and publishes a draft.
 func TestReleaseArchivesAreAttested(t *testing.T) {
 	wf := readWorkflow(t, "release.yml")
-	build, ok := wf.Jobs["build"]
-	if !ok {
-		t.Fatal("release.yml has no build job")
+	if canSign(wf.Permissions) {
+		t.Errorf("the workflow's own permissions %v let every job sign", wf.Permissions)
 	}
-	perms, _ := build.Permissions.(map[string]any)
-	for _, perm := range []string{"id-token", "attestations"} {
-		if perms[perm] != "write" {
-			t.Errorf("build job permission %s = %v, want write", perm, perms[perm])
+	for name, job := range wf.Jobs {
+		if signs := canSign(job.Permissions); signs != (name == "attest") {
+			t.Errorf("job %s can sign: %v; only the attest job may", name, signs)
+		}
+	}
+	attest, ok := wf.Jobs["attest"]
+	if !ok {
+		t.Fatal("release.yml has no attest job")
+	}
+	if attest.If != nil || !slices.Equal(jobNeeds(attest.Needs), []string{"build"}) {
+		t.Errorf("attest runs on condition %v after %v; want unconditionally after [build]", attest.If, jobNeeds(attest.Needs))
+	}
+	archives := readmeArchives(t)
+	slices.Sort(archives)
+	check := []string{
+		"set -euo pipefail",
+		"cd release",
+		"sha256sum --check --strict checksums.txt",
+		`want="` + strings.Join(archives, " ") + ` "`,
+		`listed="$(awk '{print $2}' checksums.txt | LC_ALL=C sort | tr '\n' ' ')"`,
+		`present="$(ls -1 -- *.tar.gz | LC_ALL=C sort | tr '\n' ' ')"`,
+		`if [ "${listed}" != "${want}" ] || [ "${present}" != "${want}" ]; then`,
+		`echo "::error::checksums.txt lists ${listed}and release/ holds ${present}; expected ${want}"`,
+		"exit 1",
+		"fi",
+	}
+	attested := map[string]bool{}
+	checked := false
+	for _, step := range attest.Steps {
+		if step.If != nil || step.ContinueOnError != nil {
+			t.Errorf("attest's step %q is conditional or may fail without failing the job", step.Name)
+		}
+		switch {
+		case strings.HasPrefix(step.Uses, "actions/download-artifact@"):
+			if step.With["name"] != "release-assets" || step.With["path"] != "release" {
+				t.Errorf("attest downloads %v, want release-assets into release", step.With)
+			}
+		case step.Uses == "" && step.Name == "Check the archives against their checksums":
+			if got := shellCommands(step.Run); !slices.Equal(got, check) {
+				t.Errorf("attest's check runs %q, want %q", got, check)
+			}
+			checked = true
+		case strings.HasPrefix(step.Uses, "actions/attest-build-provenance@"):
+			if !checked {
+				t.Error("attest signs before it checks the archives against checksums.txt")
+			}
+			attested[step.With["subject-path"]] = true
+		default:
+			t.Errorf("attest runs %q %q: only the download, the check and attestations", step.Uses, step.Run)
+		}
+	}
+	for _, subject := range []string{"release/*.tar.gz", "release/checksums.txt"} {
+		if !attested[subject] {
+			t.Errorf("attest does not attest %s", subject)
 		}
 	}
 
-	attested := ""
-	builtBeforeAttest := false
-	for _, step := range build.Steps {
-		if strings.HasPrefix(step.Uses, "actions/attest-build-provenance@") {
-			attested = step.With["subject-path"]
+	publish := wf.Jobs["publish"]
+	if !slices.Contains(jobNeeds(publish.Needs), "attest") {
+		t.Errorf("publish needs %v: it must wait for the attestations", jobNeeds(publish.Needs))
+	}
+	var commands []string
+	for _, step := range publish.Steps {
+		commands = append(commands, shellCommands(step.Run)...)
+	}
+	verify := slices.Index(commands, "(cd release && sha256sum --check --strict checksums.txt)")
+	sends := slices.IndexFunc(commands, func(c string) bool {
+		return strings.HasPrefix(c, "gh release upload ") || strings.HasPrefix(c, "gh release create ")
+	})
+	if verify < 0 || sends < verify {
+		t.Error("publish uploads before it checks the archives against checksums.txt")
+	}
+	for _, c := range commands {
+		if strings.Contains(c, "--clobber") {
+			t.Error("publish replaces existing release assets (--clobber)")
+		}
+		if strings.HasPrefix(c, "gh release ") && strings.Contains(c, " release/*.tar.gz") && !strings.Contains(c, "release/*.tar.gz release/checksums.txt") {
+			t.Errorf("publish uploads the archives without checksums.txt: %s", c)
+		}
+	}
+	for _, want := range []string{
+		`assets="$(gh release view "${GITHUB_REF_NAME}" --json assets --jq '.assets | length')"`,
+		`gh release edit "${GITHUB_REF_NAME}" --title "$title" --notes-file release/notes.md --draft=false`,
+	} {
+		if !slices.Contains(commands, want) {
+			t.Errorf("publish lost %s", want)
+		}
+	}
+}
+
+// TestReleaseArchivesShipOcmsctl: the build step's targets are the archives
+// the README lists, read once into an array that also gives the expected
+// archive set before anything is built. Each archive gets ocms and ocmsctl
+// built for its platform, and each finished archive is checked before
+// checksumming: exactly LICENSE, README.md, ocms and ocmsctl, each binary
+// the right package, built from the tag (its module version) for the
+// target. A release download then deploys without a checkout and its
+// ocmsctl knows its version (docs/deploy-ubuntu-plesk.md, "From a release
+// download"). Bug state: drop ocmsctl from the builds or the tar list (a
+// comment does not count), build it for the runner, drop or skip a target,
+// or weaken a check so it no longer fails the step, and this fails.
+func TestReleaseArchivesShipOcmsctl(t *testing.T) {
+	wf := readWorkflow(t, "release.yml")
+	var run string
+	for _, step := range wf.Jobs["build"].Steps {
+		if step.Name == "Build release archives" {
+			if step.If != nil || step.ContinueOnError != nil {
+				t.Error("the archive step is conditional or may fail without failing the job")
+			}
+			run = step.Run
+		}
+	}
+	if run == "" {
+		t.Fatal(`the build job has no "Build release archives" step`)
+	}
+	commands := shellCommands(run)
+	if len(commands) == 0 || commands[0] != "set -euo pipefail" {
+		t.Error("the archive step does not start with set -euo pipefail")
+	}
+
+	start := slices.Index(commands, "mapfile -t targets <<'TARGETS'")
+	end := -1
+	if start >= 0 {
+		end = slices.Index(commands[start:], "TARGETS")
+	}
+	if start < 0 || end < 0 {
+		t.Fatal("the archive step does not read its targets into an array")
+	}
+	var targets []string
+	for _, c := range commands[start+1 : start+end] {
+		if f := strings.Fields(c); len(f) == 3 {
+			targets = append(targets, f[2]+".tar.gz")
+		}
+	}
+	listed := readmeArchives(t)
+	slices.Sort(targets)
+	slices.Sort(listed)
+	if !slices.Equal(targets, listed) {
+		t.Errorf("the release builds %v, the README lists %v", targets, listed)
+	}
+	expected := slices.Index(commands, `want="${want}${target##* }.tar.gz "`)
+	builds := slices.Index(commands, `read -r goos goarch archive <<<"${target}"`)
+	if expected < start || builds < 0 || builds < expected {
+		t.Error("the expected archive set does not come from the target list before the builds")
+	}
+
+	for _, binary := range []string{"ocms", "ocmsctl"} {
+		if !slices.ContainsFunc(commands, func(c string) bool { return isTargetBuild(c, binary) }) {
+			t.Errorf("no go build of ./cmd/%s into ${workdir}/%s for each target's GOOS/GOARCH", binary, binary)
+		}
+	}
+	packed := slices.ContainsFunc(commands, func(c string) bool {
+		f := shellFields(c)
+		i := slices.Index(f, "-czf")
+		return len(f) > 0 && f[0] == "tar" && i >= 0 && i+1 < len(f) && f[i+1] == "release/${archive}.tar.gz" &&
+			slices.Contains(f[i+2:], "ocms") && slices.Contains(f[i+2:], "ocmsctl")
+	})
+	if !packed {
+		t.Error("no tar command packs ocms and ocmsctl into release/${archive}.tar.gz")
+	}
+	for _, want := range []string{
+		`version="${GITHUB_REF_NAME}"`,
+		`listed="$(tar -tzf "release/${archive}.tar.gz" | LC_ALL=C sort | tr '\n' ' ')"`,
+		`meta="$(go version -m "build/check/${archive}/${bin}")"`,
+		`for line in "$(printf '\tpath\tgithub.com/olegiv/ocms-go/cmd/%s' "${bin}")" "$(printf '\tmod\tgithub.com/olegiv/ocms-go\t%s\t' "${version}")" "$(printf '\tbuild\tGOOS=%s' "${goos}")" "$(printf '\tbuild\tGOARCH=%s' "${goarch}")"; do`,
+	} {
+		if !slices.Contains(commands, want) {
+			t.Errorf("the archive step lost %s", want)
+		}
+	}
+	// Each check fails the step: an ::error:: line, then exit 1.
+	for _, check := range []string{
+		`if [ "${listed}" != "LICENSE README.md ocms ocmsctl " ]; then`,
+		`if ! grep -qxF -- "${line}" <<<"${meta}"; then`,
+		`if [ "${found}" != "${want}" ]; then`,
+	} {
+		i := slices.Index(commands, check)
+		if i < 0 || i+2 >= len(commands) || !strings.HasPrefix(commands[i+1], `echo "::error::`) || commands[i+2] != "exit 1" {
+			t.Errorf("the archive step's check %s no longer fails the step", check)
+		}
+	}
+	if last := commands[len(commands)-1]; last != "(cd release && sha256sum -- *.tar.gz > checksums.txt)" {
+		t.Errorf("the checksums are not the step's last command, after the checks: %q", last)
+	}
+}
+
+// isTargetBuild reports whether c builds ./cmd/<binary> into
+// ${workdir}/<binary> with CGO off for the loop's GOOS and GOARCH.
+func isTargetBuild(c, binary string) bool {
+	f := shellFields(c)
+	env := map[string]string{}
+	i := 0
+	for ; i < len(f) && strings.Contains(f[i], "="); i++ {
+		k, v, _ := strings.Cut(f[i], "=")
+		env[k] = v
+	}
+	if i+1 >= len(f) || f[i] != "go" || f[i+1] != "build" || f[len(f)-1] != "./cmd/"+binary {
+		return false
+	}
+	out := slices.Index(f, "-o")
+	return out >= 0 && out+1 < len(f) && f[out+1] == "${workdir}/"+binary &&
+		env["CGO_ENABLED"] == "0" && env["GOOS"] == "${goos}" && env["GOARCH"] == "${goarch}"
+}
+
+// shellCommands splits a run script into commands: continued lines joined,
+// whitespace collapsed, blank lines and comment lines dropped.
+func shellCommands(script string) []string {
+	var commands []string
+	for line := range strings.SplitSeq(strings.ReplaceAll(script, "\\\n", " "), "\n") {
+		if line = strings.Join(strings.Fields(line), " "); line != "" && !strings.HasPrefix(line, "#") {
+			commands = append(commands, line)
+		}
+	}
+	return commands
+}
+
+// shellFields splits a command into words without double quotes, up to a
+// comment.
+func shellFields(c string) []string {
+	var fields []string
+	for _, f := range strings.Fields(c) {
+		if strings.HasPrefix(f, "#") {
 			break
 		}
-		if strings.Contains(step.Run, `tar -C "${workdir}" -czf "release/${archive}.tar.gz"`) {
-			builtBeforeAttest = true
-		}
+		fields = append(fields, strings.ReplaceAll(f, `"`, ""))
 	}
-	if attested == "" {
-		t.Fatal("build job has no actions/attest-build-provenance step with a subject-path")
-	}
-	if !builtBeforeAttest {
-		t.Error("the attestation runs before the release archives are built")
-	}
+	return fields
+}
 
-	// The archives attested must be the archives published.
-	published := false
-	for _, step := range wf.Jobs["publish"].Steps {
-		if strings.Contains(step.Run, attested) {
-			published = true
+// readmeArchives returns the archives the README's install section lists.
+func readmeArchives(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, ok := strings.Cut(string(data), "Available release archives:\n")
+	if !ok {
+		t.Fatal(`README.md has no "Available release archives:" list`)
+	}
+	var archives []string
+	for line := range strings.SplitSeq(strings.TrimLeft(list, "\n"), "\n") {
+		name, ok := strings.CutPrefix(line, "- `")
+		if !ok {
+			break
 		}
+		archives = append(archives, strings.TrimSuffix(name, "`"))
 	}
-	if !published {
-		t.Errorf("publish job does not upload the attested archives %q", attested)
+	return archives
+}
+
+// jobNeeds returns a job's needs, given as a name or a list.
+func jobNeeds(needs any) []string {
+	switch v := needs.(type) {
+	case string:
+		return []string{v}
+	case []any:
+		var names []string
+		for _, n := range v {
+			if s, ok := n.(string); ok {
+				names = append(names, s)
+			}
+		}
+		return names
 	}
+	return nil
 }
 
 // TestReleaseNotesAreUnwrapped fails when the release workflow publishes

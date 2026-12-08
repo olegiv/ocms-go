@@ -249,6 +249,11 @@ func (a *App) receive(r io.Reader, wantSHA string) (path, sum string, err error)
 	if head, headErr := readHead(tmp.Name(), 4); headErr != nil || !bytes.Equal(head, []byte("\x7fELF")) {
 		return "", "", errors.New("upload is not a Linux executable: nothing installed")
 	}
+	if a.ServerArch != "" {
+		if err := checkServerExecutable(tmp.Name(), a.ServerArch); err != nil {
+			return "", "", fmt.Errorf("upload refused: %w: nothing installed", err)
+		}
+	}
 	if err := os.Chmod(tmp.Name(), 0o755); err != nil {
 		return "", "", err
 	}

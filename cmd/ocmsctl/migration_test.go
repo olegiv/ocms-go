@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/olegiv/ocms-go/internal/sitectl"
+	"github.com/olegiv/ocms-go/internal/testutil/elfstub"
 )
 
 func TestDeploymentMakeTargetsUseGoCLI(t *testing.T) {
@@ -36,7 +37,7 @@ func TestDeploymentMakeTargetsUseGoCLI(t *testing.T) {
 				buildDir := "custom build"
 				cmd := exec.Command(makeBin, "-n", "-f", filepath.Join(root, file), "SITE_DIR="+site, "CORE_DIR="+root,
 					"BUILD_DIR="+buildDir, "BINARY_NAME=custom-ocms", "VERSION=test", "GIT_COMMIT=test", "BUILD_TIME=test",
-					"HOST=root@server", "SITES=example_com", "SITE=example_com", "DEPLOY_HOST=root@server", "DEPLOY_SITES=example_com", "SERVER_ARCH=arm64", "RELEASE=local", command)
+					"HOST=root@server", "SITES=example_com", "SITE=example_com", "DEPLOY_HOST=root@server", "DEPLOY_SITES=example_com", "SERVER_ARCH=arm64", "RELEASE=local", "SETUP_OPTS=--allow-downgrade", command)
 				cmd.Dir = site
 				out, err := cmd.CombinedOutput()
 				if command == "deploy-binary" {
@@ -79,6 +80,9 @@ func TestDeploymentMakeTargetsUseGoCLI(t *testing.T) {
 					if !strings.Contains(string(out), "-o "+want) || !strings.Contains(string(out), "--ctl "+want) {
 						t.Fatalf("want bootstrap to upload the built tool %s: %s", want, out)
 					}
+					if !strings.Contains(string(out), "--ctl "+want+" --allow-downgrade") {
+						t.Fatalf("SETUP_OPTS does not reach bootstrap: %s", out)
+					}
 				}
 				// A site's deploy and pull get its paths as make resolved
 				// them, and no env file: this site has none, and neither
@@ -102,7 +106,7 @@ func TestBootstrapInstallsGoToolAndServerConfiguration(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
-			payload := []byte("\x7fELFfixture-tool")
+			payload := elfstub.Linux("arm64", "fixture-tool")
 			binary := filepath.Join(t.TempDir(), "ocmsctl-linux-arm64")
 			if err := os.WriteFile(binary, payload, 0600); err != nil {
 				t.Fatal(err)

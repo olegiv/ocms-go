@@ -182,9 +182,10 @@ deploy: build-ctl
 		$(if $(filter local,$(strip $(RELEASE))),$(deploy_local_binary),$(if $(strip $(RELEASE)),--release "$(RELEASE)" $(foreach dir,$(MODULES_FROM),--modules-from "$(dir)"),$(if $(filter --themes-only,$(DEPLOY_OPTS)),$(deploy_local_binary),$(error $(deploy_needs_release))))) $(DEPLOY_OPTS)
 
 # Install or update ocmsctl on a server and prepare it (unit, cron, logrotate).
-# Usage: make server-setup HOST=root@server.example.com
+# It refuses to replace a newer ocmsctl unless SETUP_OPTS=--allow-downgrade.
+# Usage: make server-setup HOST=root@server.example.com [SETUP_OPTS="--tool-only --allow-downgrade"]
 server-setup: build-ctl
-	"$(BUILD_DIR)/ocmsctl" bootstrap $(HOST) --arch $(SERVER_ARCH) --ctl "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)"
+	"$(BUILD_DIR)/ocmsctl" bootstrap $(HOST) --arch $(SERVER_ARCH) --ctl "$(BUILD_DIR)/ocmsctl-linux-$(SERVER_ARCH)" $(SETUP_OPTS)
 
 # Move a server the shell scripts set up onto ocmsctl; the adoption restarts
 # nothing. LAYOUT=separate|shared then moves it to that layout (see

@@ -82,7 +82,18 @@ type App struct {
 	// a copy there (a release without in-process copies); ErrCopyServiceDown,
 	// that one served copies before and none answered now. nil: no
 	// application copies itself.
-	CopyRunning   func(ctx context.Context, db string, w io.Writer) error
+	CopyRunning func(ctx context.Context, db string, w io.Writer) error
+	// ToolVersion reads the version a build of this tool carries, without
+	// running it, and fails for a file that is not a build of this tool.
+	// Bootstrap, migrate and layout install only such a build, first asking
+	// the server's tool for its version (refusing an older build unless
+	// allowed, and stopping when the server does not answer); a deploy
+	// refuses one as the application. nil: none of this is checked.
+	ToolVersion func(binary string) (string, error)
+	// ServerArch is the Go architecture this server runs (runtime.GOARCH in
+	// production): an install refuses a binary built for another one before
+	// it switches anything. Empty: not checked.
+	ServerArch    string
 	VerifyModules func(binary string, required []string) error // inspects a binary without running it
 	ListModules   func(binary string) ([]string, error)        // the custom modules a binary has, without running it
 	// BuiltinModules are the application's own custom modules: every build

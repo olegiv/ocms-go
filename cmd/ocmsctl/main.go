@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"debug/buildinfo"
 	_ "embed"
 	"errors"
 	"flag"
@@ -15,6 +16,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -41,6 +44,7 @@ const usage = `ocmsctl deploys and operates oCMS sites.
 
 On your machine (host is an ssh destination: root@server or an ssh alias):
   ocmsctl bootstrap <host> [--tool-only]   install ocmsctl and prepare the server
+        [--ctl FILE] [--arch amd64|arm64] [--allow-downgrade]
   ocmsctl migrate <host> [--plan]          install ocmsctl on a server the shell scripts
         [--pin SITE]... [--require-module SITE:NAME]...   set up, and migrate it (below)
         [--layout separate|shared [--shared-from SITE] [--restart]]
@@ -56,7 +60,11 @@ On your machine (host is an ssh destination: root@server or an ssh alias):
   ocmsctl pull <host> <site>               copy a scrubbed production snapshot here
         [--no-db] [--no-uploads] [--no-logs] [--themes] [--yes] [--db FILE] [--port N]
         (paths and port as this checkout's server reads them: environment, .env)
-  Add --dry-run to print the commands instead of running them.
+  Add --dry-run to print the commands instead of running them. bootstrap,
+  migrate and layout install --ctl (default bin/ocmsctl-linux-<arch>), which,
+  like a deploy's binary, must be built for --arch (default amd64); they refuse
+  to replace a newer ocmsctl on the server unless --allow-downgrade.
+  ocmsctl version                          print this build's version
 
 On the server, as root:
   ocmsctl site add <domain> <user> [--port N] [--group G] [--dir PATH]
@@ -133,6 +141,8 @@ func newApp() *sitectl.App {
 		LookupEnv:      os.LookupEnv,
 		LockDatabase:   dbfile.Lock,
 		CopyRunning:    copyRunning,
+		ToolVersion:    stampedToolVersion,
+		ServerArch:     runtime.GOARCH,
 		VerifyModules:  verifyModules,
 		ListModules:    listModules,
 		// Core's own custom modules, which every build carries
@@ -238,6 +248,10 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 	}
 
 	switch command {
+	case "version":
+		_, err := fmt.Fprintln(app.Stdout, versionLine())
+		return err
+
 	case "bootstrap":
 		return runBootstrap(ctx, app, fs, args[1:], dryRun)
 
@@ -410,8 +424,7 @@ func runMigrate(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []
 	})
 	var layout sitectl.LayoutOpts
 	layoutFlags(fs, &layout, &forward)
-	arch := fs.String("arch", "amd64", "server architecture")
-	binary := fs.String("ctl", "", "Linux build of ocmsctl (default bin/ocmsctl-linux-<arch>)")
+	tool := toolFlags(fs)
 	rest, err := parse(fs, args)
 	if err != nil || len(rest) > 1 {
 		return errors.Join(err, errors.New("usage: ocmsctl migrate [<host>] [--plan] [--pin SITE]... [--require-module SITE:NAME]... [--layout separate|shared [--shared-from SITE] [--restart]]"))
@@ -424,10 +437,7 @@ func runMigrate(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []
 		if o.Plan {
 			forward = append(forward, "--plan")
 		}
-		if *binary == "" {
-			*binary = "bin/ocmsctl-linux-" + *arch
-		}
-		return app.MigrateServer(ctx, rest[0], *binary, forward, *dryRun)
+		return app.MigrateServer(ctx, rest[0], tool(), forward, *dryRun)
 	}
 	if *dryRun {
 		return errors.New("on the server, use --plan")
@@ -482,8 +492,7 @@ func runLayout(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []s
 	pinFlag(fs, "with shared: a site that keeps or gets its own track (repeatable)", &o.Pin, &forward)
 	requireModuleFlag(fs, o.Required, &forward)
 	layoutFlags(fs, &o, &forward)
-	arch := fs.String("arch", "amd64", "server architecture")
-	binary := fs.String("ctl", "", "Linux build of ocmsctl (default bin/ocmsctl-linux-<arch>)")
+	tool := toolFlags(fs)
 	rest, err := parse(fs, args)
 	usage := errors.New("usage: ocmsctl layout [<host>] separate|shared [--pin SITE]... [--shared-from SITE] [--require-module SITE:NAME]... [--restart] [--plan]")
 	if err != nil || len(rest) < 1 || len(rest) > 2 || rest[len(rest)-1] != "separate" && rest[len(rest)-1] != "shared" {
@@ -496,10 +505,7 @@ func runLayout(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []s
 		if o.Plan {
 			forward = append(forward, "--plan")
 		}
-		if *binary == "" {
-			*binary = "bin/ocmsctl-linux-" + *arch
-		}
-		return app.LayoutServer(ctx, rest[0], *binary, append([]string{rest[1]}, forward...), *dryRun)
+		return app.LayoutServer(ctx, rest[0], tool(), append([]string{rest[1]}, forward...), *dryRun)
 	}
 	if *dryRun {
 		return errors.New("on the server, use --plan")
@@ -512,20 +518,67 @@ func runLayout(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []s
 }
 
 func runBootstrap(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []string, dryRun *bool) error {
-	arch := fs.String("arch", "amd64", "server architecture")
-	binary := fs.String("ctl", "", "Linux build of ocmsctl (default bin/ocmsctl-linux-<arch>)")
+	tool := toolFlags(fs)
 	toolOnly := fs.Bool("tool-only", false, "only replace ocmsctl on an existing server")
 	rest, err := parse(fs, args)
 	if err != nil || len(rest) != 1 {
-		return errors.Join(err, errors.New("usage: ocmsctl bootstrap <host> [--arch amd64|arm64] [--ctl FILE] [--tool-only]"))
-	}
-	if *binary == "" {
-		*binary = "bin/ocmsctl-linux-" + *arch
+		return errors.Join(err, errors.New("usage: ocmsctl bootstrap <host> [--arch amd64|arm64] [--ctl FILE] [--tool-only] [--allow-downgrade]"))
 	}
 	if *toolOnly {
-		return app.UpdateController(ctx, rest[0], *binary, *dryRun)
+		return app.UpdateController(ctx, rest[0], tool(), *dryRun)
 	}
-	return app.Bootstrap(ctx, rest[0], *binary, *dryRun)
+	return app.Bootstrap(ctx, rest[0], tool(), *dryRun)
+}
+
+// toolFlags adds the flags that name the ocmsctl build bootstrap, migrate
+// and layout install; the returned func reads them after parsing.
+func toolFlags(fs *flag.FlagSet) func() sitectl.ToolInstall {
+	arch := fs.String("arch", "amd64", "server architecture")
+	binary := fs.String("ctl", "", "Linux build of ocmsctl (default bin/ocmsctl-linux-<arch>)")
+	allow := fs.Bool("allow-downgrade", false, "replace a newer ocmsctl on the server with this older build")
+	return func() sitectl.ToolInstall {
+		t := sitectl.ToolInstall{Binary: *binary, Arch: *arch, AllowDowngrade: *allow}
+		if t.Binary == "" {
+			t.Binary = "bin/ocmsctl-linux-" + t.Arch
+		}
+		return t
+	}
+}
+
+// versionLine is what `ocmsctl version` prints: the module version Go
+// recorded in this build (a release's tag; a pseudo-version, possibly
+// +dirty, for a build from a checkout; (devel) without VCS information),
+// then the commit when Go recorded one.
+func versionLine() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "ocmsctl (unknown)"
+	}
+	line := "ocmsctl " + info.Main.Version
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" && len(s.Value) >= 12 {
+			line += " (commit " + s.Value[:12] + ")"
+		}
+	}
+	return line
+}
+
+// toolPackage is the main package of ocmsctl, which Go records in every
+// build: what bootstrap requires of --ctl, and a deploy refuses as --binary.
+const toolPackage = "github.com/olegiv/ocms-go/cmd/ocmsctl"
+
+// stampedToolVersion reads the module version Go recorded in a build of
+// ocmsctl at path, without running it, and fails for any other file: the
+// CMS binary from the same archive included.
+func stampedToolVersion(path string) (string, error) {
+	info, err := buildinfo.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("%s is not a Go build of ocmsctl: %w", path, err)
+	}
+	if info.Path != toolPackage {
+		return "", fmt.Errorf("%s is a build of %s, not ocmsctl: pass the ocmsctl from the server's archive", path, info.Path)
+	}
+	return info.Main.Version, nil
 }
 
 func runDeployProtocol(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, command string, args []string, all, sharedSites *bool, stdin io.Reader) error {
@@ -588,7 +641,7 @@ func runDeploy(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []s
 	if err != nil || len(rest) == 0 {
 		return errors.Join(err, errors.New("usage: ocmsctl deploy <host> <site>...|--all|--shared-sites [--themes|--themes-only] [--no-build]"))
 	}
-	o.Host, o.Sites, o.All, o.Shared, o.DryRun = rest[0], rest[1:], *all, *sharedSites, *dryRun
+	o.Host, o.Sites, o.All, o.Shared, o.DryRun, o.Arch = rest[0], rest[1:], *all, *sharedSites, *dryRun, *arch
 	if app.HealthTimeout != timeout {
 		o.HealthTimeout = app.HealthTimeout
 	}

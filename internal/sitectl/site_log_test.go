@@ -74,7 +74,7 @@ func TestPinMovesLegacyOutputOutOfTheSiteTree(t *testing.T) {
 	if info, err := os.Lstat(log); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o640 {
 		t.Fatalf("site log: %v, %v", info, err)
 	}
-	if logrotate := readFile(t, env.LogrotateFile); !strings.Contains(logrotate, filepath.Join(env.LogDir, "*", "*.log")+" {\n    daily\n") {
+	if logrotate := readFile(t, env.LogrotateFile); !strings.Contains(logrotate, filepath.Join(env.LogDir, "*", "*.log")+" {\n    su root "+env.groupOf(env.LogDir)+"\n    daily\n") {
 		t.Errorf("logrotate does not rotate the units' output as root:\n%s", logrotate)
 	}
 	if err := env.CheckReleaseTargets(ctx, []Site{site}, ""); err != nil {
@@ -235,5 +235,65 @@ func TestSiteLogRefusesWhatAnotherUserCouldSwap(t *testing.T) {
 				t.Errorf("the managed drop-in was written anyway: %v", err)
 			}
 		})
+	}
+}
+
+// TestEveryLogrotateStanzaNamesWhoRotates: logrotate skips a log whose
+// directory a group other than root can write unless the stanza says who
+// rotates it (su), and Ubuntu's /var/log, where the backup log lives, is
+// root:syslog 775. So every stanza ocmsctl generates names its user and
+// group, whatever directory its logs are in: the site's user and its
+// directory's group for a site's logs, root and the directory's group for
+// the units' output and the backup log.
+func TestEveryLogrotateStanzaNamesWhoRotates(t *testing.T) {
+	env := newTestEnv(t)
+	env.addSite(t, "one_example")
+	env.addSite(t, "two_example")
+	if err := env.writeLogrotate(); err != nil {
+		t.Fatal(err)
+	}
+	sites, err := env.Sites()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		filepath.Join(env.LogDir, "*", "*.log"): "root " + env.groupOf(env.LogDir),
+		"/var/log/" + env.Name + "-backup.log":  "root " + env.groupOf("/var/log"),
+	}
+	for _, site := range sites {
+		want[filepath.Join(site.Dir, env.LogsPath, "*.log")] = site.User + " " + env.groupOf(site.Dir)
+	}
+	seen := map[string]int{}
+	var path string
+	var su []string
+	for line := range strings.Lines(readFile(t, env.LogrotateFile)) {
+		line = strings.TrimRight(line, "\n")
+		switch {
+		case strings.HasSuffix(line, " {"):
+			path, su = strings.TrimSuffix(line, " {"), nil
+		case line == "}":
+			seen[path]++
+			if len(su) != 1 || su[0] != want[path] {
+				t.Errorf("%s: su lines %q, want one: %q", path, su, want[path])
+			}
+		case strings.HasPrefix(strings.TrimSpace(line), "su"):
+			if f := strings.Fields(line); len(f) == 3 && f[0] == "su" {
+				su = append(su, f[1]+" "+f[2])
+			} else {
+				t.Errorf("%s: malformed %q", path, line)
+			}
+		}
+	}
+	// Exactly one stanza per site's own logs, the units' output and the
+	// backup log, and no other.
+	for p := range want {
+		if seen[p] != 1 {
+			t.Errorf("%s: %d stanzas, want one", p, seen[p])
+		}
+	}
+	for p := range seen {
+		if _, ok := want[p]; !ok {
+			t.Errorf("unexpected stanza %s", p)
+		}
 	}
 }

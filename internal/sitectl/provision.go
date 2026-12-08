@@ -511,7 +511,10 @@ func (a *App) cronRuns(line string) string {
 // writeLogrotate regenerates the logrotate configuration from the registry.
 // copytruncate, because systemd keeps the log file open across a rotation.
 // The site's own logs rotate as the site user; the units' output, in root's
-// LogDir, as root.
+// LogDir, and the backup log as root. Every stanza names who rotates (su):
+// logrotate skips a log whose directory a group other than root can write
+// (Ubuntu's /var/log is root:syslog 775) unless it is told
+// (TestEveryLogrotateStanzaNamesWhoRotates).
 func (a *App) writeLogrotate() error {
 	sites, err := a.Sites()
 	if err != nil {
@@ -523,8 +526,9 @@ func (a *App) writeLogrotate() error {
 	for _, site := range sites {
 		fmt.Fprintf(&out, "\n%s/*.log {\n    su %s %s\n    daily\n%s    copytruncate\n}\n", filepath.Join(site.Dir, a.LogsPath), site.User, a.groupOf(site.Dir), options)
 	}
-	fmt.Fprintf(&out, "\n%s {\n    daily\n%s    copytruncate\n}\n", filepath.Join(a.LogDir, "*", "*.log"), options)
-	fmt.Fprintf(&out, "\n/var/log/%s-backup.log {\n    weekly\n%s}\n", a.Name, options)
+	fmt.Fprintf(&out, "\n%s {\n    su root %s\n    daily\n%s    copytruncate\n}\n", filepath.Join(a.LogDir, "*", "*.log"), a.groupOf(a.LogDir), options)
+	backupLog := fmt.Sprintf("/var/log/%s-backup.log", a.Name)
+	fmt.Fprintf(&out, "\n%s {\n    su root %s\n    weekly\n%s}\n", backupLog, a.groupOf(filepath.Dir(backupLog)), options)
 	return writeFileAtomic(a.LogrotateFile, []byte(out.String()), 0o644)
 }
 
