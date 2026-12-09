@@ -95,6 +95,19 @@ func leftovers(t *testing.T, dir string) []string {
 	return found
 }
 
+// noLeftovers waits for the server to remove its copy: it does so after
+// its last write, which can come just after the client has everything.
+func noLeftovers(t *testing.T, dir, when string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for len(leftovers(t, dir)) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("copy files left %s: %v", when, leftovers(t, dir))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestCopyIsTheLiveDatabaseWhileWritesGoOn(t *testing.T) {
 	dir := shortDir(t)
 	db, path := liveDB(t, dir, 500)
@@ -126,9 +139,7 @@ func TestCopyIsTheLiveDatabaseWhileWritesGoOn(t *testing.T) {
 	if n := rowsIn(t, buf.Bytes()); n < 500 {
 		t.Fatalf("copy has %d rows, want at least 500", n)
 	}
-	if found := leftovers(t, dir); len(found) != 0 {
-		t.Fatalf("copy files left behind: %v", found)
-	}
+	noLeftovers(t, dir, "behind")
 }
 
 func TestSocketIsOwnerOnly(t *testing.T) {
@@ -307,13 +318,7 @@ func TestHangingUpCancelsTheCopyAndLeavesNothing(t *testing.T) {
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Copy after cancel: %v, want context.Canceled", err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for len(leftovers(t, dir)) != 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("copy files left after the client hung up: %v", leftovers(t, dir))
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	noLeftovers(t, dir, "after the client hung up")
 	// The server answers the next request.
 	var buf bytes.Buffer
 	if err := Copy(context.Background(), path, &buf); err != nil {
