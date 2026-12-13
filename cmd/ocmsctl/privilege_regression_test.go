@@ -19,6 +19,7 @@ import (
 
 	"github.com/olegiv/ocms-go/internal/dbfile"
 	"github.com/olegiv/ocms-go/internal/sitectl"
+	"github.com/olegiv/ocms-go/internal/testutil/elfstub"
 )
 
 // pull's rsync reads on the server as the site user: a path in the site's
@@ -29,7 +30,7 @@ func TestRootPullReadsAsTheSiteUser(t *testing.T) {
 	writeTree(t, rootOnly, map[string]string{"secret.txt": "root's"})
 	giveToNobody(t, site)
 	w.realRsync(t)
-	t.Chdir(t.TempDir())
+	chdirTemp(t)
 
 	err := run(context.Background(), w.local, []string{"pull", "root@server", "site", "--yes", "--no-db", "--no-logs"}, nil)
 	if err == nil {
@@ -97,7 +98,7 @@ func TestRootLogsReadAsTheSiteUser(t *testing.T) {
 func TestRootMaintenanceLockAllowsSiteUserAccess(t *testing.T) {
 	const dbEnv = "OCMS_TEST_MAINTENANCE_LOCK_DB"
 	if path := os.Getenv(dbEnv); path != "" {
-		lock, err := dbfile.LockDSN(path)
+		lock, err := dbfile.Lock(path, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,7 +114,7 @@ func TestRootMaintenanceLockAllowsSiteUserAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lock, err := dbfile.LockDSN(db)
+	lock, err := dbfile.Lock(db, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +134,8 @@ func TestRootMaintenanceLockAllowsSiteUserAccess(t *testing.T) {
 func TestDeployThemesWaitForAVerifiedBinary(t *testing.T) {
 	w := newWorld(t)
 	dir := w.addSite(t)
-	t.Chdir(t.TempDir())
-	writeTree(t, ".", map[string]string{"bin/ocms-linux-amd64": "\x7fELFv1", "custom/themes/old/theme.json": "{}"})
+	chdirTemp(t)
+	writeTree(t, ".", map[string]string{"bin/ocms-linux-amd64": string(elfstub.Linux("amd64", "v1")), "custom/themes/old/theme.json": "{}"})
 	w.systemctl = nil
 	if err := run(context.Background(), w.local, []string{"deploy", "root@server", "example_com", "--no-build", "--themes"}, nil); err != nil {
 		t.Fatalf("%v\n%s", err, w.out)
@@ -143,7 +144,7 @@ func TestDeployThemesWaitForAVerifiedBinary(t *testing.T) {
 		t.Errorf("systemctl calls = %v, want one restart %v", w.systemctl, want)
 	}
 
-	writeTree(t, ".", map[string]string{"bin/ocms-linux-amd64": "\x7fELFv2", "custom/themes/new/theme.json": "{}"})
+	writeTree(t, ".", map[string]string{"bin/ocms-linux-amd64": string(elfstub.Linux("amd64", "v2")), "custom/themes/new/theme.json": "{}"})
 	w.systemctl = nil
 	remoteExec := w.local.Exec
 	w.local.Exec = func(ctx context.Context, c sitectl.Cmd) error {
@@ -161,7 +162,7 @@ func TestDeployThemesWaitForAVerifiedBinary(t *testing.T) {
 	if len(w.systemctl) != 0 {
 		t.Errorf("systemctl calls %v", w.systemctl)
 	}
-	if got := read(t, filepath.Join(w.server.Root, "bin", "ocms")); got != "\x7fELFv1" {
+	if got := read(t, filepath.Join(w.server.Root, "bin", "ocms")); got != string(elfstub.Linux("amd64", "v1")) {
 		t.Errorf("the server runs %q", got)
 	}
 }

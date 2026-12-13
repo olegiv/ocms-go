@@ -82,7 +82,10 @@ type DeployOpts struct {
 	Host       string   // ssh destination, e.g. root@server or an ssh config alias
 	Sites      []string // sites to restart on the new binary
 	All        bool     // restart every registered site
+	Shared     bool     // restart every site on the shared file
+	Scoped     bool     // require a managed per-site release track
 	Binary     string   // Linux binary to upload
+	Arch       string   // server architecture (amd64, arm64): Binary must be built for it; required unless ThemesOnly
 	Build      []string // command that builds Binary; empty skips the build
 	Themes     bool     // also replace the named sites' themes with ThemesDir
 	ThemesOnly bool     // replace themes and restart, leave the binary alone
@@ -90,6 +93,44 @@ type DeployOpts struct {
 	DryRun     bool
 
 	HealthTimeout time.Duration // passed to the server when set
+}
+
+func (a *App) PreflightDeploy(ctx context.Context, o DeployOpts) error {
+	r, err := a.remote(o.Host, o.DryRun)
+	if err != nil {
+		return err
+	}
+	mode := "auto"
+	switch {
+	case o.ThemesOnly:
+		mode = "themes"
+	case o.Scoped:
+		mode = "scoped"
+	case o.Themes:
+		mode = "binary-themes"
+	case o.All || o.Shared:
+		mode = "shared"
+	}
+	targets := o.targets()
+	var out bytes.Buffer
+	if err := r.ctl(ctx, "", &out, append([]string{"_deploy-check", mode}, targets...)...); err != nil {
+		return fmt.Errorf("deployment preflight failed (server must support %s): %w", DeployProtocol, err)
+	}
+	if !o.DryRun && strings.TrimSpace(out.String()) != DeployProtocol {
+		return fmt.Errorf("server did not confirm %s; update %s before deploying", DeployProtocol, filepath.Base(a.ctl()))
+	}
+	return nil
+}
+
+// targets is how the server's commands name the sites.
+func (o DeployOpts) targets() []string {
+	switch {
+	case o.All:
+		return []string{"--all"}
+	case o.Shared:
+		return []string{"--shared-sites"}
+	}
+	return o.Sites
 }
 
 // Deploy builds the binary, uploads it and has the server install it and
@@ -100,21 +141,18 @@ func (a *App) Deploy(ctx context.Context, o DeployOpts) error {
 	if err != nil {
 		return err
 	}
-	if len(o.Sites) == 0 && !o.All {
-		return errors.New("name at least one site, or use --all")
+	if len(o.Sites) == 0 && !o.All && !o.Shared {
+		return errors.New("name at least one site, or use --all or --shared-sites")
 	}
-	targets := o.Sites
-	if o.All {
-		if len(o.Sites) > 0 {
-			return errors.New("name sites or use --all, not both")
-		}
-		targets = []string{"--all"}
+	if len(o.Sites) > 0 && o.All || len(o.Sites) > 0 && o.Shared || o.All && o.Shared {
+		return errors.New("name sites, or use --all or --shared-sites, only one of them")
 	}
+	targets := o.targets()
 	if o.HealthTimeout > 0 {
 		targets = append([]string{"--health-timeout=" + o.HealthTimeout.String()}, targets...)
 	}
 	themes := o.Themes || o.ThemesOnly
-	if themes && (o.All || len(o.Sites) == 0) {
+	if themes && (o.All || o.Shared || len(o.Sites) == 0) {
 		return errors.New("name the sites whose themes to replace")
 	}
 	if themes && o.ThemesDir == "" {
@@ -145,24 +183,33 @@ func (a *App) Deploy(ctx context.Context, o DeployOpts) error {
 			return fmt.Errorf("packing %s: %w", o.ThemesDir, err)
 		}
 	}
-	sendThemes := func() error {
-		for _, site := range o.Sites {
-			if err := r.ctl(ctx, archive, nil, "themes", site); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
 	if o.ThemesOnly {
-		if err := sendThemes(); err != nil {
+		if err := a.PreflightDeploy(ctx, o); err != nil {
 			return err
 		}
-		return r.ctl(ctx, "", nil, append([]string{"restart"}, targets...)...)
+		return r.ctl(ctx, archive, nil, append([]string{"_deploy-themes"}, targets...)...)
 	}
 
+	if err := checkServerArch(o.Arch); err != nil {
+		return err
+	}
 	if len(o.Build) > 0 {
 		if err := r.exec(ctx, "", nil, o.Build[0], o.Build[1:]...); err != nil {
 			return err
+		}
+	}
+	// Built or given, the binary is checked before the server is contacted
+	// (in a dry run, when it exists): a Linux build for o.Arch, and not a
+	// build of this tool (TestADeployRefusesABinaryForAnotherArchitecture,
+	// TestADeployRefusesTheToolAsTheApplication).
+	if _, statErr := os.Stat(o.Binary); !o.DryRun || statErr == nil {
+		if err := checkServerExecutable(o.Binary, o.Arch); err != nil {
+			return err
+		}
+		if a.ToolVersion != nil {
+			if _, err := a.ToolVersion(o.Binary); err == nil {
+				return fmt.Errorf("%s is a build of %s, not of the application: deploy the application binary (%s goes to bootstrap --ctl)", o.Binary, filepath.Base(a.ctl()), o.Binary)
+			}
 		}
 	}
 	sum, err := fileSHA256(o.Binary)
@@ -172,8 +219,15 @@ func (a *App) Deploy(ctx context.Context, o DeployOpts) error {
 		}
 		sum = strings.Repeat("0", 64) // dry run before the first build
 	}
+	if err := a.PreflightDeploy(ctx, o); err != nil {
+		return err
+	}
 	if !themes {
-		return r.ctl(ctx, o.Binary, nil, append([]string{"install", "--sha256", sum}, targets...)...)
+		args := []string{"install", "--sha256", sum}
+		if o.Scoped {
+			args = append(args, "--scoped")
+		}
+		return r.ctl(ctx, o.Binary, nil, append(args, targets...)...)
 	}
 	// The server verifies and keeps the binary before the themes change, so
 	// an upload that does not arrive intact changes nothing; then it
@@ -181,13 +235,16 @@ func (a *App) Deploy(ctx context.Context, o DeployOpts) error {
 	if err := r.ctl(ctx, o.Binary, nil, "install", "--sha256", sum, "--stage"); err != nil {
 		return err
 	}
-	if err := sendThemes(); err != nil {
-		return err
-	}
-	return r.ctl(ctx, "", nil, append([]string{"install", "--sha256", sum, "--staged"}, targets...)...)
+	return r.ctl(ctx, archive, nil, append([]string{"install", "--sha256", sum, "--staged", "--shared", "--with-themes"}, targets...)...)
 }
 
 func fileSHA256(path string) (string, error) {
+	// Only a regular file: opening a FIFO to read would wait for a writer.
+	if info, err := os.Stat(path); err != nil {
+		return "", err
+	} else if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is no regular file", path)
+	}
 	f, err := os.Open(path) // #nosec G304 -- file the operator named
 	if err != nil {
 		return "", err
@@ -203,7 +260,50 @@ func fileSHA256(path string) (string, error) {
 // Bootstrap installs this tool on a server and prepares the server (Init).
 // It is the one place a shell line is sent, because the tool is not there
 // yet; the line is fixed and carries nothing but the tool's own path.
-func (a *App) Bootstrap(ctx context.Context, host, ctlBinary string, dryRun bool) error {
+func (a *App) Bootstrap(ctx context.Context, host string, t ToolInstall, dryRun bool) error {
+	return a.bootstrap(ctx, host, t, dryRun, false)
+}
+
+// MigrateServer installs this tool on a server the shell scripts set up and
+// runs its migrate there (Migrate) with args.
+func (a *App) MigrateServer(ctx context.Context, host string, t ToolInstall, args []string, dryRun bool) error {
+	return a.installAndRun(ctx, host, t, append([]string{"migrate"}, args...), dryRun)
+}
+
+// LayoutServer installs this tool on a migrated server and runs its layout
+// there (Layout) with args.
+func (a *App) LayoutServer(ctx context.Context, host string, t ToolInstall, args []string, dryRun bool) error {
+	return a.installAndRun(ctx, host, t, append([]string{"layout"}, args...), dryRun)
+}
+
+func (a *App) installAndRun(ctx context.Context, host string, t ToolInstall, args []string, dryRun bool) error {
+	r, err := a.remote(host, dryRun)
+	if err != nil {
+		return err
+	}
+	if err := checkArgs(args...); err != nil {
+		return err
+	}
+	if err := a.bootstrap(ctx, host, t, dryRun, true); err != nil {
+		return err
+	}
+	return r.ctl(ctx, "", nil, args...)
+}
+
+// UpdateController replaces the tool on an already configured server.
+func (a *App) UpdateController(ctx context.Context, host string, t ToolInstall, dryRun bool) error {
+	return a.bootstrap(ctx, host, t, dryRun, true)
+}
+
+// bootstrap checks t before it uploads anything, in a dry run too: the
+// file is a Linux build for t.Arch, without contacting the server
+// (TestABootstrapRefusesAToolTheServerCannotRun); then it is a build of
+// this tool, and the server's tool is no newer unless allowed, which asks
+// the server (TestABootstrapRefusesADowngrade). The server stages the
+// upload under a name of its own and test-runs it before replacing its
+// tool, so a build it cannot run never replaces one that works
+// (TestAToolTheServerCannotRunReplacesNothing).
+func (a *App) bootstrap(ctx context.Context, host string, t ToolInstall, dryRun, toolOnly bool) error {
 	r, err := a.remote(host, dryRun)
 	if err != nil {
 		return err
@@ -211,12 +311,25 @@ func (a *App) Bootstrap(ctx context.Context, host, ctlBinary string, dryRun bool
 	if err := checkArgs(a.ctl()); err != nil {
 		return err
 	}
-	if head, err := readHead(ctlBinary, 4); !dryRun && (err != nil || !bytes.Equal(head, []byte("\x7fELF"))) {
-		return fmt.Errorf("%s is not a Linux executable (build it with GOOS=linux)", ctlBinary)
-	}
-	script := fmt.Sprintf("set -e; mkdir -p %[1]s; cat > %[2]s.new; chmod 755 %[2]s.new; mv -f %[2]s.new %[2]s", a.binDir(), a.ctl())
-	if err := r.exec(ctx, ctlBinary, nil, "ssh", "-C", host, script); err != nil {
+	if err := checkServerExecutable(t.Binary, t.Arch); err != nil {
 		return err
+	}
+	installed, err := a.checkToolInstall(ctx, host, t, dryRun)
+	if err != nil {
+		return err
+	}
+	// umask 022: the root and bin/ it creates are on every site's launch
+	// path, whatever root's own umask.
+	script := fmt.Sprintf(`set -e; umask 022; mkdir -p %[1]s; t=$(mktemp %[1]s/.%[3]s.XXXXXX); trap 'rm -f "$t"' EXIT; cat > "$t"; chmod 755 "$t"; "$t" help >/dev/null || { echo "the uploaded %[3]s does not run on this server" >&2; exit 1; }; mv -f "$t" %[2]s`,
+		a.binDir(), a.ctl(), filepath.Base(a.ctl()))
+	if err := r.exec(ctx, t.Binary, nil, "ssh", "-C", host, script); err != nil {
+		return err
+	}
+	if installed != "" {
+		a.logf("%s", installed)
+	}
+	if toolOnly {
+		return nil
 	}
 	return r.ctl(ctx, "", nil, "init")
 }
@@ -415,7 +528,7 @@ func (a *App) lockLocalDatabase(ctx context.Context, o PullOpts) (io.Closer, err
 	if err := os.MkdirAll(filepath.Dir(o.LocalDB), 0o700); err != nil {
 		return nil, err
 	}
-	lock, err := a.LockDatabase(o.LocalDB)
+	lock, err := a.LockDatabase(o.LocalDB, true)
 	if err != nil {
 		return nil, fmt.Errorf("cannot lock the local database for replacement: %w", err)
 	}

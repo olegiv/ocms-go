@@ -221,7 +221,8 @@ ones at three or fewer.
   ocms mfa-reset admin@example.com            # reads .env / OCMS_ENV_FILE like ocms migrate
   ocms mfa-reset -db ./data/ocms.db admin@example.com
   ```
-  It needs no `OCMS_MFA_KEY` and records the reset in the Event Log.
+  It needs no `OCMS_MFA_KEY` and records the reset in the Event Log. Stop the
+  site (or the dev server) first: it refuses while a server uses the database.
 
 ### What it does not cover
 

@@ -492,6 +492,29 @@ func TestGetClientIP(t *testing.T) {
 	})
 }
 
+func TestIsTrustedProxyAddress(t *testing.T) {
+	setTrustedProxiesForTest(t, "172.16.6.106", "2a09:8280:1::/48")
+	tests := []struct {
+		ip   string
+		want bool
+	}{
+		{"172.16.6.106", true},
+		{" 172.16.6.106 ", true},
+		{"::ffff:172.16.6.106", true},
+		{"2a09:8280:1::cf:f0e6:0", true},
+		{"172.16.6.107", false},
+		{"198.51.100.7", false},
+		{"172.16.6.106:8080", false},
+		{"", false},
+		{"not-an-ip", false},
+	}
+	for _, tt := range tests {
+		if got := IsTrustedProxyAddress(tt.ip); got != tt.want {
+			t.Errorf("IsTrustedProxyAddress(%q) = %v, want %v", tt.ip, got, tt.want)
+		}
+	}
+}
+
 func TestSetTrustedProxies_Validation(t *testing.T) {
 	t.Run("accepts CIDR and single IP", func(t *testing.T) {
 		if err := SetTrustedProxies([]string{"127.0.0.1", "10.0.0.0/8"}); err != nil {

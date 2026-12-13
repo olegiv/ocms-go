@@ -272,7 +272,7 @@ func convertEventItems(events []EventWithUser, renderer *render.Renderer, sentin
 			Message:      e.Message,
 			Details:      e.Details,
 			DetailsLong:  e.DetailsLong,
-			IPAddress:    maskIP(e.IPAddress),
+			IPAddress:    middleware.MaskIPInDemoMode(e.IPAddress),
 			RawIPAddress: rawIP,
 			IsOwnIP:      e.IsOwnIP,
 			RequestURL:   e.RequestURL,
@@ -1961,7 +1961,7 @@ func convertSubmissionsListViewData(data SubmissionsListData, renderer *render.R
 			ID:        s.Submission.ID,
 			Preview:   s.Preview,
 			CreatedAt: renderer.FormatDateTimeLocale(s.Submission.CreatedAt, lang),
-			IPAddress: s.Submission.IpAddress.String,
+			IPAddress: middleware.MaskIPInDemoMode(s.Submission.IpAddress.String),
 			IsRead:    s.Submission.IsRead,
 		}
 	}
@@ -2012,7 +2012,7 @@ func convertSubmissionViewViewData(data SubmissionViewData, renderer *render.Ren
 		FormName:     data.Form.Name,
 		SubmissionID: data.Submission.ID,
 		CreatedAt:    renderer.FormatDateTimeLocale(data.Submission.CreatedAt, lang),
-		IPAddress:    data.Submission.IpAddress.String,
+		IPAddress:    middleware.MaskIPInDemoMode(data.Submission.IpAddress.String),
 		UserAgent:    data.Submission.UserAgent.String,
 		Fields:       fields,
 		RawJSON:      string(rawJSON),

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -151,13 +152,74 @@ func sleep(ctx context.Context, d time.Duration) error {
 
 // Start starts the sites' units.
 func (a *App) Start(ctx context.Context, sites []Site) error {
-	return a.each(sites, func(site Site) error { return a.systemctl(ctx, "start", a.unit(site.ID)) })
+	return a.each(sites, func(site Site) error {
+		if err := a.stillRegistered(site); err != nil {
+			return err
+		}
+		return a.systemctl(ctx, "start", a.unit(site.ID))
+	})
+}
+
+// stillRegistered is checked under the deploy lock right before a unit
+// starts: a site selected before the lock may have been removed since, and
+// its unit, without the drop-in that sets its user, would run as root.
+func (a *App) stillRegistered(site Site) error {
+	if _, err := a.Site(site.ID); err != nil {
+		return fmt.Errorf("not started: %w", err)
+	}
+	return nil
 }
 
 // Stop stops the sites' units. systemd waits for the graceful drain
-// (TimeoutStopSec in the unit).
+// (TimeoutStopSec in the unit). A site whose process uses a deleted -shm is
+// refused (usesDeletedShm).
 func (a *App) Stop(ctx context.Context, sites []Site) error {
-	return a.each(sites, func(site Site) error { return a.systemctl(ctx, "stop", a.unit(site.ID)) })
+	return a.each(sites, func(site Site) error {
+		if err := a.usesDeletedShm(ctx, site); err != nil {
+			return err
+		}
+		return a.systemctl(ctx, "stop", a.unit(site.ID))
+	})
+}
+
+// usesDeletedShm refuses a site whose running process still maps a SQLite
+// -shm file that has been deleted. Such a process keeps its WAL index in the
+// deleted file; a graceful stop makes it checkpoint through that stale index,
+// and a restart of such a process damaged a production database on 7
+// December 2026 (the mechanism is not proven). Every ocmsctl command that
+// stops a site, and every copy of its database, asks first
+// (TestEveryStopIsGuarded, TestCopiesOfASiteThatUsesADeletedShmAreRefused).
+// A reboot or a stop outside ocmsctl is not covered, and the answer holds
+// only for the moment it is read.
+func (a *App) usesDeletedShm(ctx context.Context, site Site) error {
+	pid, err := a.mainPID(ctx, site)
+	if err != nil {
+		return fmt.Errorf("cannot check its process before stopping it: %w", err)
+	}
+	if pid == 0 {
+		return nil // not running
+	}
+	maps, err := os.ReadFile(a.procFile(pid, "maps"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // it exited meanwhile
+	}
+	if err != nil {
+		return fmt.Errorf("cannot check its process before stopping it: %w", err)
+	}
+	for _, line := range strings.Split(string(maps), "\n") {
+		path, deleted := strings.CutSuffix(line, " (deleted)")
+		if !deleted || !strings.HasSuffix(path, "-shm") {
+			continue
+		}
+		if i := strings.Index(path, "/"); i >= 0 {
+			path = path[i:]
+		}
+		return fmt.Errorf("its process (pid %d) still uses %s, which has been deleted: "+
+			"a graceful stop or restart now may damage its database. "+
+			"Freeze the process, copy the database, and end it without a graceful stop, "+
+			"as the guide's \"A site uses a deleted -shm\" describes", pid, path)
+	}
+	return nil
 }
 
 // each runs fn for every site and reports every failure, so one broken site
@@ -181,6 +243,10 @@ func (a *App) each(sites []Site, fn func(Site) error) error {
 // its first answer would otherwise pass (on 2026-10-23 every instance
 // crash-looped on a missing setting while the deploy reported success).
 func (a *App) Restart(ctx context.Context, sites []Site) error {
+	return a.restart(ctx, sites, "")
+}
+
+func (a *App) restart(ctx context.Context, sites []Site, expected string) error {
 	var failed []string
 	fail := func(site Site, format string, args ...any) {
 		a.logf("  %-24s FAILED: %s", site.ID, fmt.Sprintf(format, args...))
@@ -189,6 +255,10 @@ func (a *App) Restart(ctx context.Context, sites []Site) error {
 
 	var stopped, started, healthy []Site
 	for _, site := range sites {
+		if err := a.usesDeletedShm(ctx, site); err != nil {
+			fail(site, "not stopped, left as it is: %v", err)
+			continue
+		}
 		if err := a.systemctl(ctx, "stop", a.unit(site.ID)); err != nil {
 			fail(site, "did not stop, left as it is: %v", err)
 			continue
@@ -196,6 +266,10 @@ func (a *App) Restart(ctx context.Context, sites []Site) error {
 		stopped = append(stopped, site)
 	}
 	for _, site := range stopped {
+		if err := a.stillRegistered(site); err != nil {
+			fail(site, "%v", err)
+			continue
+		}
 		if err := a.systemctl(ctx, "start", a.unit(site.ID)); err != nil {
 			fail(site, "did not start: %v", err)
 			continue
@@ -224,6 +298,8 @@ func (a *App) Restart(ctx context.Context, sites []Site) error {
 		} else if err := a.Probe(ctx, site, a.HealthPath); err != nil {
 			fail(site, "stopped answering after it started: %v", err)
 			a.showLogTail(ctx, site)
+		} else if err := a.verifyLaunch(ctx, site, expected); err != nil {
+			fail(site, "release verification: %v", err)
 		} else {
 			a.logf("  %-24s OK", site.ID)
 		}
@@ -232,6 +308,20 @@ func (a *App) Restart(ctx context.Context, sites []Site) error {
 		return fmt.Errorf("failed: %s (see `%s logs <site>`)", strings.Join(failed, ", "), filepath.Base(a.ctl()))
 	}
 	return nil
+}
+
+func (a *App) verifyLaunch(ctx context.Context, site Site, expected string) error {
+	if expected == "" {
+		return nil
+	}
+	if err := a.Probe(ctx, site, a.ReadyPath); err != nil {
+		return err
+	}
+	pid, err := a.mainPID(ctx, site)
+	if err != nil {
+		return err
+	}
+	return a.sameExecutable(pid, expected)
 }
 
 // Health checks one site's health endpoint.
@@ -327,32 +417,39 @@ func (a *App) Logs(ctx context.Context, site Site, lines int, follow, errorsOnly
 }
 
 func (a *App) logDestination(ctx context.Context, site Site) (kind, path string, err error) {
+	return a.unitDestination(ctx, site, "StandardOutput")
+}
+
+// unitDestination returns where the unit sends one of its output streams
+// (StandardOutput or StandardError): the mode, and the file for a file mode.
+func (a *App) unitDestination(ctx context.Context, site Site, key string) (kind, path string, err error) {
 	unit := a.unit(site.ID)
-	target, err := a.output(ctx, "systemctl", "show", "-p", "StandardOutput", "--value", unit)
+	target, err := a.systemctlOutput(ctx, "show", "-p", key, "--value", unit)
 	if err != nil {
-		return "", "", fmt.Errorf("log destination for %s: %w", site.ID, err)
+		return "", "", fmt.Errorf("%s for %s: %w", key, site.ID, err)
 	}
 	kind, path, _ = strings.Cut(target, ":")
-	if path != "" || (kind != "append" && kind != "file" && kind != "truncate") {
+	if path != "" || !fileDestination(kind) {
 		return kind, path, nil
 	}
 
 	// The D-Bus property reports only the mode. Read the unit and its
-	// drop-ins in systemd's order to find the file named by StandardOutput.
-	config, err := a.output(ctx, "systemctl", "cat", "--no-pager", unit)
+	// drop-ins in systemd's order to find the file named by the key.
+	config, err := a.systemctlOutput(ctx, "cat", "--no-pager", unit)
 	if err != nil {
-		return "", "", fmt.Errorf("reading log destination for %s: %w", site.ID, err)
+		return "", "", fmt.Errorf("reading %s for %s: %w", key, site.ID, err)
 	}
-	mode, path, _ := strings.Cut(unitStandardOutput(config), ":")
+	mode, path, _ := strings.Cut(unitSetting(config, key), ":")
 	if mode != kind || !filepath.IsAbs(path) {
-		return "", "", fmt.Errorf("cannot find the %s log file for %s in its unit configuration", kind, unit)
+		return "", "", fmt.Errorf("cannot find the %s file of %s for %s in its unit configuration", kind, key, unit)
 	}
 	path = strings.NewReplacer("%%", "%", "%n", unit+".service", "%N", unit,
 		"%i", site.ID, "%I", site.ID, "%p", a.Name, "%P", a.Name).Replace(path)
 	return kind, path, nil
 }
 
-func unitStandardOutput(config string) string {
+// unitSetting returns the last value the [Service] sections give key.
+func unitSetting(config, key string) string {
 	var section, output, pending string
 	for line := range strings.SplitSeq(config, "\n") {
 		line = strings.TrimSpace(line)
@@ -367,8 +464,8 @@ func unitStandardOutput(config string) string {
 		if strings.HasPrefix(line, "[") {
 			section = line
 		}
-		key, value, found := strings.Cut(line, "=")
-		if section == "[Service]" && found && strings.TrimSpace(key) == "StandardOutput" {
+		name, value, found := strings.Cut(line, "=")
+		if section == "[Service]" && found && strings.TrimSpace(name) == key {
 			output = strings.TrimSpace(value)
 		}
 	}

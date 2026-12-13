@@ -220,8 +220,12 @@ GET /theme/static/{file}
 Core themes ship in the application binary. The Go deployment tool in
 `cmd/ocmsctl` and `internal/sitectl` manages optional custom themes:
 
-- `make deploy` builds and deploys the binary, including compiled custom modules.
-- `make deploy DEPLOY_OPTS=--themes` also replaces the named sites' custom themes.
+- `make deploy RELEASE=vX.Y.Z` (a core tag) or `RELEASE=local` (the core
+  working tree as it is) builds and deploys the binary, including compiled
+  custom modules; without `RELEASE` it stops, except with
+  `DEPLOY_OPTS=--themes-only`, which installs no binary.
+- `make deploy RELEASE=local DEPLOY_OPTS=--themes` also replaces the named
+  sites' custom themes (a tagged deploy takes no theme options).
 - `ocmsctl deploy <host> <site> --themes-only` changes themes and restarts the site.
 - `ocmsctl site add` provisions `custom/themes/` and a per-site configuration.
 - `ocmsctl pull <host> <site> --themes` copies custom themes to development;
@@ -308,7 +312,7 @@ setup, ownership, migration from older servers and rollback.
    - Custom themes need migration: `mv themes custom/themes`
    - Update `.env`: replace `OCMS_THEMES_DIR` with `OCMS_CUSTOM_DIR`
 
-5. **Deployment commands**: use `make deploy DEPLOY_OPTS=--themes` or
+5. **Deployment commands**: use `make deploy RELEASE=local DEPLOY_OPTS=--themes` or
    `ocmsctl deploy <host> <site> --themes`; directory and ownership come from
    the server registry.
 

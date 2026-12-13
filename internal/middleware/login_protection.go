@@ -461,6 +461,17 @@ func IsRequestFromTrustedProxy(r *http.Request) bool {
 	return isTrustedProxy(remoteIP)
 }
 
+// IsTrustedProxyAddress reports whether ip, a bare IPv4 or IPv6 address, is in
+// the configured trusted-proxy list. Code holding a resolved client IP uses it
+// to recognise an address that stands for a proxy rather than for one visitor.
+func IsTrustedProxyAddress(ip string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return false
+	}
+	return isTrustedProxy(addr.Unmap())
+}
+
 type trustedProxyCtxKey struct{}
 
 // AnnotateTrustedProxy records whether the original r.RemoteAddr belongs to a
@@ -507,9 +518,14 @@ func GetClientIP(r *http.Request) string {
 		return remoteIPString
 	}
 
-	// Check X-Real-IP header only when X-Forwarded-For is absent.
-	if ip, ok := parseIP(r.Header.Get("X-Real-IP")); ok {
-		return ip.String()
+	// Check X-Real-IP header only when X-Forwarded-For is absent. An interface
+	// zone is local to the forwarding host, as in X-Forwarded-For above; it is
+	// checked before parseIP unmaps, which would drop it from ::ffff:a.b.c.d%z.
+	realIP := r.Header.Get("X-Real-IP")
+	if !strings.Contains(realIP, "%") {
+		if ip, ok := parseIP(realIP); ok {
+			return ip.String()
+		}
 	}
 
 	return remoteIPString
@@ -555,7 +571,10 @@ func ConfigureTrustedProxies(raw string) error {
 }
 
 // SetTrustedProxies updates trusted proxy ranges from CIDR/IP entries.
-// IPs are treated as /32 (IPv4) or /128 (IPv6).
+// IPs are treated as /32 (IPv4) or /128 (IPv6). IPv4-mapped IPv6 entries
+// (::ffff:a.b.c.d, ::ffff:a.b.c.0/120) are stored as plain IPv4, because peers
+// are compared unmapped: kept as IPv6 they would never match, and the proxy
+// would stay untrusted.
 func SetTrustedProxies(entries []string) error {
 	prefixes := make([]netip.Prefix, 0, len(entries))
 
@@ -570,6 +589,12 @@ func SetTrustedProxies(entries []string) error {
 			if err != nil {
 				return fmt.Errorf("invalid trusted proxy CIDR %q: %w", value, err)
 			}
+			if prefix.Addr().Is4In6() {
+				if prefix.Bits() < 96 {
+					return fmt.Errorf("invalid trusted proxy CIDR %q: write IPv4 ranges in IPv4 form", value)
+				}
+				prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+			}
 			prefixes = append(prefixes, prefix.Masked())
 			continue
 		}
@@ -579,8 +604,9 @@ func SetTrustedProxies(entries []string) error {
 			return fmt.Errorf("invalid trusted proxy IP %q: %w", value, err)
 		}
 
+		ip = ip.Unmap()
 		if ip.Is4() {
-			prefixes = append(prefixes, netip.PrefixFrom(ip.Unmap(), 32))
+			prefixes = append(prefixes, netip.PrefixFrom(ip, 32))
 		} else {
 			prefixes = append(prefixes, netip.PrefixFrom(ip, 128))
 		}

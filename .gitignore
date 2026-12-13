@@ -5,6 +5,10 @@
 .env*
 *.api_keys
 /bin/
+# The release workflow's staging and archives: untracked files there would
+# record a release build as modified (+dirty in `ocmsctl version`).
+/build/
+/release/
 /logs/
 .audit
 node_modules/
@@ -25,6 +29,7 @@ Thumbs.db
 
 /cookies.txt
 /ocms
+/ocmsctl
 
 # User content directory
 custom/themes/*

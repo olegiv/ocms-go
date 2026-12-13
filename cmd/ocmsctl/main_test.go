@@ -9,7 +9,11 @@ import (
 	"compress/gzip"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +30,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/olegiv/ocms-go/internal/sitectl"
+	"github.com/olegiv/ocms-go/internal/testutil/elfstub"
 )
 
 // world is a development machine and a server joined by a fake ssh: an ssh
@@ -41,12 +46,7 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	// Provisioning records canonical paths; on macOS the temporary
-	// directory sits behind the /var -> /private/var symlink.
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := canonicalTempDir(t) // provisioning records canonical paths
 	w := &world{out: &bytes.Buffer{}}
 	euid = func() int { return 0 }
 	t.Cleanup(func() { euid = os.Geteuid })
@@ -56,16 +56,21 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	w.server = newApp()
+	w.server.ServerArch = "" // the fixtures are short stubs, not executables for this machine
 	w.server.Root = filepath.Join(root, "opt")
 	w.server.ConfDir = filepath.Join(root, "etc")
 	w.server.SystemdDir = filepath.Join(root, "systemd")
 	w.server.CronFile = filepath.Join(root, "cron")
 	w.server.LogrotateFile = filepath.Join(root, "logrotate")
 	w.server.StateDir = filepath.Join(root, "run")
+	w.server.LogDir = filepath.Join(root, "log")
+	w.server.ProcDir = filepath.Join(root, "proc")
 	w.server.SitesBase = filepath.Join(root, "vhosts")
 	w.server.DefaultGroup = group.Name
 	w.server.HealthTimeout, w.server.Settle = 0, 0
 	w.server.Stdout, w.server.Stderr = w.out, w.out
+	pid := 0
+	binary := filepath.Join(w.server.Root, "bin", "ocms")
 	w.server.Exec = func(_ context.Context, c sitectl.Cmd) error {
 		if c.Name != "systemctl" {
 			return fmt.Errorf("unexpected command on the server: %s", c)
@@ -74,12 +79,56 @@ func newWorld(t *testing.T) *world {
 			_, _ = fmt.Fprintln(c.Stdout, "active")
 			return nil
 		}
+		if c.Args[0] == "show" {
+			switch c.Args[1] {
+			case "--property=ExecStart":
+				_, _ = fmt.Fprintf(c.Stdout, "{ path=%s ; argv[]=%s ; ignore_errors=no ; }\n", binary, binary)
+			case "--property=MainPID":
+				_, _ = fmt.Fprintln(c.Stdout, pid)
+			case "-p": // the output streams: their mode, as systemd prints it
+				mode, _, _ := strings.Cut(lastSetting(dropIns(t, w.server, c.Args[len(c.Args)-1]), c.Args[2]), ":")
+				_, _ = fmt.Fprintln(c.Stdout, mode)
+			}
+			return nil
+		}
+		if c.Args[0] == "cat" {
+			_, _ = fmt.Fprint(c.Stdout, dropIns(t, w.server, c.Args[len(c.Args)-1]))
+			return nil
+		}
 		w.systemctl = append(w.systemctl, strings.Join(c.Args, " "))
+		if c.Args[0] == "start" {
+			pid++
+			dir := filepath.Join(w.server.ProcDir, strconv.Itoa(pid))
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
+			path, err := filepath.EvalSymlinks(binary)
+			if err != nil {
+				path = binary
+			}
+			return os.Symlink(path, filepath.Join(dir, "exe"))
+		}
+		if c.Args[0] == "stop" {
+			pid = 0
+			// The old process directory goes away, as on Linux.
+			if err := os.RemoveAll(w.server.ProcDir); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 
 	w.local = newApp()
 	w.local.Root = w.server.Root // where the server's ocmsctl lives
+	// The fixtures are ELF stubs, not Go builds: a file named ocmsctl* stands
+	// for a build of ocmsctl (TestVersionPrintsTheRecordedModuleVersion tests
+	// the real check).
+	w.local.ToolVersion = func(path string) (string, error) {
+		if strings.HasPrefix(filepath.Base(path), "ocmsctl") {
+			return "(devel)", nil
+		}
+		return "", fmt.Errorf("%s is not ocmsctl", path)
+	}
 	w.local.Stdout, w.local.Stderr = w.out, w.out
 	// Never the developer's environment: an OCMS_DB_PATH there would
 	// have pull replace that database.
@@ -110,6 +159,98 @@ func newWorld(t *testing.T) *world {
 		}
 	}
 	return w
+}
+
+// canonicalTempDir returns a new temporary directory with symlinks resolved:
+// on macOS t.TempDir sits behind the /var -> /private/var symlink.
+// dropIns returns a unit's drop-ins on the test server, as `systemctl cat`
+// shows them.
+func dropIns(t *testing.T, server *sitectl.App, unit string) string {
+	dir := filepath.Join(server.SystemdDir, unit+".service.d")
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	} else if err != nil {
+		t.Error(err)
+		return ""
+	}
+	var config strings.Builder
+	for _, entry := range entries {
+		config.WriteString(read(t, filepath.Join(dir, entry.Name())) + "\n")
+	}
+	return config.String()
+}
+
+// lastSetting returns the last value config gives key.
+func lastSetting(config, key string) string {
+	var value string
+	for line := range strings.SplitSeq(config, "\n") {
+		if name, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok && name == key {
+			value = v
+		}
+	}
+	return value
+}
+
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// chdirTemp makes a new canonical temporary directory the working directory.
+// pull resolves symlinks in the checkout's database and uploads paths, and
+// prints and uses those real paths, so a test whose working directory has
+// the unresolved macOS name would expect database and uploads paths that
+// pull never prints.
+func chdirTemp(t *testing.T) {
+	t.Helper()
+	t.Chdir(canonicalTempDir(t))
+}
+
+// TestTestsStandInCanonicalDirectories keeps this package's tests in
+// chdirTemp: the only Chdir call in this package's test functions must be
+// the one inside chdirTemp. Linux /tmp is usually not a symlink, so CI passes a test that
+// chdirs into an unresolved t.TempDir() and compares paths, while macOS
+// fails it.
+func TestTestsStandInCanonicalDirectories(t *testing.T) {
+	files, err := filepath.Glob("*_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("no test files found in the package directory")
+	}
+	positions := token.NewFileSet()
+	var calls []string
+	for _, file := range files {
+		parsed, parseErr := parser.ParseFile(positions, file, nil, 0)
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+		for _, decl := range parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			ast.Inspect(fn.Body, func(node ast.Node) bool {
+				call, isCall := node.(*ast.CallExpr)
+				if !isCall {
+					return true
+				}
+				if sel, isSel := call.Fun.(*ast.SelectorExpr); isSel && sel.Sel.Name == "Chdir" {
+					calls = append(calls, fn.Name.Name+" at "+positions.Position(call.Pos()).String())
+				}
+				return true
+			})
+		}
+	}
+	if len(calls) != 1 || !strings.HasPrefix(calls[0], "chdirTemp ") {
+		t.Errorf("Chdir calls = %v; change directory only through chdirTemp(t)", calls)
+	}
 }
 
 // addSite provisions example.com on the server, answering health checks.
@@ -177,11 +318,26 @@ func TestSiteAddWritesAStartableProductionConfig(t *testing.T) {
 		}
 	}
 
-	dropIn := read(t, filepath.Join(w.server.SystemdDir, "ocms@example_com.service.d", "instance.conf"))
-	for _, want := range []string{"EnvironmentFile=" + dir + "/.env", "ReadWritePaths=" + dir, "StandardOutput=append:" + dir + "/logs/ocms.log"} {
-		if !strings.Contains(dropIn, want) {
-			t.Errorf("drop-in lacks %q:\n%s", want, dropIn)
+	dropIns := filepath.Join(w.server.SystemdDir, "ocms@example_com.service.d")
+	dropIn := read(t, filepath.Join(dropIns, "instance.conf"))
+	if !strings.Contains(dropIn, "ReadWritePaths="+dir) {
+		t.Errorf("drop-in lacks ReadWritePaths=%s:\n%s", dir, dropIn)
+	}
+	// systemd would read an environment file as root: oCMS reads .env itself.
+	if strings.Contains(dropIn, "EnvironmentFile") {
+		t.Errorf("drop-in names an environment file:\n%s", dropIn)
+	}
+	// The unit's output goes to a file in root's log directory, created
+	// before systemd would create it readable by everyone.
+	logFile := filepath.Join(w.server.LogDir, "example_com", "ocms.log")
+	managed := read(t, filepath.Join(dropIns, "zzzzzzzzzz-managed-log.conf"))
+	for _, want := range []string{"StandardOutput=append:" + logFile, "StandardError=append:" + logFile} {
+		if !strings.Contains(managed, want) {
+			t.Errorf("managed log drop-in lacks %q:\n%s", want, managed)
 		}
+	}
+	if info, err := os.Lstat(logFile); err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o640 {
+		t.Errorf("site log %s: %v, %v", logFile, info, err)
 	}
 	// nginx variables must survive the template untouched.
 	for _, want := range []string{"proxy_pass http://127.0.0.1:" + env["OCMS_SERVER_PORT"] + ";", "proxy_set_header Host $host;", `location ~ /\. {`} {
@@ -191,11 +347,33 @@ func TestSiteAddWritesAStartableProductionConfig(t *testing.T) {
 	}
 }
 
+// TestSiteLogMovesEverySiteOutOfItsTree: `site log --all` repairs a site
+// whose drop-ins send its output into its own tree, as v0.33.0's did.
+func TestSiteLogMovesEverySiteOutOfItsTree(t *testing.T) {
+	w := newWorld(t)
+	dir := w.addSite(t)
+	dropIns := filepath.Join(w.server.SystemdDir, "ocms@example_com.service.d")
+	managed := filepath.Join(dropIns, "zzzzzzzzzz-managed-log.conf")
+	if err := os.Remove(managed); err != nil {
+		t.Fatal(err)
+	}
+	inTree := "[Service]\nStandardOutput=append:" + dir + "/logs/ocms.log\n"
+	if err := os.WriteFile(filepath.Join(dropIns, "instance.conf"), []byte(inTree), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), w.server, []string{"site", "log", "--all"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, managed); !strings.Contains(got, "StandardOutput=append:"+filepath.Join(w.server.LogDir, "example_com", "ocms.log")) {
+		t.Errorf("managed log drop-in:\n%s", got)
+	}
+}
+
 func TestDeployInstallsOverSSHAndRestartsBehindTheHealthGate(t *testing.T) {
 	w := newWorld(t)
 	dir := w.addSite(t)
-	t.Chdir(t.TempDir())
-	for path, content := range map[string]string{"bin/ocms-linux-amd64": "\x7fELFnew build", "custom/themes/mine/theme.json": "{}"} {
+	chdirTemp(t)
+	for path, content := range map[string]string{"bin/ocms-linux-amd64": string(elfstub.Linux("amd64", "new build")), "custom/themes/mine/theme.json": "{}"} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -209,7 +387,7 @@ func TestDeployInstallsOverSSHAndRestartsBehindTheHealthGate(t *testing.T) {
 	if err := run(context.Background(), w.local, []string{"deploy", "root@server", "example_com", "--no-build", "--themes"}, nil); err != nil {
 		t.Fatalf("%v\n%s", err, w.out.String())
 	}
-	if got := read(t, filepath.Join(w.server.Root, "bin", "ocms")); got != "\x7fELFnew build" {
+	if got := read(t, filepath.Join(w.server.Root, "bin", "ocms")); got != string(elfstub.Linux("amd64", "new build")) {
 		t.Errorf("the server runs %q", got)
 	}
 	if got := read(t, filepath.Join(dir, "custom", "themes", "mine", "theme.json")); got != "{}" {
@@ -232,8 +410,54 @@ func TestDeployInstallsOverSSHAndRestartsBehindTheHealthGate(t *testing.T) {
 	if err == nil || len(w.systemctl) != 0 {
 		t.Errorf("tampered upload: err = %v, systemctl calls %v", err, w.systemctl)
 	}
-	if got := read(t, filepath.Join(w.server.Root, "bin", "ocms")); got != "\x7fELFnew build" {
+	if got := read(t, filepath.Join(w.server.Root, "bin", "ocms")); got != string(elfstub.Linux("amd64", "new build")) {
 		t.Errorf("after a refused upload the server runs %q", got)
+	}
+}
+
+// TestDeployToTheSharedSites: --shared-sites names every site on the shared
+// file, as the server sees it, and a deploy to some of them is refused.
+func TestDeployToTheSharedSites(t *testing.T) {
+	w := newWorld(t)
+	w.addSite(t)
+	health := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(health.Close)
+	u, err := url.Parse(health.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(w.server.SitesBase, "example.org"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), w.server, []string{"site", "add", "example.org", me.Username, "--port", u.Port()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	chdirTemp(t)
+	if err := os.MkdirAll("bin", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("bin/ocms-linux-amd64", elfstub.Linux("amd64", "shared build"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w.systemctl = nil
+	err = run(context.Background(), w.local, []string{"deploy", "root@server", "example_com", "--no-build"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "also runs example_org") || len(w.systemctl) != 0 {
+		t.Fatalf("deploy to part of the shared file: %v, systemctl %v", err, w.systemctl)
+	}
+	if err := run(context.Background(), w.local, []string{"deploy", "root@server", "--shared-sites", "--no-build"}, nil); err != nil {
+		t.Fatalf("%v\n%s", err, w.out.String())
+	}
+	for _, unit := range []string{"ocms@example_com", "ocms@example_org"} {
+		if !slices.Contains(w.systemctl, "start "+unit) {
+			t.Errorf("%s did not restart: %v", unit, w.systemctl)
+		}
+	}
+	if err := run(context.Background(), w.local, []string{"deploy", "root@server", "--shared-sites", "example_com"}, nil); err == nil {
+		t.Error("--shared-sites with a named site was accepted")
 	}
 }
 
@@ -261,7 +485,7 @@ func TestPullDeliversAScrubbedSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Chdir(t.TempDir())
+	chdirTemp(t)
 	if err := run(context.Background(), w.local, []string{"pull", "root@server", "example_com", "--yes", "--port", "0"}, nil); err != nil {
 		t.Fatalf("%v\n%s", err, w.out.String())
 	}
@@ -467,8 +691,11 @@ func TestRootSiteOperationsRunAsTheSiteUser(t *testing.T) {
 		t.Fatalf("%v\n%s", err, w.out.String())
 	}
 	backups, err := filepath.Glob(filepath.Join(site, "backups", "ocms_*.db.gz"))
-	if err != nil || len(backups) != 1 {
-		t.Fatalf("backups = %v, %v", backups, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 1 {
+		t.Fatalf("backups = %v, want one", backups)
 	}
 	info, err := os.Stat(backups[0])
 	if err != nil {

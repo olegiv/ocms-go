@@ -7,6 +7,7 @@ This directory contains configuration and scripts for deploying oCMS to Fly.io.
 1. [Fly.io CLI](https://fly.io/docs/hands-on/install-flyctl/) installed
 2. Fly.io account (free tier is sufficient)
 3. Git checkout and Docker with support for Linux AMD64 builds
+4. `dig` and `curl`, which the deployment script uses to check the app's public addresses and homepage
 
 ## Quick Start
 
@@ -57,6 +58,7 @@ Configured in `fly.toml`:
 | `OCMS_ENV` | `production` | Production mode |
 | `OCMS_DO_SEED` | `true` | Enable demo seeding |
 | `OCMS_DEMO_MODE` | `true` | Demo mode indicator |
+| `OCMS_TRUSTED_PROXIES` | Fly proxy peer, app IPv6 and IPv4 | Resolve each visitor's own IP. The peer belongs to the current machine: verify it again if the machine is replaced (see `docs/demo-deployment.md`) |
 
 ### Volumes
 
@@ -83,6 +85,17 @@ fly status
 # View logs
 fly logs
 ```
+
+Before building, the script checks that each A and AAAA address of
+`ocms-demo.fly.dev` is listed in `OCMS_TRUSTED_PROXIES` exactly as `dig`
+prints it. After deploying, it requests the public homepage up to 12 times,
+five seconds apart (one to three minutes), and fails unless a request
+completes with 200. It then sends one tagged request and fails unless the
+Fly logs show, within 30 seconds, that the app resolved it to a public address outside
+`OCMS_TRUSTED_PROXIES` (a private one means a stale proxy peer). On
+failure it prints recent logs; the new release stays live. Fly's health
+checks reach the machine from another address and do not notice a ban that
+blocks visitors.
 
 For a manual remote build, extract `git archive HEAD` into an empty directory
 and run `fly deploy` there to use the committed source and Fly configuration.

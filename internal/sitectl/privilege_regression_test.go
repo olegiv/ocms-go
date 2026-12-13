@@ -111,35 +111,34 @@ func TestRollbackOnlyToAnInstalledRelease(t *testing.T) {
 	}
 }
 
-// The first install over a binary the shell scripts left adopts it as a
-// release and names it as the way back when the new one fails.
-func TestFirstInstallOffersTheLegacyBinaryBack(t *testing.T) {
+// A binary the shell scripts left at bin/app is no release: switching it
+// would change what sites that still launch it start, and a rollback could
+// return to an old build. Install and rollback refuse it before anything
+// changes; migrate replaces it (the Leon rehearsal's second finding).
+func TestSharedReleasesRefuseAPlainBinary(t *testing.T) {
 	env := newTestEnv(t)
-	site, health := env.addSite(t, "a")
+	site, _ := env.addSite(t, "a")
 	if err := os.MkdirAll(env.binDir(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(env.binary(), []byte("legacy"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	legacy := env.now.Add(-time.Hour)
-	if err := os.Chtimes(env.binary(), legacy, legacy); err != nil {
-		t.Fatal(err)
+	for name, err := range map[string]error{
+		"preflight": env.CheckReleaseTargets(context.Background(), []Site{site}, "shared"),
+		"install":   env.install(t, "v1", site),
+		"no sites":  env.install(t, "v1"),
+		"rollback":  env.Rollback(context.Background(), "", []Site{site}),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "run appctl migrate") {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
-	health.set(false)
-	if err := env.install(t, "v1", site); err == nil {
-		t.Fatal("install of an unhealthy release succeeded")
+	if info, err := os.Lstat(env.binary()); err != nil || !info.Mode().IsRegular() || readFile(t, env.binary()) != "legacy" {
+		t.Errorf("bin/app changed: %v, %v", info, err)
 	}
-	want := "rollback <site>... --to " + legacy.UTC().Format(releaseStamp) + "-legacy"
-	if !strings.Contains(env.out.String(), want) {
-		t.Errorf("output does not offer %q:\n%s", want, env.out.String())
-	}
-	health.set(true)
-	if err := env.Rollback(context.Background(), "", []Site{site}); err != nil {
-		t.Fatal(err)
-	}
-	if got := readFile(t, env.binary()); got != "legacy" {
-		t.Errorf("after rollback bin/app runs %q", got)
+	if releases, err := env.Releases(); err != nil || len(releases) != 0 || len(env.host.systemctlCalls()) != 0 {
+		t.Errorf("releases %v, %v; systemctl %v", releases, err, env.host.systemctlCalls())
 	}
 }
 
@@ -203,7 +202,7 @@ func TestStagedBinaryIsNoReleaseUntilInstalled(t *testing.T) {
 	if err := env.Stage(bytes.NewReader(data), sum); err != nil {
 		t.Fatal(err)
 	}
-	if staged, _ := filepath.Glob(filepath.Join(env.releasesDir(), ".staged-*")); len(staged) != 1 {
-		t.Errorf("staged binaries %v, want only the newest", staged)
+	if staged, _ := filepath.Glob(filepath.Join(env.releasesDir(), ".staged-*")); len(staged) != 2 {
+		t.Errorf("staged binaries %v, want both unconsumed digests", staged)
 	}
 }
