@@ -13,10 +13,10 @@ import (
 )
 
 // MenuWithItems represents a menu with its items for caching.
-// Items includes page data (title, slug) from JOIN for URL building.
+// Page metadata is present only for published targets.
 type MenuWithItems struct {
 	Menu  store.Menu
-	Items []store.ListMenuItemsWithPageRow
+	Items []store.ListMenuItemsWithPublishedPageRow
 }
 
 // MenuCache provides cached access to menus.
@@ -135,8 +135,7 @@ func (c *MenuCache) loadAll(ctx context.Context) error {
 	c.menus = make(map[string]*MenuWithItems, len(menus))
 
 	for _, menu := range menus {
-		// Use ListMenuItemsWithPage to include page slugs for URL building
-		items, err := c.queries.ListMenuItemsWithPage(ctx, menu.ID)
+		items, err := c.queries.ListMenuItemsWithPublishedPage(ctx, menu.ID)
 		if err != nil {
 			return err
 		}

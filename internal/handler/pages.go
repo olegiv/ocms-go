@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -136,7 +137,9 @@ func (h *PagesHandler) invalidatePageCache(pageID int64) {
 
 // dispatchPageEvent dispatches a page-related webhook event.
 func (h *PagesHandler) dispatchPageEvent(ctx context.Context, eventType string, page store.Page, authorEmail string) {
-	if h.dispatcher == nil {
+	// Shared demo drafts are local to the demo. A retained subscription must
+	// not receive events from the draft editor.
+	if h.dispatcher == nil || (middleware.IsDemoMode() && page.Status == PageStatusDraft) {
 		return
 	}
 	webhook.DispatchPageEvent(ctx, h.dispatcher, eventType, page, authorEmail)
@@ -374,6 +377,7 @@ type PageCategoryNode struct {
 type FeaturedImageData struct {
 	ID        int64
 	Filename  string
+	Alt       string
 	Filepath  string
 	Thumbnail string
 	Mimetype  string
@@ -533,13 +537,14 @@ func (h *PagesHandler) NewForm(w http.ResponseWriter, r *http.Request) {
 
 // Create handles POST /admin/pages - creates a new page.
 func (h *PagesHandler) Create(w http.ResponseWriter, r *http.Request) {
-	if demoGuard(w, r, h.renderer, middleware.RestrictionContentReadOnly, redirectAdminPagesNew) {
+	lang := h.renderer.GetAdminLang(r)
+
+	if !h.parsePageForm(w, r, lang, redirectAdminPagesNew) {
 		return
 	}
 
-	lang := h.renderer.GetAdminLang(r)
-
-	if !parseFormOrRedirect(w, r, h.renderer, redirectAdminPagesNew) {
+	if demoPageFormBlocked(r) {
+		demoDraftWriteForbidden(w, lang)
 		return
 	}
 
@@ -650,6 +655,9 @@ func (h *PagesHandler) Create(w http.ResponseWriter, r *http.Request) {
 		VideoUrl:          input.VideoURL,
 		VideoTitle:        input.VideoTitle,
 	}, h.formWrite(r, input, nil))
+	if demoPageSaveBudgetExceeded(w, lang, err) {
+		return
+	}
 	if errs := pageWriteFormErrors(lang, err); errs != nil {
 		h.renderPageFormErrors(w, r, nil, input, errs, http.StatusUnprocessableEntity)
 		return
@@ -692,6 +700,67 @@ func isValidPageType(pageType string) bool {
 	return false
 }
 
+const maxDemoPageFormBytes = 64 << 10
+
+func (h *PagesHandler) parsePageForm(w http.ResponseWriter, r *http.Request, lang, redirectURL string) bool {
+	if !middleware.IsDemoMode() {
+		return parseFormOrRedirect(w, r, h.renderer, redirectURL)
+	}
+
+	remaining := int64(maxDemoPageFormBytes - len(r.URL.RawQuery))
+	if remaining < 0 || r.ContentLength > remaining {
+		http.Error(w, i18n.T(lang, "pages.demo_form_too_large"), http.StatusRequestEntityTooLarge)
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/x-www-form-urlencoded" {
+		http.Error(w, http.StatusText(http.StatusUnsupportedMediaType), http.StatusUnsupportedMediaType)
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, remaining)
+	if err = r.ParseForm(); err != nil {
+		var limitErr *http.MaxBytesError
+		if errors.As(err, &limitErr) {
+			http.Error(w, i18n.T(lang, "pages.demo_form_too_large"), http.StatusRequestEntityTooLarge)
+		} else {
+			flashError(w, r, h.renderer, redirectURL, "Invalid form data")
+		}
+		return false
+	}
+	return true
+}
+
+var errDemoPageSaveBudget = errors.New("shared demo draft save limit reached")
+
+func demoPageSaveBudgetExceeded(w http.ResponseWriter, lang string, err error) bool {
+	if !errors.Is(err, errDemoPageSaveBudget) {
+		return false
+	}
+	http.Error(w, i18n.T(lang, "pages.demo_save_budget"), http.StatusTooManyRequests)
+	return true
+}
+
+// Only the admin page form can save drafts on the shared demo.
+func demoPageFormBlocked(r *http.Request) bool {
+	if !middleware.IsDemoMode() {
+		return false
+	}
+	status := r.FormValue("status")
+	return (status != "" && status != PageStatusDraft) ||
+		r.FormValue("scheduled_at") != "" || r.FormValue("published_at") != "" ||
+		r.FormValue("ai_access_present") != ""
+}
+
+func protectedDemoPage(page store.Page) bool {
+	return middleware.IsDemoMode() && (page.Status != PageStatusDraft || page.ScheduledAt.Valid)
+}
+
+// demoDraftWriteForbidden is the same policy response for a disallowed status,
+// a protected page, or a draft that became protected while it was open.
+func demoDraftWriteForbidden(w http.ResponseWriter, lang string) {
+	http.Error(w, i18n.T(lang, "pages.demo_drafts_only"), http.StatusForbidden)
+}
+
 // EditForm handles GET /admin/pages/{id} - displays the edit page form.
 func (h *PagesHandler) EditForm(w http.ResponseWriter, r *http.Request) {
 	adminLang := h.renderer.GetAdminLang(r)
@@ -704,6 +773,20 @@ func (h *PagesHandler) EditForm(w http.ResponseWriter, r *http.Request) {
 
 	page, ok := h.requirePageWithRedirect(w, r, id)
 	if !ok {
+		return
+	}
+
+	if protectedDemoPage(page) {
+		data := adminviews.DemoProtectedPageViewData{Title: page.Title, Summary: page.Summary, Body: page.Body, StatusKey: "status.scheduled"}
+		if page.Status == PageStatusPublished {
+			data.StatusKey = "status.published"
+			data.PublicURL = publicPagePath(r.Context(), h.queries, page)
+		}
+		if image := h.loadImageData(r.Context(), page.FeaturedImageID); image != nil {
+			data.ImageURL, data.ImageAlt = image.Filepath, image.Alt
+		}
+		pc := buildPageContext(r, h.sessionManager, h.renderer, page.Title, pagesEditBreadcrumbs(adminLang, page.Title, page.ID))
+		renderTempl(w, r, adminviews.DemoProtectedPage(pc, data))
 		return
 	}
 
@@ -792,10 +875,6 @@ func (h *PagesHandler) EditForm(w http.ResponseWriter, r *http.Request) {
 
 // Update handles PUT /admin/pages/{id} - updates an existing page.
 func (h *PagesHandler) Update(w http.ResponseWriter, r *http.Request) {
-	if demoGuard(w, r, h.renderer, middleware.RestrictionContentReadOnly, redirectAdminPages) {
-		return
-	}
-
 	lang := h.renderer.GetAdminLang(r)
 
 	id, err := ParseIDParam(r)
@@ -804,12 +883,17 @@ func (h *PagesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !parseFormOrRedirect(w, r, h.renderer, fmt.Sprintf(redirectAdminPagesID, id)) {
+	if !h.parsePageForm(w, r, lang, fmt.Sprintf(redirectAdminPagesID, id)) {
 		return
 	}
 	existingPage, err := h.queries.GetPageByID(r.Context(), id)
 	if err != nil {
 		h.preservePageEdits(w, r, id, fmt.Errorf("load page before editing: %w", err))
+		return
+	}
+
+	if protectedDemoPage(existingPage) || demoPageFormBlocked(r) {
+		demoDraftWriteForbidden(w, lang)
 		return
 	}
 
@@ -927,6 +1011,13 @@ func (h *PagesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		VideoUrl:          input.VideoURL,
 		VideoTitle:        input.VideoTitle,
 	}, existingPage.Slug, h.formWrite(r, input, submittedPageRevision(r)))
+	if errors.Is(err, errProtectedDemoPage) {
+		demoDraftWriteForbidden(w, lang)
+		return
+	}
+	if demoPageSaveBudgetExceeded(w, lang, err) {
+		return
+	}
 	if h.pageConflict(w, r, err, existingPage, input) {
 		return
 	}
@@ -1110,7 +1201,11 @@ func (h *PagesHandler) renderPageFormErrors(w http.ResponseWriter, r *http.Reque
 		data.AllLanguages = ListActiveLanguagesWithFallback(ctx, h.queries)
 	} else {
 		titleKey, breadcrumbs = "pages.edit", pagesEditBreadcrumbs(lang, existingPage.Title, pageID)
-		data.PublicURL = publicPagePath(ctx, h.queries, *existingPage)
+		if middleware.IsDemoMode() {
+			data.PublicURL = sessionPreviewPath(*existingPage)
+		} else {
+			data.PublicURL = publicPagePath(ctx, h.queries, *existingPage)
+		}
 		// Keep the submitted revision, including an explicit conflict confirmation.
 		if revision := submittedPageRevision(r); revision != nil {
 			data.FormValues["base_revision"] = strconv.FormatInt(*revision, 10)
@@ -1760,6 +1855,8 @@ func (h *PagesHandler) validatePageSlugUpdate(ctx context.Context, slug string, 
 // path segment, discovered inside the write's own transaction.
 var errPageRouteTaken = errors.New("page route is taken by a language prefix")
 
+var errProtectedDemoPage = errors.New("page is read-only in demo mode")
+
 // pageFormWrite carries the editor, displayed revision and form-related work.
 type pageFormWrite struct {
 	UserID       int64
@@ -1796,6 +1893,10 @@ func (h *PagesHandler) updatePageGuarded(ctx context.Context, params store.Updat
 		if err != nil {
 			return store.Page{}, err
 		}
+		// The scheduler can publish a page after the form was opened.
+		if protectedDemoPage(current) {
+			return store.Page{}, errProtectedDemoPage
+		}
 		if params.FeaturedImageID != current.FeaturedImageID {
 			if err := pagewrite.FeaturedImageSize(ctx, work.Q, params.FeaturedImageID); err != nil {
 				return store.Page{}, err
@@ -1813,6 +1914,17 @@ func (h *PagesHandler) writePageGuarded(ctx context.Context, slug, currentSlug s
 	work, err := pagewrite.InTx(ctx, h.db, provenance.Principal{UserID: option.UserID, Source: "human", Transport: "admin"}, func(work *pagewrite.Tx) error {
 		if err := pagewrite.RequireEditor(ctx, work.Q, option.UserID); err != nil {
 			return err
+		}
+		if middleware.IsDemoMode() {
+			// The daily reset replaces the database. Charge every successful save,
+			// including no-ops, and roll back the charge with any failed write.
+			rows, err := work.Q.ChargeDemoPageSave(ctx)
+			if err != nil {
+				return err
+			}
+			if rows == 0 {
+				return errDemoPageSaveBudget
+			}
 		}
 		if slug != currentSlug {
 			if err := pagewrite.SlugAvailable(ctx, work.Q, slug, 0); err != nil {
@@ -1968,6 +2080,7 @@ func (h *PagesHandler) queryImageData(ctx context.Context, id sql.NullInt64) (*F
 	return &FeaturedImageData{
 		ID:        media.ID,
 		Filename:  media.Filename,
+		Alt:       media.Alt.String,
 		Filepath:  model.MediaURL(model.VariantOriginal, media.Uuid, media.Filename),
 		Thumbnail: model.MediaURL("thumbnail", media.Uuid, media.Filename),
 		Mimetype:  media.MimeType,
@@ -2058,6 +2171,9 @@ const (
 // pasted embed or a value outside the allowed range would otherwise vanish
 // without a word.
 func (h *PagesHandler) pageSaved(w http.ResponseWriter, r *http.Request, pageID int64, successURL, action string, removed []string) {
+	if middleware.IsDemoMode() {
+		successURL = fmt.Sprintf(redirectAdminPagesID, pageID)
+	}
 	if len(removed) == 0 {
 		flashSuccess(w, r, h.renderer, successURL, action+" successfully")
 		return

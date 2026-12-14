@@ -1065,6 +1065,12 @@ func (h *FormsHandler) Show(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	previewOnly := middleware.IsDemoMode() && slug == store.DemoContactFormSlug
+	if previewOnly && !store.IsDemoContactForm(*form) {
+		h.publicFormNotFound(w, r)
+		return
+	}
+
 	// Update language context to match form's language
 	r = h.updateLanguageContext(w, r, form.LanguageCode)
 
@@ -1078,6 +1084,7 @@ func (h *FormsHandler) Show(w http.ResponseWriter, r *http.Request) {
 	base := h.getPublicFormBaseTemplateData(r, *form)
 	data := FormTemplateData{
 		BaseTemplateData: base,
+		PreviewOnly:      previewOnly,
 		Form:             *form,
 		Fields:           fields,
 		Errors:           make(map[string]string),
@@ -1091,6 +1098,10 @@ func (h *FormsHandler) Show(w http.ResponseWriter, r *http.Request) {
 // Submit handles POST /forms/{slug} - processes form submission.
 func (h *FormsHandler) Submit(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
+	if middleware.IsDemoMode() && slug == store.DemoContactFormSlug {
+		http.Error(w, "The demo contact route does not accept submissions.", http.StatusForbidden)
+		return
+	}
 
 	form := h.getActiveFormBySlug(w, r, slug)
 	if form == nil {
@@ -2059,11 +2070,12 @@ func (h *FormsHandler) TranslateForm(w http.ResponseWriter, r *http.Request) {
 // FormTemplateData holds data for form template rendering.
 type FormTemplateData struct {
 	BaseTemplateData
-	Form    store.Form
-	Fields  []store.FormField
-	Errors  map[string]string
-	Values  map[string]string
-	Success bool
+	PreviewOnly bool
+	Form        store.Form
+	Fields      []store.FormField
+	Errors      map[string]string
+	Values      map[string]string
+	Success     bool
 	// CSRFToken is intentionally left unassigned so existing HTML theme
 	// templates that still reference {{.CSRFToken}} render an empty string
 	// instead of failing with "can't evaluate field CSRFToken". The session
@@ -2136,6 +2148,7 @@ func (h *FormsHandler) buildPublicFormViewData(r *http.Request, data FormTemplat
 	return PublicFormViewData{
 		Base:           data.BaseTemplateData,
 		FormTitle:      data.Form.Title,
+		PreviewOnly:    data.PreviewOnly,
 		FormSlug:       data.Form.Slug,
 		Description:    description,
 		SuccessMessage: successMsg,

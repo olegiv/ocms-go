@@ -13,7 +13,7 @@
 
 **Live demo:** [ocms-demo.fly.dev](https://ocms-demo.fly.dev/) · **Admin:** [/admin](https://ocms-demo.fly.dev/admin)
 
-Poke around, break things, see how it feels. The demo resets to a clean state every 24 hours (daily cron at 01:00 UTC, plus a catch-up reset on machine wake if Fly auto-stopped the instance during a quiet period). Worst-case staleness: 24h + the idle gap.
+Use **Fill demo credentials** to sign in. Open the sample article from the dashboard or create a draft and choose an image from the media library. Other visitors share the demo, so use sample content. Drafts are cleared at the daily 01:00 UTC reset or on the next wake if the reset was missed.
 
 Hosted on [Fly.io](https://fly.io) — see [`fly.toml`](fly.toml) and [`docs/demo-deployment.md`](docs/demo-deployment.md) for the full deployment recipe.
 
@@ -548,9 +548,7 @@ renamed or replaced admin is not brought back by a restart with
 
 With `OCMS_DEMO_MODE=true` (requires `OCMS_DO_SEED=true`), additional demo content is seeded including sample pages, categories, tags, media, and menu items. Two demo users are created:
 
-- **Admin**: demo@example.com; its password is rotated to a random value on
-  every startup and shown in the informer bar (the default admin's
-  `changeme1234` is rotated away too)
+- **Admin** (`demo@example.com`). Follow the back-office link in the demo banner and choose **Fill demo credentials** on the sign-in page. The password changes on every startup. Demo mode also replaces the default admin password if it is still `changeme1234`.
 - **Editor**: editor@example.com / demo1234demo
 
 See [docs/demo-deployment.md](docs/demo-deployment.md) for Fly.io deployment and demo configuration details.

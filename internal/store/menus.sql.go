@@ -509,31 +509,38 @@ SELECT
     mi.id, mi.menu_id, mi.parent_id, mi.title, mi.url, mi.target, mi.page_id, mi.position, mi.css_class, mi.is_active, mi.created_at, mi.updated_at,
     p.title as page_title,
     p.slug as page_slug,
-    p.language_code as page_language_code
+    p.language_code as page_language_code,
+    pl.is_active as page_language_is_active,
+    pl.is_default as page_language_is_default
 FROM menu_items mi
 LEFT JOIN pages p ON mi.page_id = p.id AND p.status = 'published'
+LEFT JOIN languages pl ON p.language_code = pl.code
 WHERE mi.menu_id = ?
 ORDER BY mi.position
 `
 
 type ListMenuItemsWithPublishedPageRow struct {
-	ID               int64          `json:"id"`
-	MenuID           int64          `json:"menu_id"`
-	ParentID         sql.NullInt64  `json:"parent_id"`
-	Title            string         `json:"title"`
-	Url              sql.NullString `json:"url"`
-	Target           sql.NullString `json:"target"`
-	PageID           sql.NullInt64  `json:"page_id"`
-	Position         int64          `json:"position"`
-	CssClass         sql.NullString `json:"css_class"`
-	IsActive         bool           `json:"is_active"`
-	CreatedAt        time.Time      `json:"created_at"`
-	UpdatedAt        time.Time      `json:"updated_at"`
-	PageTitle        sql.NullString `json:"page_title"`
-	PageSlug         sql.NullString `json:"page_slug"`
-	PageLanguageCode sql.NullString `json:"page_language_code"`
+	ID                    int64          `json:"id"`
+	MenuID                int64          `json:"menu_id"`
+	ParentID              sql.NullInt64  `json:"parent_id"`
+	Title                 string         `json:"title"`
+	Url                   sql.NullString `json:"url"`
+	Target                sql.NullString `json:"target"`
+	PageID                sql.NullInt64  `json:"page_id"`
+	Position              int64          `json:"position"`
+	CssClass              sql.NullString `json:"css_class"`
+	IsActive              bool           `json:"is_active"`
+	CreatedAt             time.Time      `json:"created_at"`
+	UpdatedAt             time.Time      `json:"updated_at"`
+	PageTitle             sql.NullString `json:"page_title"`
+	PageSlug              sql.NullString `json:"page_slug"`
+	PageLanguageCode      sql.NullString `json:"page_language_code"`
+	PageLanguageIsActive  sql.NullBool   `json:"page_language_is_active"`
+	PageLanguageIsDefault sql.NullBool   `json:"page_language_is_default"`
 }
 
+// Keep the page ID for unavailable targets so consumers can omit the item
+// without falling back to any stored URL.
 func (q *Queries) ListMenuItemsWithPublishedPage(ctx context.Context, menuID int64) ([]ListMenuItemsWithPublishedPageRow, error) {
 	rows, err := q.db.QueryContext(ctx, listMenuItemsWithPublishedPage, menuID)
 	if err != nil {
@@ -559,6 +566,8 @@ func (q *Queries) ListMenuItemsWithPublishedPage(ctx context.Context, menuID int
 			&i.PageTitle,
 			&i.PageSlug,
 			&i.PageLanguageCode,
+			&i.PageLanguageIsActive,
+			&i.PageLanguageIsDefault,
 		); err != nil {
 			return nil, err
 		}
