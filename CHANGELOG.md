@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-14 - Refreshed Fly.io demo and admin walkthrough
+
+### Fly.io demo
+
+- **Explore a realistic sample site.** The demo homepage and articles use
+  editorial photos with responsive variants. The homepage links to the back
+  office, the getting-started article, and the repository.
+  [#227](https://github.com/olegiv/ocms-go/issues/227),
+  [#231](https://github.com/olegiv/ocms-go/issues/231)
+- **Follow the admin walkthrough.** Fill the current demo credentials from
+  the sign-in page, then open the sample article from the dashboard and
+  follow it to the published view. The editor marks the sample read-only.
+  [#225](https://github.com/olegiv/ocms-go/issues/225),
+  [#226](https://github.com/olegiv/ocms-go/issues/226)
+- **Save and reopen shared drafts.** Start a new draft or inspect a seeded
+  editorial example. Published and scheduled pages stay read-only. The
+  daily Fly.io reset at 01:00 UTC clears shared drafts.
+  [#229](https://github.com/olegiv/ocms-go/issues/229),
+  [#230](https://github.com/olegiv/ocms-go/issues/230)
+- **Inspect a sample Contact form.** The example includes field types,
+  required fields, and validation rules. Its public preview has disabled
+  controls and rejects submissions.
+  [#232](https://github.com/olegiv/ocms-go/issues/232)
+- **Keep your session across a Fly Machine restart.** Restarting the app
+  rotates the shared demo password while preserving existing sessions.
+  The daily database reset still ends those sessions.
+  [#228](https://github.com/olegiv/ocms-go/issues/228)
+
+### Back office
+
+- The API reference opens inside the admin layout. The standalone API
+  documentation remains available. The import, export, and image-picker
+  controls have contextual help in English and Russian.
+  [#223](https://github.com/olegiv/ocms-go/issues/223),
+  [#224](https://github.com/olegiv/ocms-go/issues/224)
+- Import and export explain the JSON and ZIP workflows. Demo visitors can
+  inspect the screens in read-only mode.
+  [#222](https://github.com/olegiv/ocms-go/issues/222)
+
+### Security
+
+- Demo draft forms have a 64 KiB request limit, per-IP throttling, and a
+  shared budget of 256 successful saves per reset. Draft saves also skip
+  outbound page webhooks in demo mode.
+  [#246](https://github.com/olegiv/ocms-go/pull/246)
+- The reserved demo Contact route blocks submissions even when an existing
+  form or redirect uses that path. Public navigation shows page-backed links
+  only while their targets are published.
+  [#246](https://github.com/olegiv/ocms-go/pull/246)
+
 ## [0.34.0] - 2026-12-09 - Safer deployments with ocmsctl and Sentinel fixes
 
 ### Upgrade notes
@@ -2368,7 +2418,8 @@ structural dependency.
 - **Import/Export**: JSON/ZIP with conflict resolution
 - **Caching**: In-memory + Redis support
 
-[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/olegiv/ocms-go/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/olegiv/ocms-go/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/olegiv/ocms-go/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/olegiv/ocms-go/compare/v0.31.0...v0.32.0
