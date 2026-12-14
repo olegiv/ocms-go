@@ -3,6 +3,11 @@
     "language": "en",
     "messages": [
         {
+            "id": "pages.snippets_unavailable",
+            "message": "Snippet editing is no longer available. Nothing was saved. Save again to keep your page edits.",
+            "translation": "Snippet editing is no longer available. Nothing was saved. Save again to keep your page edits."
+        },
+        {
             "id": "media.picker_demo_restriction",
             "message": "Choose an existing demo image. Uploads are disabled on the shared demo.",
             "translation": "Choose an existing demo image. Uploads are disabled on the shared demo."
@@ -3091,6 +3096,11 @@
             "id": "modules.activation_password_description",
             "message": "This module can read and change every table, user accounts and sessions included. Enter your current password to activate it.",
             "translation": "This module can read and change every table, user accounts and sessions included. Enter your current password to activate it."
+        },
+        {
+            "id": "modules.snippets_activation",
+            "message": "This lets every administrator run code on public pages and in the dedicated draft preview. Enter your current password to activate it. Edits need no further confirmation. Reactivation also restores previously saved scripts.",
+            "translation": "This lets every administrator run code on public pages and in the dedicated draft preview. Enter your current password to activate it. Edits need no further confirmation. Reactivation also restores previously saved scripts."
         },
         {
             "id": "modules.activation_password_required",

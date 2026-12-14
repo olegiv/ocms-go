@@ -498,3 +498,22 @@ func TestCSPReporting(t *testing.T) {
 		}
 	}
 }
+
+func TestCSPHostSourceDNSLengthLimits(t *testing.T) {
+	label := strings.Repeat("a", 63)
+	host := label + "." + label + "." + label + "." + strings.Repeat("b", 61)
+	for _, tc := range []struct {
+		source string
+		valid  bool
+	}{
+		{"https://" + label + ".test", true},
+		{"https://" + label + "a.test", false},
+		{"https://" + host + ":65535", true},
+		{"https://" + host + "b:65535", false},
+		{"https://*." + host, true},
+	} {
+		if got := IsCSPHostSource(tc.source); got != tc.valid {
+			t.Errorf("IsCSPHostSource(%q) = %t, want %t", tc.source, got, tc.valid)
+		}
+	}
+}

@@ -7,12 +7,14 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/olegiv/ocms-go/internal/middleware"
+	"github.com/olegiv/ocms-go/internal/service"
 	"github.com/olegiv/ocms-go/internal/store"
 	"github.com/olegiv/ocms-go/internal/testutil"
 )
@@ -32,8 +34,8 @@ type editorGateModule struct {
 
 func (m *editorGateModule) EditorAdminRoutes() bool { return m.allow }
 
-func adminRouteRequest(router http.Handler, path string, role string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodGet, path, nil)
+func adminRouteRequest(router http.Handler, method, path, role string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, nil)
 	if role != "" {
 		req = req.WithContext(context.WithValue(req.Context(), middleware.ContextKeyUser, store.User{ID: 7, Email: role + "@example.com", Role: role}))
 	}
@@ -73,7 +75,7 @@ func TestAdminRouteAllGatesEditorsUnlessOptedIn(t *testing.T) {
 		{"admin allowed on opted-in module", "/opted-in", "admin", http.StatusNoContent, ""},
 		{"anonymous redirected on plain module", "/plain", "", http.StatusSeeOther, ""},
 	} {
-		w := adminRouteRequest(router, tc.path, tc.role)
+		w := adminRouteRequest(router, http.MethodGet, tc.path, tc.role)
 		if w.Code != tc.wantCode {
 			t.Errorf("%s: status = %d, want %d (body %q)", tc.name, w.Code, tc.wantCode, w.Body.String())
 		}
@@ -84,5 +86,54 @@ func TestAdminRouteAllGatesEditorsUnlessOptedIn(t *testing.T) {
 
 	if AllowsEditors(plain) || AllowsEditors(optedOut) || !AllowsEditors(optedIn) {
 		t.Error("AllowsEditors must mirror the EditorAccessible opt-in")
+	}
+}
+
+type adminDenialModule struct {
+	BaseModule
+	denials []AdminDenial
+}
+
+func (m *adminDenialModule) RegisterAdminRoutes(router chi.Router) {
+	router.HandleFunc("/"+m.Name(), func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
+func (m *adminDenialModule) LogAdminDenial(_ *http.Request, _ *service.EventService, denial AdminDenial) {
+	m.denials = append(m.denials, denial)
+}
+
+func TestAdminRouteAllLogsInactiveDenialsOnlyForUnsafeMethods(t *testing.T) {
+	r := NewRegistry(testutil.TestLoggerSilent())
+	r.ctx = &Context{Events: new(service.EventService)}
+	m := &adminDenialModule{BaseModule: NewBaseModule("denial-logger", "1.0.0", "records denials")}
+	if err := r.Register(m); err != nil {
+		t.Fatal(err)
+	}
+	r.activeStatus[m.Name()] = false
+	router := chi.NewRouter()
+	r.AdminRouteAll(router)
+
+	for _, tc := range []struct {
+		method string
+		want   []AdminDenial
+	}{
+		{http.MethodGet, nil},
+		{http.MethodHead, nil},
+		{http.MethodOptions, nil},
+		{http.MethodPost, []AdminDenial{AdminDenialModuleInactive}},
+		{http.MethodPatch, []AdminDenial{AdminDenialModuleInactive}},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			m.denials = nil
+			w := adminRouteRequest(router, tc.method, "/"+m.Name(), "admin")
+			if location := w.Header().Get("Location"); w.Code != http.StatusSeeOther || location != "/admin/modules" {
+				t.Errorf("inactive admin route returned %d with Location %q, want 303 to /admin/modules", w.Code, location)
+			}
+			if !slices.Equal(m.denials, tc.want) {
+				t.Errorf("admin denials = %v, want %v", m.denials, tc.want)
+			}
+		})
 	}
 }

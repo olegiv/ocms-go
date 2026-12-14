@@ -12,6 +12,7 @@ import (
 	"errors"
 	"html/template"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
@@ -207,6 +208,22 @@ type EditorAccessible interface {
 	// routes. The module's own handlers remain responsible for any finer
 	// checks.
 	EditorAdminRoutes() bool
+}
+
+// AdminDenial identifies the registry check that refused a module admin request.
+type AdminDenial uint8
+
+const (
+	// AdminDenialRoleRequired is an admin role check refusal.
+	AdminDenialRoleRequired AdminDenial = iota
+	// AdminDenialModuleInactive is a refusal because the module is inactive.
+	AdminDenialModuleInactive
+)
+
+// AdminDenialLogger optionally records refusals at the admin role gate and
+// unsafe admin requests refused because the module is inactive.
+type AdminDenialLogger interface {
+	LogAdminDenial(*http.Request, *service.EventService, AdminDenial)
 }
 
 // CSPSourcer is an optional interface for modules that load resources from

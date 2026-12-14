@@ -4,7 +4,6 @@
 package handler
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -2083,31 +2082,14 @@ type FormTemplateData struct {
 	CSRFToken template.HTML
 }
 
-// render renders a form page using the active theme's render engine.
-// For templ engine: renders via templ component.
-// For html engine: renders via html/template through activeTheme.RenderPage.
+// Forms share the layout and its site-wide snippets with the rest of the frontend.
 func (h *FormsHandler) render(w http.ResponseWriter, r *http.Request, data FormTemplateData) {
-	activeTheme := h.themeManager.GetActiveTheme()
-
-	engine := theme.EngineTempl
-	if activeTheme != nil {
-		engine = activeTheme.RenderEngine()
+	active := h.themeManager.GetActiveTheme()
+	var comp templ.Component
+	if active == nil || active.RenderEngine() != theme.EngineHTML {
+		comp = FrontendFormPage(h.buildPublicFormViewData(r, data))
 	}
-
-	if engine == theme.EngineHTML {
-		var buf bytes.Buffer
-		if err := activeTheme.RenderPage(&buf, "form", data); err != nil {
-			slog.Error("html theme form render failed", "theme", activeTheme.Name, "error", err)
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(buf.Bytes())
-		return
-	}
-
-	viewData := h.buildPublicFormViewData(r, data)
-	renderTempl(w, r, FrontendFormPage(viewData))
+	h.frontendHandler.renderTheme(w, r, active, "form", data, comp)
 }
 
 // buildPublicFormViewData converts FormTemplateData to the templ-friendly PublicFormViewData.

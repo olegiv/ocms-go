@@ -98,6 +98,72 @@ func TestPreviewRedactionPrecedesApplicationObservers(t *testing.T) {
 	}
 }
 
+func TestAddPublicBaseAfterSanitizeTheme(t *testing.T) {
+	const raw = `<!-- fake <head> --><html><head data-layout="preview"><base href="/from-theme/">` +
+		`<link rel="stylesheet" href="/static/theme.css"></head><body><base href="/from-page/"></body></html>`
+	body, err := preview.SanitizeTheme([]byte(raw), "Revision 1", "Omitted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "<base") {
+		t.Fatalf("sanitizer retained an authored base: %s", body)
+	}
+	const path = `/page?first="quoted"&second=value`
+	const opening = `<head data-layout="preview">`
+	want := strings.Replace(string(body), opening, opening+`<base href="/page?first=&#34;quoted&#34;&amp;second=value">`, 1)
+	if got, added := preview.AddPublicBase(body, path); !added || string(got) != want {
+		t.Fatalf("base insertion = %s, want %s", got, want)
+	}
+}
+
+func TestAddPublicBaseWithoutPathOrHead(t *testing.T) {
+	for _, tc := range []struct {
+		name, doc, publicPath string
+	}{
+		{"empty path", `<html><head></head><body>Text</body></html>`, ""},
+		{"no head start tag", `<html></head><body><header>Text</header></body></html>`, "/page"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, added := preview.AddPublicBase([]byte(tc.doc), tc.publicPath)
+			if added || string(got) != tc.doc {
+				t.Fatalf("AddPublicBase = (%q, %t), want (%q, false)", got, added, tc.doc)
+			}
+		})
+	}
+}
+
+func TestAddPublicBaseSkipsHeadLookalikes(t *testing.T) {
+	const publicPath = "/page"
+	const opening = `<HEAD data-layout="preview">`
+	const base = `<base href="/page">`
+	const body = `<body>Text</body></html>`
+	for _, tc := range []struct {
+		name, prefix string
+	}{
+		{"style", `<html><style>.x::before { content: "<head>"; }</style>`},
+		{"title", `<html><title>Example <head></title>`},
+		{"noscript", `<html><noscript><head></noscript>`},
+		{"script", `<html><script>const tag = "<head>";</script>`},
+		{"attribute", `<html data-example="<head>">`},
+		{"comment", `<html><!-- fake <head> -->`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withoutHead := tc.prefix + body
+			got, added := preview.AddPublicBase([]byte(withoutHead), publicPath)
+			if added || string(got) != withoutHead {
+				t.Errorf("without a head, AddPublicBase = (%q, %t), want (%q, false)", got, added, withoutHead)
+			}
+
+			tail := `<meta charset="utf-8"></HEAD>` + body
+			got, added = preview.AddPublicBase([]byte(tc.prefix+opening+tail), publicPath)
+			want := tc.prefix + opening + base + tail
+			if !added || string(got) != want {
+				t.Errorf("with a head, AddPublicBase = (%q, %t), want (%q, true)", got, added, want)
+			}
+		})
+	}
+}
+
 func TestShareRedactionDoesNotTurnUnsafeURLsIntoValidTransport(t *testing.T) {
 	for _, tc := range []struct {
 		path    string

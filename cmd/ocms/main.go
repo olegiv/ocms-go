@@ -73,6 +73,7 @@ import (
 	"github.com/olegiv/ocms-go/modules/migrator"
 	"github.com/olegiv/ocms-go/modules/privacy"
 	"github.com/olegiv/ocms-go/modules/sentinel"
+	"github.com/olegiv/ocms-go/modules/snippets"
 	"github.com/olegiv/ocms-go/web"
 
 	// Custom modules — loaded via init() self-registration
@@ -243,6 +244,16 @@ func mountLanguageAwareFrontendRoutes(
 	frontendRouter.Use(languageMiddleware)
 	configure(frontendRouter)
 	r.Mount(handler.RouteRoot, frontendRouter)
+}
+
+// frontend404Segments classifies core, non-private route namespaces. Module
+// namespaces come from the routes registered by the module registry.
+// TestTopLevelRoutesClassifyFrontend404s keeps this policy in step with routing.
+var frontend404Segments = map[string]bool{
+	"blog": true, "category": true, "forms": true, "page": true, "search": true, "tag": true,
+	".well-known": false, "atom.xml": false, "csp-report": false, "favicon.ico": false,
+	"health": false, "language": false, "login": false, "logout": false, "robots.txt": false,
+	"rss.xml": false, "session": false, "sitemap.xml": false, "static": false, "themes": false, "uploads": false,
 }
 
 func logSeedingSecuritySignals(ctx context.Context, cfg *config.Config, events *service.EventService, hasDefaultAdminCreds bool) {
@@ -1093,6 +1104,7 @@ func registerModules(registry *module.Registry, sentinelModule *sentinel.Module,
 		embed.New(),
 		hcaptcha.New(),
 		privacy.New(),
+		snippets.New(),
 		informer.New(),
 		mcpserver.New(),
 	}
@@ -2225,6 +2237,9 @@ func run(inspectRouter func(chi.Router) error) (runErr error) {
 		slog.Info("frontend page HTML sanitization enabled")
 	}
 	frontendHandler.SetModuleTemplateFuncsProvider(moduleRegistry)
+	snippetsActive := func() bool { return moduleRegistry.IsActive(snippets.Name) }
+	pagesHandler.SetSnippetsActive(snippetsActive)
+	frontendHandler.SetSnippetsActive(snippetsActive)
 	// The MCP server card names the endpoint only while the module is active;
 	// it can be toggled at runtime from Admin > Modules.
 	frontendHandler.SetMCPEndpointProvider(func(requestCtx context.Context) *seo.MCPEndpoint {
@@ -2411,6 +2426,7 @@ func run(inspectRouter func(chi.Router) error) (runErr error) {
 
 	// Admin routes (protected with CSRF)
 	r.Route("/admin", func(r chi.Router) {
+		r.NotFound(frontendHandler.NotFoundWithoutSnippets)
 		r.Use(csrfMiddleware)
 		r.Use(middleware.Auth(sessionManager))
 		r.Use(middleware.LoadUser(sessionManager, db))
@@ -2538,6 +2554,7 @@ func run(inspectRouter func(chi.Router) error) (runErr error) {
 		// Admin-only routes
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireAdminWithEventLog(eventService))
+			r.Post(handler.RoutePagesID+"/preview-with-snippets", frontendHandler.PreviewWithSnippets)
 
 			// User management routes
 			registerCRUD(r, handler.RouteUsers, handler.RouteUsersID, crudHandlers{
@@ -2753,10 +2770,19 @@ func run(inspectRouter func(chi.Router) error) (runErr error) {
 
 	// Register module public routes
 	moduleRegistry.RouteAll(r)
-
-	// 404 Not Found handler - use frontend theme's 404
+	// Chi gives this fallback to mounted routers that have no 404 handler.
+	// Look up aliases on module mounts and keep the default plain 404 for misses.
 	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
-		frontendHandler.NotFound(w, req)
+		if module.IsPublicRouteRequest(req) && frontendHandler.RedirectRequestedPageAlias(w, req) {
+			return
+		}
+		http.NotFound(w, req)
+	})
+	frontendHandler.SetNonPage404Namespace(func(segment string) bool {
+		if public, classified := frontend404Segments[segment]; classified {
+			return !public
+		}
+		return moduleRegistry.HasPublicRouteSegment(segment)
 	})
 
 	// Create server with appropriate timeouts

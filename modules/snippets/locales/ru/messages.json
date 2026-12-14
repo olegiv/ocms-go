@@ -1,0 +1,26 @@
+{
+    "$schema": "../../../../.schema/i18n-schema.json",
+    "language": "ru",
+    "messages": [
+        {"id": "snippets.title", "message": "Header and Footer Scripts", "translation": "Скрипты в начале и конце страницы"},
+        {"id": "snippets.site", "message": "Add HTML to every public page that uses a compatible theme. Site snippets run before page snippets.", "translation": "Добавьте HTML на все публичные страницы с совместимой темой. Общие фрагменты выполняются перед фрагментами страницы."},
+        {"id": "snippets.page", "message": "Applies only to this translation. Save the page before previewing. Restoring a page version keeps the current snippets.", "translation": "Только для этого перевода. Перед просмотром сохраните страницу. При восстановлении версии страницы текущие фрагменты сохранятся."},
+        {"id": "snippets.trusted", "message": "Paste only code you trust. Scripts run with the visitor’s privileges, including yours when signed in.", "translation": "Вставляйте только проверенный код. Скрипты выполняются с правами посетителя, в том числе с вашими после входа."},
+        {"id": "snippets.sanitizer", "message": "Page HTML sanitization is off. Libraries such as HTMX and Alpine may execute instructions in content from other authors.", "translation": "Очистка HTML страниц отключена. HTMX и Alpine могут выполнить инструкции из содержимого других авторов."},
+        {"id": "snippets.handlers", "message": "CSP blocks inline event handlers such as onclick. Use addEventListener inside a script instead.", "translation": "CSP блокирует встроенные обработчики событий, например onclick. Используйте addEventListener внутри скрипта."},
+        {"id": "snippets.limit", "message": "Each field accepts up to %d KiB of UTF-8 text.", "translation": "Размер каждого поля ограничен %d КиБ текста в UTF-8."},
+        {"id": "snippets.too_large", "message": "Shorten the highlighted fields to %d KiB each. Your changes have not been saved.", "translation": "Сократите текст в выделенных полях до %d КиБ в каждом. Изменения не сохранены."},
+        {"id": "snippets.invalid_fragment", "message": "Close elements and comments, and use HTML appropriate for this field. Remove plaintext, html, head, body and base tags, CDATA, and <!-- or <script inside script or style text. Use HTML script elements and keep scripts and HTMX controls outside SVG titles. Remove any NUL bytes. Your changes have not been saved.", "translation": "Закройте элементы и комментарии и используйте HTML, подходящий для этого поля. Удалите теги plaintext, html, head, body и base, секции CDATA, а также <!-- и <script внутри текста элементов script и style. Используйте HTML-элементы script и размещайте скрипты и элементы управления HTMX вне SVG-элементов title. Удалите нулевые байты. Изменения не сохранены."},
+        {"id": "snippets.too_many_origins", "message": "Use at most %d distinct stylesheet origins and %d bytes of added CSP sources across Head and Footer, including site snippets for page saves. Your changes have not been saved.", "translation": "В полях «В начале» и «В конце» допускается суммарно до %d разных источников таблиц стилей и %d байт дополнительных источников CSP. При сохранении страницы учитываются также фрагменты сайта. Изменения не сохранены."},
+        {"id": "snippets.head", "message": "Head · before </head>", "translation": "В начале · перед </head>"},
+        {"id": "snippets.footer", "message": "Footer · before </body>", "translation": "В конце · перед </body>"},
+        {"id": "snippets.saved", "message": "Site snippets saved.", "translation": "Общие фрагменты сохранены."},
+        {"id": "snippets.save", "message": "Save snippets", "translation": "Сохранить фрагменты"},
+        {"id": "snippets.conflict", "message": "Another administrator changed these snippets. Your edits are below. Review the saved version before replacing it.", "translation": "Другой администратор изменил фрагменты. Ваши правки сохранены в полях ниже. Проверьте текущую версию перед заменой."},
+        {"id": "snippets.current", "message": "View saved snippets", "translation": "Посмотреть сохранённые фрагменты"},
+        {"id": "snippets.error", "message": "Could not save snippets. Please try again.", "translation": "Не удалось сохранить фрагменты. Повторите попытку."},
+        {"id": "snippets.preview", "message": "Preview with snippets", "translation": "Просмотр со скриптами"},
+        {"id": "snippets.banner", "message": "This preview runs trusted code. Site and page scripts can read this saved content.", "translation": "В этом режиме выполняется доверенный код. Скрипты сайта и страницы имеют доступ к сохранённому содержимому."},
+        {"id": "snippets.no_hook", "message": "This theme does not enable snippets. Add {{.EnableSnippets}} to its layout.", "translation": "В этой теме фрагменты не включены. Добавьте {{.EnableSnippets}} в шаблон темы."}
+    ]
+}

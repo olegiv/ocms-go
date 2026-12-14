@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **[Header and Footer Scripts](docs/snippets-module.md)** lets administrators
+  manage site-wide and per-translation HTML, scripts and styles for Pages and
+  Posts. The module starts disabled and requires the current password to enable.
+  A separate draft preview runs trusted snippets. Ordinary previews stay
+  isolated. Custom HTML layouts can opt in with `{{.EnableSnippets}}`. Site and
+  page snippets share a per-response stylesheet policy limit of 16 origins
+  and 2,048 bytes. Page edits can still save with unchanged snippets when a
+  later site edit exhausts that budget. Includes ready-to-paste examples for
+  code highlighting and an article table of contents.
+  [#207](https://github.com/olegiv/ocms-go/issues/207)
+
+### Fixed
+
+- Page-form validation, recovery and conflict responses link ordinary Preview
+  to the saved revision. Preview with snippets resolves relative URLs against
+  the public page, including its language prefix. In-page `#anchor` links
+  navigate to the public page at that anchor.
+- Public responses omit page snippets after an unpublish. Snippet fields
+  containing NUL bytes are rejected on save and skipped if already stored.
+  The Event Log records permission refusals and site saves blocked by module
+  deactivation without exposing snippet text.
+  [#207](https://github.com/olegiv/ocms-go/issues/207)
+- Public pages that can carry snippets send `Cache-Control: no-store` so CDNs and proxies do not keep serving removed scripts.
+
 ## [0.35.0] - 2026-12-14 - Refreshed Fly.io demo and admin walkthrough
 
 ### Fly.io demo

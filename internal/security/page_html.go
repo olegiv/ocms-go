@@ -1,6 +1,8 @@
 // Copyright (c) 2025-2026 Oleg Ivanchenko
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+// Package security sanitizes and inspects page HTML written by editors,
+// the API and agents before it is stored or shown to visitors.
 package security
 
 import (
@@ -14,7 +16,7 @@ import (
 
 // SuspiciousPageHTMLTokens lists case-insensitive substrings whose presence in
 // user-supplied page HTML is a strong signal of an injection attempt. Together
-// with hasEventHandlerAttr and JavascriptURIPattern it backs the
+// with HasEventHandlerAttr and JavascriptURIPattern it backs the
 // OCMS_BLOCK_SUSPICIOUS_PAGE_HTML pre-filter.
 //
 // This is deliberately a COARSE early-warning pre-filter, never a sanitizer: it
@@ -22,7 +24,7 @@ import (
 // sole defense. The authoritative control is SanitizePageHTML
 // (OCMS_SANITIZE_PAGE_HTML), a bluemonday allowlist that strips ALL disallowed
 // elements and every on* event-handler attribute regardless of name. Because
-// inline event handlers are matched by hasEventHandlerAttr, this list only
+// inline event handlers are matched by HasEventHandlerAttr, this list only
 // enumerates dangerous *elements* and script-bearing attributes that do not
 // rely on an on* handler.
 var SuspiciousPageHTMLTokens = []string{
@@ -35,7 +37,7 @@ var SuspiciousPageHTMLTokens = []string{
 	"srcdoc=",
 }
 
-// hasEventHandlerAttr reports whether body contains an element carrying an
+// HasEventHandlerAttr reports whether body contains an element carrying an
 // inline on* event-handler attribute (onclick, onerror, onload, onfocus,
 // onanimationstart, …). It tokenizes the HTML so attributes are delimited
 // exactly as a browser parses them, rather than matching raw bytes: a
@@ -44,7 +46,7 @@ var SuspiciousPageHTMLTokens = []string{
 // a quoted `>` (`<img alt=">" onerror=…>`) — both of which browsers execute. The
 // handler-name set is open-ended, so a fixed token list cannot keep up; the
 // tokenizer covers every `on<letter>…` attribute name.
-func hasEventHandlerAttr(body string) bool {
+func HasEventHandlerAttr(body string) bool {
 	z := html.NewTokenizer(strings.NewReader(body))
 	for {
 		switch z.Next() {
@@ -136,7 +138,7 @@ func DetectSuspiciousHTMLTokens(body string) []string {
 			matches = append(matches, token)
 		}
 	}
-	if hasEventHandlerAttr(body) {
+	if HasEventHandlerAttr(body) {
 		matches = append(matches, "on*=")
 	}
 	if JavascriptURIPattern.MatchString(body) {

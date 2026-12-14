@@ -21,6 +21,7 @@ import (
 	"github.com/olegiv/ocms-go/modules/migrator"
 	"github.com/olegiv/ocms-go/modules/privacy"
 	"github.com/olegiv/ocms-go/modules/sentinel"
+	"github.com/olegiv/ocms-go/modules/snippets"
 )
 
 // allModules mirrors registerModules() so this test sees exactly the set that
@@ -43,6 +44,7 @@ func allModules() []module.Module {
 		embed.New(),
 		hcaptcha.New(),
 		privacy.New(),
+		snippets.New(),
 		informer.New(),
 		mcpserver.New(),
 		sentinel.New(),

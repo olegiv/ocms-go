@@ -19,6 +19,7 @@ import (
 	"github.com/olegiv/ocms-go/internal/cache"
 	"github.com/olegiv/ocms-go/internal/i18n"
 	"github.com/olegiv/ocms-go/internal/model"
+	"github.com/olegiv/ocms-go/internal/provenance"
 	"github.com/olegiv/ocms-go/internal/service"
 	"github.com/olegiv/ocms-go/internal/store"
 	"github.com/olegiv/ocms-go/internal/util"
@@ -285,10 +286,15 @@ func GetStatusPageURL(r *http.Request) string {
 }
 
 // RequestPath creates middleware that stores the request path in the context.
-// This is used by the logging handler to include the URL in error logs.
+// Writes also carry the trusted client IP and query-free path for transactional audits.
 func RequestPath(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx := context.WithValue(r.Context(), ContextKeyRequestPath, r.URL.Path)
+		path := GetRequestURL(r)
+		ctx := context.WithValue(r.Context(), ContextKeyRequestPath, path)
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			ctx = provenance.WithAuditRequest(ctx, GetClientIP(r), path)
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -329,6 +335,22 @@ func RequireRole(minRole string) func(http.Handler) http.Handler {
 // Roles are hierarchical: admin > editor. Public users have no admin access.
 // If eventService is provided, 403 errors will be logged to the event log (visible in admin panel).
 func RequireRoleWithEventLog(minRole string, eventService *service.EventService) func(http.Handler) http.Handler {
+	var logDenial func(*http.Request)
+	if eventService != nil {
+		logDenial = func(r *http.Request) {
+			metadata := map[string]any{
+				"method":        util.BoundedLogField(r.Method),
+				"status":        http.StatusForbidden,
+				"user_role":     GetUser(r).Role,
+				"required_role": minRole,
+			}
+			_ = eventService.LogAuthEvent(r.Context(), model.EventLevelWarning, "Access denied: insufficient permissions", GetUserIDPtr(r), GetClientIP(r), r.URL.Path, metadata)
+		}
+	}
+	return requireRole(minRole, logDenial, false)
+}
+
+func requireRole(minRole string, logDenial func(*http.Request), skipWarningEvent bool) func(http.Handler) http.Handler {
 	minLevel := roleLevel(minRole)
 
 	return func(next http.Handler) http.Handler {
@@ -345,7 +367,7 @@ func RequireRoleWithEventLog(minRole string, eventService *service.EventService)
 				clientIP := GetClientIP(r)
 
 				// Log 403 for security monitoring (application logs)
-				slog.Warn("access denied",
+				attrs := []any{
 					"status", http.StatusForbidden,
 					"method", util.BoundedLogField(r.Method),
 					"path", util.BoundedLogField(r.URL.Path),
@@ -353,17 +375,16 @@ func RequireRoleWithEventLog(minRole string, eventService *service.EventService)
 					"user_role", user.Role,
 					"required_role", minRole,
 					"ip", clientIP,
-				)
+				}
+				if skipWarningEvent {
+					slog.WarnContext(service.WithoutEventLog(r.Context()), "access denied", attrs...)
+				} else {
+					slog.Warn("access denied", attrs...)
+				}
 
 				// Log 403 to event log (visible in admin panel)
-				if eventService != nil {
-					metadata := map[string]any{
-						"method":        util.BoundedLogField(r.Method),
-						"status":        http.StatusForbidden,
-						"user_role":     user.Role,
-						"required_role": minRole,
-					}
-					_ = eventService.LogAuthEvent(r.Context(), "warning", "Access denied: insufficient permissions", new(user.ID), clientIP, r.URL.Path, metadata)
+				if logDenial != nil {
+					logDenial(r)
 				}
 
 				// Return 403 Forbidden for insufficient role
@@ -380,6 +401,11 @@ func RequireRoleWithEventLog(minRole string, eventService *service.EventService)
 // Shorthand for RequireRole(model.RoleAdmin).
 func RequireAdmin() func(http.Handler) http.Handler {
 	return RequireRole(model.RoleAdmin)
+}
+
+// RequireAdminWithDenialLog uses a route-specific Event Log callback on 403s.
+func RequireAdminWithDenialLog(logDenial func(*http.Request)) func(http.Handler) http.Handler {
+	return requireRole(model.RoleAdmin, logDenial, true)
 }
 
 // RequireAdminWithEventLog creates middleware that requires admin role with event logging.

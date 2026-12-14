@@ -151,11 +151,16 @@ set -euo pipefail
 [[ $(cat .claude/shared/version) == pinned ]]
 printf 'assets\n' >> "$FIXTURE_BIN/trace"
 if [[ ${FIXTURE_MUTATE:-0} == 1 ]]; then echo changed > unrelated.txt; fi
+if [[ ${FIXTURE_MUTATE_WIKI:-0} == 1 ]]; then echo changed > wiki/version; fi
 `)
 	f.write("scripts/test-gate.sh", `#!/bin/bash
 set -euo pipefail
 [[ ! "$PWD" -ef "$FIXTURE_ROOT" && $(cat unrelated.txt) == base ]]
 [[ $(cat 'page with spaces.txt') == "$FIXTURE_EXPECTED" ]]
+if [[ -n ${FIXTURE_EXPECTED_WIKI:-} ]]; then
+  [[ $(git -C wiki rev-parse HEAD) == "$FIXTURE_EXPECTED_WIKI" ]]
+  [[ $(cat wiki/version) == candidate && ! -e wiki/worktree-only ]]
+fi
 printf 'gate\n' >> "$FIXTURE_BIN/trace"
 exit "${FIXTURE_GATE_EXIT:-0}"
 `)
@@ -238,6 +243,84 @@ func TestProxyCommitWorkflowTestsCandidateBeforeDrafting(t *testing.T) {
 			if !bytes.Contains(diff, []byte("+intended\n")) || bytes.Contains(diff, []byte("later worktree edit")) ||
 				bytes.Contains(diff, []byte("unrelated worktree edits")) {
 				t.Fatalf("draft did not receive the tested diff:\n%s", diff)
+			}
+		})
+	}
+}
+
+func (f proxyWorkflowFixture) stageWikiUpdate() (previous, candidate string) {
+	f.t.Helper()
+	f.git("init", "-q", "--template=", "wiki")
+	f.write("wiki/version", "published\n")
+	f.git("-C", "wiki", "add", "--", "version")
+	previous = f.git("-C", "wiki", "commit-tree", f.git("-C", "wiki", "write-tree"), "-m", "Published wiki")
+	f.write("wiki/.git/HEAD", previous+"\n")
+	f.git("update-index", "--add", "--cacheinfo", "160000,"+previous+",wiki")
+	base := f.git("commit-tree", f.git("write-tree"), "-m", "Fixture with published wiki")
+	f.write(".git/HEAD", base+"\n")
+
+	f.write("wiki/version", "candidate\n")
+	f.git("-C", "wiki", "add", "--", "version")
+	candidate = f.git("-C", "wiki", "commit-tree", f.git("-C", "wiki", "write-tree"), "-p", previous, "-m", "Candidate wiki")
+	f.git("update-index", "--cacheinfo", "160000,"+candidate+",wiki")
+	f.write("wiki/version", "dirty wiki checkout\n")
+	f.write("wiki/worktree-only", "untracked wiki content\n")
+	return previous, candidate
+}
+
+func TestProxyCommitWorkflowTestsStagedWiki(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		status  int
+		trace   string
+		message string
+	}{
+		{name: "wiki update", trace: "assets\ngate\n"},
+		{name: "missing wiki revision", status: 2, message: "Initialize wiki at the recorded revision"},
+		{name: "other submodule update", status: 2, message: "This workflow cannot prepare changes to submodule pointers."},
+		{name: "wiki removal", status: 2, message: "This workflow cannot prepare changes to submodule pointers."},
+		{name: "wiki snapshot drift", status: 2, trace: "assets\n", message: "The snapshot changed the wiki revision or its contents."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newProxyWorkflowFixture(t)
+			f.seedSnapshot()
+			previous, wiki := f.stageWikiUpdate()
+			base := f.git("rev-parse", "HEAD")
+			f.env = append(f.env, "FIXTURE_EXPECTED=base", "FIXTURE_EXPECTED_WIKI="+wiki)
+			switch tt.name {
+			case "missing wiki revision":
+				f.git("update-index", "--cacheinfo", "160000,"+base+",wiki")
+			case "other submodule update":
+				f.git("update-index", "--cacheinfo", "160000,"+base+",.claude/shared")
+			case "wiki removal":
+				f.git("update-index", "--force-remove", "--", "wiki")
+			case "wiki snapshot drift":
+				f.env = append(f.env, "FIXTURE_MUTATE_WIKI=1")
+			}
+
+			tree := f.git("write-tree")
+			out := f.run("", tt.status, "commit-prepare")
+			if tt.message != "" && !strings.Contains(out, tt.message) {
+				t.Fatal(out)
+			}
+			traceFile := filepath.Join(f.bin, "trace")
+			if tt.trace == "" {
+				requireWorkflowFileAbsent(t, traceFile)
+			} else if got := string(readWorkflowFile(t, traceFile)); got != tt.trace {
+				t.Fatalf("gate order: %q, want %q", got, tt.trace)
+			}
+			receiptFile := filepath.Join(f.dir, ".git/.codex/tested-tree")
+			if tt.status != 0 {
+				requireWorkflowFileAbsent(t, receiptFile)
+				requireWorkflowFileAbsent(t, filepath.Join(f.bin, "claude-args"))
+				return
+			}
+			if got := string(readWorkflowFile(t, receiptFile)); got != base+" "+tree+"\n" {
+				t.Fatalf("wrong tested tree: %q\n%s", got, out)
+			}
+			if f.git("write-tree") != tree || f.git("-C", "wiki", "rev-parse", "HEAD") != previous ||
+				string(readWorkflowFile(t, filepath.Join(f.dir, "wiki/version"))) != "dirty wiki checkout\n" {
+				t.Fatal("preparation changed the staged candidate or the wiki checkout")
 			}
 		})
 	}

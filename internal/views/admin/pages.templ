@@ -3,6 +3,7 @@
 
 package admin
 
+import "cmp"
 import "fmt"
 import "strings"
 import "net/url"
@@ -77,6 +78,8 @@ type PageCategoryNodeView struct {
 
 // PageFormViewData holds data for the page form page.
 type PageFormViewData struct {
+	SnippetEditingUnavailable bool
+	Snippets         *SnippetFields
 	Review           *ReviewPanelData
 	BaseRevision     int64
 	ConflictRevision int64
@@ -327,29 +330,20 @@ func repeatDash(n int) string {
 
 // currentStatus returns the effective status value.
 func currentStatus(formValues map[string]string, pageStatus string) string {
-	if v, ok := formValues["status"]; ok && v != "" {
-		return v
-	}
-	if pageStatus != "" {
-		return pageStatus
-	}
-	return "draft"
+	return cmp.Or(formValues["status"], pageStatus, "draft")
 }
 
 // currentPageType returns the effective page type value.
 func currentPageType(formValues map[string]string, pageType string) string {
-	if v, ok := formValues["page_type"]; ok && v != "" {
-		return v
-	}
-	if pageType != "" {
-		return pageType
+	if value := formVal(formValues, "page_type", pageType); value != "" {
+		return value
 	}
 	return "post"
 }
 
-// formVal returns a form value or fallback.
+// formVal falls back only when the field was absent.
 func formVal(formValues map[string]string, key string, fallback string) string {
-	if v, ok := formValues[key]; ok && v != "" {
+	if v, ok := formValues[key]; ok {
 		return v
 	}
 	return fallback
@@ -358,14 +352,14 @@ func formVal(formValues map[string]string, key string, fallback string) string {
 // formChecked returns true if checkbox value is "1" or fallback bool is true.
 func formChecked(formValues map[string]string, key string, fallback bool) bool {
 	if v, ok := formValues[key]; ok {
-		return v == "1"
+		return v == "1" || v == "on"
 	}
 	return fallback
 }
 
 // currentLanguageCode returns the effective language code.
 func pageCurrentLanguageCode(formValues map[string]string, lang *LanguageOption, pageLanguageCode string) string {
-	if v, ok := formValues["language_code"]; ok && v != "" {
+	if v, ok := formValues["language_code"]; ok {
 		return v
 	}
 	if lang != nil {
@@ -382,7 +376,7 @@ func seoOpen(data PageFormViewData) bool {
 
 // scheduleOpen returns whether the schedule section should be open.
 func scheduleOpen(data PageFormViewData) bool {
-	return formVal(data.FormValues, "scheduled_at", "") != "" || data.HasScheduledAt
+	return formVal(data.FormValues, "scheduled_at", data.ScheduledAt) != ""
 }
 
 // pagesFilterVariant returns the button variant for filter buttons.
@@ -951,6 +945,17 @@ templ PageFormPage(pc *PageContext, data PageFormViewData) {
 						{ pc.T("btn.preview") }
 					}
 				}
+				if data.Snippets != nil {
+					// No noreferrer: it would send Origin: null, which the CSRF check refuses
+					// when the browser omits Sec-Fetch-Site (plain HTTP). The preview response
+					// itself sets Referrer-Policy: no-referrer.
+					<form method="POST" action={ fmt.Sprintf("/admin/pages/%d/preview-with-snippets", data.PageID) } target="_blank" rel="noopener">
+						@csrfField()
+						@button.Button(button.Props{Type: button.TypeSubmit, Variant: button.VariantOutline}) {
+							{ pc.T("snippets.preview") }
+						}
+					</form>
+				}
 				@button.Button(button.Props{Variant: button.VariantOutline, Href: fmt.Sprintf("/admin/pages/%d/versions", data.PageID)}) {
 					@iconClockHistory()
 					{ pc.T("pages.version_history") }
@@ -989,6 +994,9 @@ templ PageFormPage(pc *PageContext, data PageFormViewData) {
 						<input type="hidden" name="slug_edited" x-bind:value="slugEdited"/>
 						if data.IsEdit {
 							<input type="hidden" name="base_revision" value={ fmt.Sprint(data.BaseRevision) }/>
+						}
+						if data.SnippetEditingUnavailable {
+							<p role="alert" class="form-error mb-4">{ pc.T("pages.snippets_unavailable") }</p>
 						}
 						if data.ConflictRevision > 0 {
 							@alert.Alert(alert.Props{Class: "alert-warning mb-4"}) {
@@ -1274,6 +1282,20 @@ templ PageFormPage(pc *PageContext, data PageFormViewData) {
 							<div class="form-group form-group-full">
 								@seoSection(pc, data)
 							</div>
+							if data.Snippets != nil {
+								<div class="form-group form-group-full">
+									<details class="collapsible-section" open?={ data.Snippets.Current != nil || data.Snippets.InlineHandlers || data.Snippets.HeadError != "" || data.Snippets.FooterError != "" }>
+										<summary class="collapsible-header">
+											@iconChevronRight()
+											<span>{ pc.T("snippets.title") }</span>
+										</summary>
+										<div class="collapsible-content space-y-4">
+											<p class="text-sm">{ pc.T("snippets.page") }</p>
+											@snippetFields(pc, data.Snippets)
+										</div>
+									</details>
+								</div>
+							}
 							<!-- Scheduling -->
 							if !data.IsDemoMode {
 								<div class="form-group form-group-full">

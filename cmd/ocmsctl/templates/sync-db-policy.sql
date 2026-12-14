@@ -9,6 +9,8 @@ WITH policy(table_name, column_name, action, value) AS (
         ('oauth_tokens', '', 'delete', NULL),
         ('oauth_codes', '', 'delete', NULL),
         ('preview_links', '', 'delete', NULL),
+        ('site_snippets', '', 'delete', NULL),
+        ('page_snippets', '', 'delete', NULL),
         ('webhooks', 'secret', 'set', ''),
         ('webhooks', 'headers', 'set', '{}'),
         ('webhooks', 'url', 'set', ''),

@@ -81,6 +81,7 @@
     {{embedHead .CSPNonce .PageOrigin}}
 
     {{block "head" .}}{{end}}
+    {{.EnableSnippets}}
 </head>
 <body class="{{if .BodyClass}}{{.BodyClass}}{{end}}">
     <!-- Informer notification bar (top of page) -->

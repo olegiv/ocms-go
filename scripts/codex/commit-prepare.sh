@@ -58,11 +58,16 @@ if [[ "$tree" == "$(git rev-parse "$base^{tree}")" ]]; then
   echo 'No candidate changes. Stage the intended files or pass their names after --.' >&2
   exit 2
 fi
-delta=$(git diff-tree -r --raw --no-renames "$base" "$tree")
-if grep -Eq '^:160000 |^:[0-9]+ 160000 ' <<< "$delta"; then
-  echo 'This workflow cannot prepare changes to submodule pointers.' >&2
-  exit 2
-fi
+# Only updates to the existing wiki pointer have snapshot support.
+git diff-tree -r --raw --no-renames -z "$base" "$tree" > "$scratch/delta"
+while IFS= read -r -d '' change && IFS= read -r -d '' path; do
+  if [[ "$change" == ':160000 '* || "$change" == :??????' 160000 '* ]]; then
+    if [[ "$path" != wiki || "$change" != ':160000 160000 '* ]]; then
+      echo 'This workflow cannot prepare changes to submodule pointers.' >&2
+      exit 2
+    fi
+  fi
+done < "$scratch/delta"
 
 printf 'Testing candidate tree %s with scripts/test-gate.sh\n' "$tree"
 "$root/scripts/codex/test-snapshot.sh" "$tree" "$quality"

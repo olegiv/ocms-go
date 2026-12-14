@@ -14,6 +14,7 @@ package v2
 import (
 	"context"
 	"database/sql"
+	"log/slog"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -92,6 +93,12 @@ func Register(r chi.Router, deps Deps) *Handler {
 	huma.NewErrorWithContext = func(_ huma.Context, status int, msg string, errs ...error) huma.StatusError {
 		return newStatusError(status, msg, errs...)
 	}
+	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+		ctx := humachi.NewContext(&huma.Operation{}, req, w)
+		if err := huma.WriteErr(api, ctx, http.StatusNotFound, http.StatusText(http.StatusNotFound)); err != nil {
+			slog.DebugContext(req.Context(), "writing v2 route not found response", "error", err)
+		}
+	})
 
 	// Reject unauthenticated requests to Security-declared operations BEFORE
 	// huma parses the request body. Prevents DoS vectors where an attacker

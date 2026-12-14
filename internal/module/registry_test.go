@@ -361,6 +361,9 @@ func TestOwnsPublicPathDoesNotReplayRouteRegistration(t *testing.T) {
 	if !r.OwnsPublicPath("/side-effect") {
 		t.Fatal("captured module route was not recognized")
 	}
+	if !r.HasPublicRouteSegment("side-effect") || r.HasPublicRouteSegment("ordinary") {
+		t.Fatal("unexpected module namespace classification")
+	}
 	if m.routeCalls != 1 {
 		t.Fatalf("RegisterRoutes calls = %d, want exactly one", m.routeCalls)
 	}
