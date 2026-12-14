@@ -6,12 +6,16 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
 
 // DemoContactFormSlug is the public preview linked from the demo Contact page.
 const DemoContactFormSlug = "contact"
+
+// DemoContactFormPath is reserved for the non-submitting preview in demo mode.
+const DemoContactFormPath = "/forms/" + DemoContactFormSlug
 
 const demoContactFormName = "Sample contact form"
 
@@ -21,20 +25,23 @@ func IsDemoContactForm(form Form) bool {
 	return form.Slug == DemoContactFormSlug && form.Name == demoContactFormName
 }
 
-func seedDemoContactForm(ctx context.Context, q *Queries, langCode string) error {
-	exists, err := q.FormSlugExistsForLanguage(ctx, FormSlugExistsForLanguageParams{Slug: DemoContactFormSlug, LanguageCode: langCode})
-	if err != nil || exists != 0 {
-		return err
+func seedDemoContactForm(ctx context.Context, q *Queries, langCode string) (bool, error) {
+	form, err := q.GetFormBySlugAndLanguage(ctx, GetFormBySlugAndLanguageParams{Slug: DemoContactFormSlug, LanguageCode: langCode})
+	if err == nil {
+		return form.IsActive && IsDemoContactForm(form), nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
 	}
 	now := time.Now()
-	form, err := q.CreateForm(ctx, CreateFormParams{
+	form, err = q.CreateForm(ctx, CreateFormParams{
 		Name: demoContactFormName, Slug: DemoContactFormSlug, Title: "Contact the editorial team",
 		Description:    sql.NullString{String: "Preview the name, email and message fields. This example does not accept submissions. Use Forms in the admin panel to inspect its settings.", Valid: true},
 		SuccessMessage: sql.NullString{String: "Thank you for contacting the editorial team.", Valid: true},
 		IsActive:       true, LanguageCode: langCode, CreatedAt: now, UpdatedAt: now,
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	fields := []struct {
@@ -54,8 +61,8 @@ func seedDemoContactForm(ctx context.Context, q *Queries, langCode string) error
 			Position:    int64(i + 1), LanguageCode: langCode, CreatedAt: now, UpdatedAt: now,
 		})
 		if err != nil {
-			return fmt.Errorf("creating %s field: %w", field.name, err)
+			return false, fmt.Errorf("creating %s field: %w", field.name, err)
 		}
 	}
-	return nil
+	return true, nil
 }

@@ -91,14 +91,19 @@ LEFT JOIN languages pl ON p.language_code = pl.code
 WHERE mi.menu_id = ?
 ORDER BY mi.position;
 
+-- Keep the page ID for unavailable targets so consumers can omit the item
+-- without falling back to any stored URL.
 -- name: ListMenuItemsWithPublishedPage :many
 SELECT
     mi.*,
     p.title as page_title,
     p.slug as page_slug,
-    p.language_code as page_language_code
+    p.language_code as page_language_code,
+    pl.is_active as page_language_is_active,
+    pl.is_default as page_language_is_default
 FROM menu_items mi
 LEFT JOIN pages p ON mi.page_id = p.id AND p.status = 'published'
+LEFT JOIN languages pl ON p.language_code = pl.code
 WHERE mi.menu_id = ?
 ORDER BY mi.position;
 

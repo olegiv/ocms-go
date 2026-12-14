@@ -17,6 +17,16 @@ ON CONFLICT(key) DO UPDATE SET
     updated_by = excluded.updated_by
 RETURNING *;
 
+-- One shared counter, cleared when the demo database is reset. Allow up to 256 saves.
+-- name: ChargeDemoPageSave :execrows
+INSERT INTO config (key, value, type, language_code)
+VALUES ('demo_page_save_count', '1', 'int', '')
+ON CONFLICT(key) DO UPDATE SET
+    value = CAST(CAST(config.value AS INTEGER) + 1 AS TEXT),
+    updated_at = CURRENT_TIMESTAMP
+WHERE config.value = CAST(CAST(config.value AS INTEGER) AS TEXT)
+    AND CAST(config.value AS INTEGER) BETWEEN 0 AND 255;
+
 -- name: UpdateConfigValue :one
 UPDATE config
 SET value = ?, updated_at = ?, updated_by = ?

@@ -10,6 +10,7 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
+	"github.com/olegiv/ocms-go/internal/cache"
 	"github.com/olegiv/ocms-go/internal/store"
 )
 
@@ -184,7 +185,7 @@ func TestBuildMenuTree_PositionOrdering(t *testing.T) {
 	svc := &MenuService{}
 	now := time.Now()
 
-	items := []store.ListMenuItemsWithPageRow{
+	items := []store.ListMenuItemsWithPublishedPageRow{
 		{ID: 1, MenuID: 1, Title: "Third", Url: sql.NullString{String: "/c", Valid: true}, IsActive: true, Position: 2, CreatedAt: now, UpdatedAt: now},
 		{ID: 2, MenuID: 1, Title: "First", Url: sql.NullString{String: "/a", Valid: true}, IsActive: true, Position: 0, CreatedAt: now, UpdatedAt: now},
 		{ID: 3, MenuID: 1, Title: "Second", Url: sql.NullString{String: "/b", Valid: true}, IsActive: true, Position: 1, CreatedAt: now, UpdatedAt: now},
@@ -209,7 +210,7 @@ func TestBuildMenuTree_ChildrenOrdering(t *testing.T) {
 	svc := &MenuService{}
 	now := time.Now()
 
-	items := []store.ListMenuItemsWithPageRow{
+	items := []store.ListMenuItemsWithPublishedPageRow{
 		{ID: 1, MenuID: 1, Title: "Parent", Url: sql.NullString{String: "/parent", Valid: true}, IsActive: true, Position: 0, CreatedAt: now, UpdatedAt: now},
 		{ID: 2, MenuID: 1, ParentID: sql.NullInt64{Int64: 1, Valid: true}, Title: "Child B", Url: sql.NullString{String: "/b", Valid: true}, IsActive: true, Position: 1, CreatedAt: now, UpdatedAt: now},
 		{ID: 3, MenuID: 1, ParentID: sql.NullInt64{Int64: 1, Valid: true}, Title: "Child A", Url: sql.NullString{String: "/a", Valid: true}, IsActive: true, Position: 0, CreatedAt: now, UpdatedAt: now},
@@ -234,7 +235,7 @@ func TestBuildMenuTree_CSSClass(t *testing.T) {
 	svc := &MenuService{}
 	now := time.Now()
 
-	items := []store.ListMenuItemsWithPageRow{
+	items := []store.ListMenuItemsWithPublishedPageRow{
 		{
 			ID:        1,
 			MenuID:    1,
@@ -261,7 +262,7 @@ func TestBuildMenuTree_TargetBlank(t *testing.T) {
 	svc := &MenuService{}
 	now := time.Now()
 
-	items := []store.ListMenuItemsWithPageRow{
+	items := []store.ListMenuItemsWithPublishedPageRow{
 		{
 			ID:        1,
 			MenuID:    1,
@@ -289,7 +290,7 @@ func TestBuildMenuTree_ThreeLevelNesting(t *testing.T) {
 	now := time.Now()
 
 	// Root -> Parent -> Grandchild
-	items := []store.ListMenuItemsWithPageRow{
+	items := []store.ListMenuItemsWithPublishedPageRow{
 		{ID: 1, MenuID: 1, Title: "Root", Url: sql.NullString{String: "/", Valid: true}, IsActive: true, Position: 0, CreatedAt: now, UpdatedAt: now},
 		{ID: 2, MenuID: 1, ParentID: sql.NullInt64{Int64: 1, Valid: true}, Title: "Parent", Url: sql.NullString{String: "/parent", Valid: true}, IsActive: true, Position: 0, CreatedAt: now, UpdatedAt: now},
 		{ID: 3, MenuID: 1, ParentID: sql.NullInt64{Int64: 2, Valid: true}, Title: "Grandchild", Url: sql.NullString{String: "/gc", Valid: true}, IsActive: true, Position: 0, CreatedAt: now, UpdatedAt: now},
@@ -453,6 +454,65 @@ func TestGetMenuForLanguage_PageLinksUsePageLanguage(t *testing.T) {
 	if items[1].URL != "/fr/french-page" {
 		t.Errorf("non-default page URL = %q, want /fr/french-page", items[1].URL)
 	}
+}
+
+func TestPublicMenusUseCurrentPublishedPageTargets(t *testing.T) {
+	db := menuTestDB(t)
+	if _, err := db.Exec(`
+		INSERT INTO languages (code, name, is_active, is_default) VALUES
+			('en', 'English', 1, 1), ('fr', 'French', 1, 0);
+		INSERT INTO menus (name, slug, language_code) VALUES ('Main', 'main', 'en');
+		INSERT INTO pages (title, slug, status, language_code) VALUES
+			('Current issue', 'current-issue', 'published', 'fr'),
+			('Next issue', 'next-issue', 'draft', 'en');
+		INSERT INTO menu_items (menu_id, title, url, page_id, parent_id, position) VALUES
+			(1, 'About', '/about', NULL, NULL, 0),
+			(1, 'Current issue', '/old-issue', 1, NULL, 1),
+			(1, 'Next issue', '/draft-fallback', 2, NULL, 2),
+			(1, 'Index', '/index', NULL, 3, 0);
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	q := store.New(db)
+	cached := NewMenuService(db, cache.NewMenuCache(q))
+	uncached := NewMenuService(db, nil)
+	check := func(want string, children int) {
+		t.Helper()
+		for _, loader := range []struct {
+			name string
+			load func() []MenuItem
+		}{
+			{"cached", func() []MenuItem { return cached.GetMenu("main") }},
+			{"uncached", func() []MenuItem { return uncached.GetMenu("main") }},
+			{"language fallback", func() []MenuItem { return cached.GetMenuForLanguage("main", "fr") }},
+		} {
+			items := loader.load()
+			if len(items) != 2 || items[0].URL != "/about" || items[1].URL != want || len(items[1].Children) != children {
+				t.Errorf("%s menu = %#v, want /about and %s with %d children", loader.name, items, want, children)
+			}
+		}
+	}
+
+	check("/fr/current-issue", 0)
+	if _, err := db.Exec(`
+		UPDATE pages SET status = 'draft' WHERE id = 1;
+		UPDATE pages SET status = 'published' WHERE id = 2;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	check("/next-issue", 1)
+
+	adminItems, err := q.ListMenuItemsWithPage(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range adminItems {
+		if item.PageID.Valid && item.PageID.Int64 == 1 && item.PageSlug.String == "current-issue" {
+			return
+		}
+	}
+	t.Fatal("admin menu lost the stored reference to the draft")
 }
 
 func TestGetMenuWithContext(t *testing.T) {

@@ -461,6 +461,9 @@ func TestSeedDemoUpgradesLegacyFixturesAndRestoresAfterReset(t *testing.T) {
 			t.Fatalf("%s: got %d, %v", query, n, err)
 		}
 	}
+	if rows, err := q.ChargeDemoPageSave(ctx); err != nil || rows != 1 {
+		t.Fatalf("charge first demo database: %d, %v", rows, err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -471,14 +474,86 @@ func TestSeedDemoUpgradesLegacyFixturesAndRestoresAfterReset(t *testing.T) {
 		t.Fatalf("reset did not clear old uploads: %v", err)
 	}
 	db, q = openDB()
+	if _, err := q.GetConfig(ctx, "demo_page_save_count"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("demo reset retained the save count: %v", err)
+	}
 	if err := SeedDemo(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	assertDemoEditorialFixtures(t, q, uploads)
 }
 
+func TestSeedDemoPreservesRetainedContactForm(t *testing.T) {
+	db, cleanup, ctx, q := testSetup(t)
+	defer cleanup()
+	t.Setenv("OCMS_DEMO_MODE", "true")
+	t.Setenv("OCMS_UPLOADS_DIR", t.TempDir())
+	if err := Seed(ctx, db, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := SeedDemo(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+
+	contact, err := q.GetPublishedPageBySlug(ctx, "contact")
+	if err != nil || !strings.Contains(contact.Body, `href="/forms/contact"`) {
+		t.Fatalf("fresh seed did not link the sample: %v", err)
+	}
+	// Model a published, already refreshed seed page and a retained operator form.
+	if _, err := db.ExecContext(ctx, "UPDATE pages SET revision = 2 WHERE id = ?", contact.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.CreateContentProvenance(ctx, CreateContentProvenanceParams{
+		PageID: contact.ID, Revision: 2, Source: "system", Transport: "demo_seed",
+		ValidatedJson: "{}", ReportedJson: "{}", CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	form, err := q.GetFormBySlugAndLanguage(ctx, GetFormBySlugAndLanguageParams{Slug: DemoContactFormSlug, LanguageCode: "en"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE forms SET name = ?, email_to = ? WHERE id = ?", "Retained contact", "operator@example.test", form.ID); err != nil {
+		t.Fatal(err)
+	}
+	retained, err := q.GetFormByID(ctx, form.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := SeedDemo(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	after, err := q.GetFormByID(ctx, form.ID)
+	if err != nil || after != retained {
+		t.Fatalf("retained form modified by demo seed: %+v, %v", after, err)
+	}
+	contact, err = q.GetPublishedPageBySlug(ctx, "contact")
+	if err != nil || strings.Contains(contact.Body, "/forms/contact") || !strings.Contains(contact.Body, "preview is unavailable") || contact.Revision != 3 {
+		t.Fatalf("retained collision left an incorrect preview link or revision: %+v, %v", contact, err)
+	}
+	if err := SeedDemo(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	again, err := q.GetPublishedPageBySlug(ctx, "contact")
+	if err != nil || again != contact {
+		t.Fatalf("repeated seed modified the fallback: %+v, %v", again, err)
+	}
+
+	if _, err := db.ExecContext(ctx, "UPDATE forms SET slug = ? WHERE id = ?", "retained-contact", form.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := SeedDemo(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	contact, err = q.GetPublishedPageBySlug(ctx, "contact")
+	if err != nil || !strings.Contains(contact.Body, `href="/forms/contact"`) || contact.Revision != 4 {
+		t.Fatalf("available sample did not restore the preview link: %+v, %v", contact, err)
+	}
+}
+
 func TestGetDemoPages(t *testing.T) {
-	pages := getDemoPages()
+	pages := getDemoPages(true)
 
 	if len(pages) == 0 {
 		t.Fatal("getDemoPages() returned empty slice")

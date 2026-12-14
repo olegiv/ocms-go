@@ -11,6 +11,25 @@ import (
 	"time"
 )
 
+const chargeDemoPageSave = `-- name: ChargeDemoPageSave :execrows
+INSERT INTO config (key, value, type, language_code)
+VALUES ('demo_page_save_count', '1', 'int', '')
+ON CONFLICT(key) DO UPDATE SET
+    value = CAST(CAST(config.value AS INTEGER) + 1 AS TEXT),
+    updated_at = CURRENT_TIMESTAMP
+WHERE config.value = CAST(CAST(config.value AS INTEGER) AS TEXT)
+    AND CAST(config.value AS INTEGER) BETWEEN 0 AND 255
+`
+
+// One shared counter, cleared when the demo database is reset. Allow up to 256 saves.
+func (q *Queries) ChargeDemoPageSave(ctx context.Context) (int64, error) {
+	result, err := q.db.ExecContext(ctx, chargeDemoPageSave)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const countConfig = `-- name: CountConfig :one
 SELECT COUNT(*) FROM config
 `

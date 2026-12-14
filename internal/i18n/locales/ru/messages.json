@@ -453,6 +453,16 @@
             "translation": "В общей демоверсии можно сохранять только черновики без даты публикации."
         },
         {
+            "id": "pages.demo_form_too_large",
+            "message": "Demo page forms are limited to 64 KiB.",
+            "translation": "Размер формы страницы в демоверсии ограничен 64 КиБ."
+        },
+        {
+            "id": "pages.demo_save_budget",
+            "message": "The shared demo’s draft save limit has been reached. Try again after the next reset.",
+            "translation": "Достигнут лимит сохранений черновиков в общей демоверсии. Попробуйте после следующего сброса."
+        },
+        {
             "id": "pages.new",
             "message": "New Page",
             "translation": "Новая страница"

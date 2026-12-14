@@ -89,7 +89,7 @@ func (rm *RedirectsMiddleware) Handler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A scrubbed path is a placeholder, never a redirect rule source.
 		_, redacted := preview.RedactedShareAliasPath(r.Context())
-		if redacted || util.IsPrivateRoutePath(r.URL.Path) {
+		if redacted || util.IsPrivateRoutePath(r.URL.Path) || (IsDemoMode() && rm.isDemoContactFormPath(r)) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -111,6 +111,28 @@ func (rm *RedirectsMiddleware) Handler(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// Let the demo preview handlers own the reserved URL even when a retained
+// redirect would otherwise run before the language router and form handlers.
+func (rm *RedirectsMiddleware) isDemoContactFormPath(r *http.Request) bool {
+	if r.URL.Path == store.DemoContactFormPath {
+		return true
+	}
+	code, remainder, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if "/"+remainder != store.DemoContactFormPath || !util.IsRoutableLanguageCode(code) {
+		return false
+	}
+
+	ctx := r.Context()
+	q := store.New(rm.db)
+	if _, err := q.GetDefaultLanguage(ctx); err != nil {
+		// A missing default disables language-prefix routing. On a database
+		// failure, leave this possible preview path to the form router.
+		return !errors.Is(err, sql.ErrNoRows)
+	}
+	_, err := contentpath.RouteLanguage(ctx, q, code)
+	return !errors.Is(err, sql.ErrNoRows)
 }
 
 func (rm *RedirectsMiddleware) matchPathWithCaptures(path, pattern string, wildcard bool) (bool, []string) {

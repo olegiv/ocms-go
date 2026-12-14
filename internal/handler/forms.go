@@ -1065,6 +1065,12 @@ func (h *FormsHandler) Show(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	previewOnly := middleware.IsDemoMode() && slug == store.DemoContactFormSlug
+	if previewOnly && !store.IsDemoContactForm(*form) {
+		h.publicFormNotFound(w, r)
+		return
+	}
+
 	// Update language context to match form's language
 	r = h.updateLanguageContext(w, r, form.LanguageCode)
 
@@ -1078,7 +1084,7 @@ func (h *FormsHandler) Show(w http.ResponseWriter, r *http.Request) {
 	base := h.getPublicFormBaseTemplateData(r, *form)
 	data := FormTemplateData{
 		BaseTemplateData: base,
-		PreviewOnly:      middleware.IsDemoMode() && store.IsDemoContactForm(*form),
+		PreviewOnly:      previewOnly,
 		Form:             *form,
 		Fields:           fields,
 		Errors:           make(map[string]string),
@@ -1092,14 +1098,13 @@ func (h *FormsHandler) Show(w http.ResponseWriter, r *http.Request) {
 // Submit handles POST /forms/{slug} - processes form submission.
 func (h *FormsHandler) Submit(w http.ResponseWriter, r *http.Request) {
 	slug := chi.URLParam(r, "slug")
-
-	form := h.getActiveFormBySlug(w, r, slug)
-	if form == nil {
+	if middleware.IsDemoMode() && slug == store.DemoContactFormSlug {
+		http.Error(w, "The demo contact route does not accept submissions.", http.StatusForbidden)
 		return
 	}
 
-	if middleware.IsDemoMode() && store.IsDemoContactForm(*form) {
-		http.Error(w, "This demo contact form is a preview and does not accept submissions.", http.StatusForbidden)
+	form := h.getActiveFormBySlug(w, r, slug)
+	if form == nil {
 		return
 	}
 

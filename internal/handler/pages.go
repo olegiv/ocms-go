@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -136,7 +137,9 @@ func (h *PagesHandler) invalidatePageCache(pageID int64) {
 
 // dispatchPageEvent dispatches a page-related webhook event.
 func (h *PagesHandler) dispatchPageEvent(ctx context.Context, eventType string, page store.Page, authorEmail string) {
-	if h.dispatcher == nil {
+	// Shared demo drafts are local to the demo. A retained subscription must
+	// not receive events from the draft editor.
+	if h.dispatcher == nil || (middleware.IsDemoMode() && page.Status == PageStatusDraft) {
 		return
 	}
 	webhook.DispatchPageEvent(ctx, h.dispatcher, eventType, page, authorEmail)
@@ -536,7 +539,7 @@ func (h *PagesHandler) NewForm(w http.ResponseWriter, r *http.Request) {
 func (h *PagesHandler) Create(w http.ResponseWriter, r *http.Request) {
 	lang := h.renderer.GetAdminLang(r)
 
-	if !parseFormOrRedirect(w, r, h.renderer, redirectAdminPagesNew) {
+	if !h.parsePageForm(w, r, lang, redirectAdminPagesNew) {
 		return
 	}
 
@@ -652,6 +655,9 @@ func (h *PagesHandler) Create(w http.ResponseWriter, r *http.Request) {
 		VideoUrl:          input.VideoURL,
 		VideoTitle:        input.VideoTitle,
 	}, h.formWrite(r, input, nil))
+	if demoPageSaveBudgetExceeded(w, lang, err) {
+		return
+	}
 	if errs := pageWriteFormErrors(lang, err); errs != nil {
 		h.renderPageFormErrors(w, r, nil, input, errs, http.StatusUnprocessableEntity)
 		return
@@ -692,6 +698,46 @@ func isValidPageType(pageType string) bool {
 		}
 	}
 	return false
+}
+
+const maxDemoPageFormBytes = 64 << 10
+
+func (h *PagesHandler) parsePageForm(w http.ResponseWriter, r *http.Request, lang, redirectURL string) bool {
+	if !middleware.IsDemoMode() {
+		return parseFormOrRedirect(w, r, h.renderer, redirectURL)
+	}
+
+	remaining := int64(maxDemoPageFormBytes - len(r.URL.RawQuery))
+	if remaining < 0 || r.ContentLength > remaining {
+		http.Error(w, i18n.T(lang, "pages.demo_form_too_large"), http.StatusRequestEntityTooLarge)
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/x-www-form-urlencoded" {
+		http.Error(w, http.StatusText(http.StatusUnsupportedMediaType), http.StatusUnsupportedMediaType)
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, remaining)
+	if err = r.ParseForm(); err != nil {
+		var limitErr *http.MaxBytesError
+		if errors.As(err, &limitErr) {
+			http.Error(w, i18n.T(lang, "pages.demo_form_too_large"), http.StatusRequestEntityTooLarge)
+		} else {
+			flashError(w, r, h.renderer, redirectURL, "Invalid form data")
+		}
+		return false
+	}
+	return true
+}
+
+var errDemoPageSaveBudget = errors.New("shared demo draft save limit reached")
+
+func demoPageSaveBudgetExceeded(w http.ResponseWriter, lang string, err error) bool {
+	if !errors.Is(err, errDemoPageSaveBudget) {
+		return false
+	}
+	http.Error(w, i18n.T(lang, "pages.demo_save_budget"), http.StatusTooManyRequests)
+	return true
 }
 
 // Only the admin page form can save drafts on the shared demo.
@@ -837,7 +883,7 @@ func (h *PagesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !parseFormOrRedirect(w, r, h.renderer, fmt.Sprintf(redirectAdminPagesID, id)) {
+	if !h.parsePageForm(w, r, lang, fmt.Sprintf(redirectAdminPagesID, id)) {
 		return
 	}
 	existingPage, err := h.queries.GetPageByID(r.Context(), id)
@@ -967,6 +1013,9 @@ func (h *PagesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}, existingPage.Slug, h.formWrite(r, input, submittedPageRevision(r)))
 	if errors.Is(err, errProtectedDemoPage) {
 		demoDraftWriteForbidden(w, lang)
+		return
+	}
+	if demoPageSaveBudgetExceeded(w, lang, err) {
 		return
 	}
 	if h.pageConflict(w, r, err, existingPage, input) {
@@ -1865,6 +1914,17 @@ func (h *PagesHandler) writePageGuarded(ctx context.Context, slug, currentSlug s
 	work, err := pagewrite.InTx(ctx, h.db, provenance.Principal{UserID: option.UserID, Source: "human", Transport: "admin"}, func(work *pagewrite.Tx) error {
 		if err := pagewrite.RequireEditor(ctx, work.Q, option.UserID); err != nil {
 			return err
+		}
+		if middleware.IsDemoMode() {
+			// The daily reset replaces the database. Charge every successful save,
+			// including no-ops, and roll back the charge with any failed write.
+			rows, err := work.Q.ChargeDemoPageSave(ctx)
+			if err != nil {
+				return err
+			}
+			if rows == 0 {
+				return errDemoPageSaveBudget
+			}
 		}
 		if slug != currentSlug {
 			if err := pagewrite.SlugAvailable(ctx, work.Q, slug, 0); err != nil {

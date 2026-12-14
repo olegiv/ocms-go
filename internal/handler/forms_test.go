@@ -1209,12 +1209,36 @@ func TestDemoContactPreview(t *testing.T) {
 	if view.Code != http.StatusOK || !strings.Contains(view.Body.String(), "fieldset disabled") || !strings.Contains(view.Body.String(), "Message") {
 		t.Fatalf("expected an inspectable preview with disabled controls: %d, %s", view.Code, view.Body.String())
 	}
-	post := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/forms/contact", strings.NewReader("message=sample"))
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	router.ServeHTTP(post, request)
+	post := func(path string) int {
+		t.Helper()
+		response := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("message=sample"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		router.ServeHTTP(response, req)
+		return response.Code
+	}
+	assertStatus(t, post("/forms/contact"), http.StatusForbidden)
+
+	if _, err := db.ExecContext(t.Context(), "UPDATE forms SET name = ?, title = ? WHERE id = ?", "Retained contact", "Retained contact", form.ID); err != nil {
+		t.Fatal(err)
+	}
+	view = httptest.NewRecorder()
+	router.ServeHTTP(view, httptest.NewRequest(http.MethodGet, "/forms/contact", nil))
+	if view.Code != http.StatusNotFound || strings.Contains(view.Body.String(), "Retained contact") {
+		t.Fatalf("retained contact form surfaced on the demo preview route: %d", view.Code)
+	}
+	assertStatus(t, post("/forms/contact"), http.StatusForbidden)
 	n, err := q.CountFormSubmissions(t.Context(), form.ID)
-	if post.Code != http.StatusForbidden || err != nil || n != 0 {
-		t.Fatalf("posted to demo sample: status %d, submissions %d, %v", post.Code, n, err)
+	if err != nil || n != 0 {
+		t.Fatalf("demo contact route wrote submissions: %d, %v", n, err)
+	}
+
+	if _, err := db.ExecContext(t.Context(), "UPDATE forms SET slug = ? WHERE id = ?", "other-form", form.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertStatus(t, post("/forms/other-form"), http.StatusOK)
+	n, err = q.CountFormSubmissions(t.Context(), form.ID)
+	if err != nil || n != 1 {
+		t.Fatalf("ordinary form route submissions: %d, %v", n, err)
 	}
 }

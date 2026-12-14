@@ -4,6 +4,7 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -24,6 +26,7 @@ import (
 	"github.com/olegiv/ocms-go/internal/pagewrite"
 	"github.com/olegiv/ocms-go/internal/render"
 	"github.com/olegiv/ocms-go/internal/store"
+	"github.com/olegiv/ocms-go/internal/webhook"
 )
 
 // Demo mode is cached for the life of the process. Exercise the regular
@@ -55,6 +58,30 @@ func TestPageAuthoringInSharedDemo(t *testing.T) {
 	ctx := t.Context()
 	q := store.New(db)
 	h := NewPagesHandler(db, renderer, sm)
+	now := time.Now()
+	hook, err := q.CreateWebhook(ctx, store.CreateWebhookParams{
+		Name: "Page notifications", Url: "http://127.0.0.1:1/", Secret: "test-only",
+		Events: `["page.created","page.updated"]`, Headers: "{}", IsActive: true,
+		CreatedBy: user.ID, CreatedAt: now, UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := webhook.NewDispatcher(db, nil, webhook.Config{Workers: 1})
+	// Check the real dispatch queue without running outbound delivery workers.
+	workerCtx, cancelWorkers := context.WithCancel(ctx)
+	cancelWorkers()
+	dispatcher.Start(workerCtx)
+	t.Cleanup(dispatcher.Stop)
+	h.SetDispatcher(dispatcher)
+	assertDeliveries := func(want int64) {
+		t.Helper()
+		got, err := q.CountWebhookDeliveries(ctx, hook.ID)
+		if err != nil || got != want {
+			t.Fatalf("page webhook deliveries = %d, want %d: %v", got, want, err)
+		}
+	}
+
 	router := chi.NewRouter()
 	router.Use(sm.LoadAndSave)
 	router.Get("/admin/pages/new", h.NewForm)
@@ -86,11 +113,27 @@ func TestPageAuthoringInSharedDemo(t *testing.T) {
 			t.Fatal(err)
 		}
 		form.Set("base_revision", strconv.FormatInt(published.Revision, 10))
-		form.Set("body", "<p>Normal publication edited</p>")
+		form.Set("body", "<p>"+strings.Repeat("Normal publication edited. ", 3000)+"</p>")
 		request("POST", fmt.Sprintf("/admin/pages/%d", published.ID), form, http.StatusSeeOther)
 		updated, err := q.GetPublishedPageBySlug(ctx, "demo-article")
 		if err != nil || updated.Body != form.Get("body") {
 			t.Fatalf("edit published page outside demo: %+v, %v", updated, err)
+		}
+		assertDeliveries(2)
+
+		draftForm := url.Values{"title": {"Editorial draft"}, "slug": {"editorial-draft"}, "language_code": {"en"}}
+		request("POST", "/admin/pages", draftForm, http.StatusSeeOther)
+		draft, err := q.GetPageBySlug(ctx, draftForm.Get("slug"))
+		if err != nil || draft.Status != PageStatusDraft {
+			t.Fatalf("save regular draft: %+v, %v", draft, err)
+		}
+		draftForm.Set("base_revision", strconv.FormatInt(draft.Revision, 10))
+		draftForm.Set("body", "<p>Revised editorial draft</p>")
+		request("PUT", fmt.Sprintf("/admin/pages/%d", draft.ID), draftForm, http.StatusSeeOther)
+		assertDeliveries(4)
+
+		if _, err := q.GetConfig(ctx, "demo_page_save_count"); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("normal publication touched the demo budget: %v", err)
 		}
 		return
 	}
@@ -137,6 +180,7 @@ func TestPageAuthoringInSharedDemo(t *testing.T) {
 	if err != nil || updated.Body != form.Get("body") || updated.Revision != first.Revision+1 || !updated.CreatedAt.Equal(first.CreatedAt) || updated.Status != PageStatusDraft || updated.ScheduledAt.Valid || updated.PublishedAt.Valid {
 		t.Fatalf("second draft save: %+v, %v", updated, err)
 	}
+	assertDeliveries(0)
 	anonymous := httptest.NewRecorder()
 	frontend := NewFrontendHandler(db, testThemeManager(), nil, slog.Default(), nil, nil)
 	frontend.Page(anonymous, newFrontendPageRequest(first.Slug))
@@ -198,4 +242,62 @@ func TestPageAuthoringInSharedDemo(t *testing.T) {
 			t.Fatalf("blocked actions changed %s page: %+v, %v", status, after, err)
 		}
 	}
+
+	t.Run("shared save budget", func(t *testing.T) {
+		count, err := q.GetConfig(ctx, "demo_page_save_count")
+		if err != nil || count.Value != "2" {
+			t.Fatalf("budget after two committed writes and rejected edits: %v, %v", count.Value, err)
+		}
+		if _, err := db.ExecContext(ctx, "UPDATE config SET value = '255' WHERE key = 'demo_page_save_count'"); err != nil {
+			t.Fatal(err)
+		}
+
+		newDraft := url.Values{"title": {"One more draft"}, "body": {"<p>Last available save</p>"}, "slug": {"last-demo-draft"}, "language_code": {"en"}}
+		largeDraft := url.Values{"title": {"A larger draft"}, "body": {strings.Repeat("x", maxDemoPageFormBytes)}, "slug": {"large-demo-draft"}, "language_code": {"en"}}
+		request(http.MethodPost, "/admin/pages", largeDraft, http.StatusRequestEntityTooLarge)
+		request(http.MethodPost, "/admin/pages?note="+strings.Repeat("x", maxDemoPageFormBytes), newDraft, http.StatusRequestEntityTooLarge)
+
+		put := httptest.NewRequest(http.MethodPut, editPath, strings.NewReader(largeDraft.Encode()))
+		put.ContentLength = -1
+		put.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, withUser(put, user))
+		assertStatus(t, w.Code, http.StatusRequestEntityTooLarge)
+		if _, err := q.GetPageBySlug(ctx, largeDraft.Get("slug")); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("oversize request left a page: %v", err)
+		}
+
+		request(http.MethodPost, "/admin/pages", newDraft, http.StatusSeeOther)
+		last, err := q.GetPageBySlug(ctx, newDraft.Get("slug"))
+		if err != nil || last.Revision != 1 {
+			t.Fatalf("last allowed draft: %+v, %v", last, err)
+		}
+		count, err = q.GetConfig(ctx, "demo_page_save_count")
+		if err != nil || count.Value != "256" {
+			t.Fatalf("budget after last save: %v, %v", count.Value, err)
+		}
+
+		other := createTestUser(t, db, testUser{Email: "editor@example.com", Name: "Editor", Role: "editor"})
+		reopened := NewPagesHandler(db, renderer, sm)
+		lastPath := fmt.Sprintf("/admin/pages/%d", last.ID)
+		restartedRouter := chi.NewRouter()
+		restartedRouter.Use(sm.LoadAndSave)
+		restartedRouter.Put("/admin/pages/{id}", reopened.Update)
+		newDraft.Set("base_revision", strconv.FormatInt(last.Revision, 10))
+		newDraft.Set("body", "<p>Over budget</p>")
+		req := httptest.NewRequest(http.MethodPut, lastPath, strings.NewReader(newDraft.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w = httptest.NewRecorder()
+		restartedRouter.ServeHTTP(w, withUser(req, other))
+		assertStatus(t, w.Code, http.StatusTooManyRequests)
+		after, err := q.GetPageByID(ctx, last.ID)
+		if err != nil || after != last {
+			t.Fatalf("exhausted shared budget changed the last draft: %+v, %v", after, err)
+		}
+		newDraft.Set("slug", "over-budget-draft")
+		request(http.MethodPost, "/admin/pages", newDraft, http.StatusTooManyRequests)
+		if _, err := q.GetPageBySlug(ctx, newDraft.Get("slug")); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("exhausted shared budget left a new page: %v", err)
+		}
+	})
 }

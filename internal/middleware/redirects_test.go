@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/olegiv/ocms-go/internal/preview"
 	"github.com/olegiv/ocms-go/internal/store"
 	"github.com/olegiv/ocms-go/modules/migrator/sources/shared"
@@ -56,6 +58,61 @@ func TestRedirectHandlerSkipsApplicationSegments(t *testing.T) {
 			handler.ServeHTTP(response, request)
 			if response.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", response.Code, tt.wantStatus)
+			}
+		})
+	}
+}
+
+func TestRedirectHandlerPreservesDemoContactRoute(t *testing.T) {
+	rm := &RedirectsMiddleware{
+		db: newLanguageMiddlewareTestDB(t),
+		redirects: []store.Redirect{{
+			SourcePath: "/**",
+			TargetUrl:  "/target",
+			StatusCode: http.StatusMovedPermanently,
+			IsWildcard: true,
+			Enabled:    true,
+		}},
+		lastLoad: time.Now(),
+		cacheTTL: time.Hour,
+	}
+	router := chi.NewRouter()
+	router.Use(rm.Handler)
+	frontend := chi.NewRouter()
+	frontend.Use(Language(rm.db))
+	frontend.Handle(store.DemoContactFormPath, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	router.Mount("/", frontend)
+	for _, mode := range []string{"true", "false"} {
+		t.Run("demo="+mode, func(t *testing.T) {
+			t.Setenv("OCMS_DEMO_MODE", mode)
+			resetDemoMode()
+			t.Cleanup(resetDemoMode)
+			for _, test := range []struct {
+				path       string
+				isReserved bool
+			}{
+				{store.DemoContactFormPath, true},
+				{"/en" + store.DemoContactFormPath, true},
+				{"/zh-hans" + store.DemoContactFormPath, true},
+				{"/de" + store.DemoContactFormPath, false},
+				{"/shop" + store.DemoContactFormPath, false},
+				{"/forms/other", false},
+				{"/forms/contact-us", false},
+				{"/blog" + store.DemoContactFormPath, false},
+			} {
+				want := http.StatusMovedPermanently
+				if mode == "true" && test.isReserved {
+					want = http.StatusNoContent
+				}
+				for _, method := range []string{http.MethodGet, http.MethodPost} {
+					w := httptest.NewRecorder()
+					router.ServeHTTP(w, httptest.NewRequest(method, test.path, nil))
+					if w.Code != want {
+						t.Errorf("%s %s: status %d, want %d", method, test.path, w.Code, want)
+					}
+				}
 			}
 		})
 	}

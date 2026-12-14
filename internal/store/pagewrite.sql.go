@@ -462,9 +462,10 @@ UPDATE pages
 SET body = ?1, updated_at = ?2, revision = revision + 1
 WHERE slug = ?3 AND language_code = ?4
   AND author_id = ?5 AND title = ?6
-  AND status = 'published' AND revision = 1 AND body != ?1
+  AND status = 'published' AND body != ?1
+  AND (revision = 1 OR (slug = 'contact' AND body = ?7))
   AND EXISTS (SELECT 1 FROM content_provenance cp WHERE cp.page_id = pages.id
-              AND cp.revision = 1 AND cp.source = 'system' AND cp.transport = 'demo_seed')
+              AND cp.revision = pages.revision AND cp.source = 'system' AND cp.transport = 'demo_seed')
 RETURNING id, title, slug, body, status, author_id, created_at, updated_at, published_at, featured_image_id, meta_title, meta_description, meta_keywords, og_image_id, no_index, no_follow, canonical_url, scheduled_at, language_code, hide_featured_image, page_type, exclude_from_lists, summary, video_url, video_title, revision
 `
 
@@ -475,10 +476,11 @@ type RefreshInitialDemoPageBodyParams struct {
 	LanguageCode string    `json:"language_code"`
 	AuthorID     int64     `json:"author_id"`
 	Title        string    `json:"title"`
+	PreviousBody string    `json:"previous_body"`
 }
 
 // A demo upgrade may refresh the instructions that were originally seeded by
-// the system. Preserve edited articles, languages, publication state and links.
+// the system. Recheck the Contact instructions when preview availability changes.
 func (q *Queries) RefreshInitialDemoPageBody(ctx context.Context, arg RefreshInitialDemoPageBodyParams) (Page, error) {
 	row := q.db.QueryRowContext(ctx, refreshInitialDemoPageBody,
 		arg.Body,
@@ -487,6 +489,7 @@ func (q *Queries) RefreshInitialDemoPageBody(ctx context.Context, arg RefreshIni
 		arg.LanguageCode,
 		arg.AuthorID,
 		arg.Title,
+		arg.PreviousBody,
 	)
 	var i Page
 	err := row.Scan(

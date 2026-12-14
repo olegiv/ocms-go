@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"sort"
 
 	"github.com/olegiv/ocms-go/internal/cache"
@@ -57,6 +58,13 @@ func (s *MenuService) GetMenu(slug string) []MenuItem {
 	if s.menuCache != nil {
 		cached, err := s.menuCache.Get(ctx, slug)
 		if err == nil && cached != nil {
+			// Re-read page-backed menus so a published link disappears as soon
+			// as its target is unpublished, even with a warm menu cache.
+			if slices.ContainsFunc(cached.Items, func(item store.ListMenuItemsWithPublishedPageRow) bool {
+				return item.PageID.Valid
+			}) {
+				return s.loadMenuItems(ctx, cached.Menu.ID)
+			}
 			return s.buildMenuTree(cached.Items)
 		}
 	}
@@ -67,12 +75,7 @@ func (s *MenuService) GetMenu(slug string) []MenuItem {
 		return nil
 	}
 
-	items, err := s.queries.ListMenuItemsWithPage(ctx, menu.ID)
-	if err != nil {
-		return nil
-	}
-
-	return s.buildMenuTree(items)
+	return s.loadMenuItems(ctx, menu.ID)
 }
 
 // GetMenuForLanguage fetches a menu by slug for a specific language.
@@ -136,11 +139,14 @@ func (s *MenuService) GetMenuForLanguage(slug string, langCode string) []MenuIte
 		}
 	}
 
-	items, err := s.queries.ListMenuItemsWithPage(ctx, menu.ID)
+	return s.loadMenuItems(ctx, menu.ID)
+}
+
+func (s *MenuService) loadMenuItems(ctx context.Context, menuID int64) []MenuItem {
+	items, err := s.queries.ListMenuItemsWithPublishedPage(ctx, menuID)
 	if err != nil {
 		return nil
 	}
-
 	return s.buildMenuTree(items)
 }
 
@@ -171,7 +177,7 @@ func (s *MenuService) InvalidateCache(slug string) {
 }
 
 // buildMenuTree converts flat list to nested tree structure.
-func (s *MenuService) buildMenuTree(items []store.ListMenuItemsWithPageRow) []MenuItem {
+func (s *MenuService) buildMenuTree(items []store.ListMenuItemsWithPublishedPageRow) []MenuItem {
 	// Create a map of ID to MenuItem for quick lookup
 	itemMap := make(map[int64]*MenuItem)
 	parentMap := make(map[int64]int64) // child ID -> parent ID
@@ -198,8 +204,8 @@ func (s *MenuService) buildMenuTree(items []store.ListMenuItemsWithPageRow) []Me
 		if item.PageID.Valid {
 			pageURL, ok := canonicalMenuPageURL(item)
 			if !ok {
-				// Never fall back to a raw URL for a broken, inactive, orphaned, or
-				// unsafe page reference.
+				// Never fall back to a raw URL for an unpublished, broken, or
+				// unroutable page reference.
 				continue
 			}
 			mi.PageID = &item.PageID.Int64
@@ -282,7 +288,7 @@ func (s *MenuService) buildMenuTree(items []store.ListMenuItemsWithPageRow) []Me
 // menu item. Active default-language pages are unprefixed. Active routable
 // non-default languages own their validated prefix. Invalid and reserved
 // legacy languages fail closed, including a misconfigured default.
-func canonicalMenuPageURL(item store.ListMenuItemsWithPageRow) (string, bool) {
+func canonicalMenuPageURL(item store.ListMenuItemsWithPublishedPageRow) (string, bool) {
 	if !item.PageSlug.Valid || !util.IsValidSlug(item.PageSlug.String) ||
 		!item.PageLanguageCode.Valid ||
 		!item.PageLanguageIsActive.Valid || !item.PageLanguageIsActive.Bool ||

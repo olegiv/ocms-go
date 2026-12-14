@@ -78,13 +78,14 @@ func SeedDemo(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("seeding demo media: %w", err)
 	}
 
-	// Create demo pages
-	if err := seedDemoPages(ctx, tx, adminID, defaultLang.Code, categoryIDs, tagIDs, mediaIDs); err != nil {
-		return fmt.Errorf("seeding demo pages: %w", err)
+	showContactPreview, err := seedDemoContactForm(ctx, queries, defaultLang.Code)
+	if err != nil {
+		return fmt.Errorf("seeding demo contact form: %w", err)
 	}
 
-	if err := seedDemoContactForm(ctx, queries, defaultLang.Code); err != nil {
-		return fmt.Errorf("seeding demo contact form: %w", err)
+	// Create demo pages
+	if err := seedDemoPages(ctx, tx, adminID, defaultLang.Code, categoryIDs, tagIDs, mediaIDs, showContactPreview); err != nil {
+		return fmt.Errorf("seeding demo pages: %w", err)
 	}
 
 	// Create demo menu items
@@ -379,7 +380,7 @@ type demoPage struct {
 	FeaturedImage   string // Filename from demo media to use as featured image
 }
 
-func seedDemoPages(ctx context.Context, tx *sql.Tx, authorID int64, langCode string, categoryIDs, tagIDs, mediaIDs map[string]int64) error {
+func seedDemoPages(ctx context.Context, tx *sql.Tx, authorID int64, langCode string, categoryIDs, tagIDs, mediaIDs map[string]int64, showContactPreview bool) error {
 	queries := New(tx)
 	count, err := queries.CountPages(ctx)
 	if err != nil {
@@ -387,7 +388,7 @@ func seedDemoPages(ctx context.Context, tx *sql.Tx, authorID int64, langCode str
 	}
 
 	now := time.Now()
-	pages := getDemoPages()
+	pages := getDemoPages(showContactPreview)
 
 	recordVersion := func(page Page) error {
 		snapshot, err := queries.GetPageSnapshot(ctx, page.ID)
@@ -415,8 +416,13 @@ func seedDemoPages(ctx context.Context, tx *sql.Tx, authorID int64, langCode str
 				// Refresh only the original, unedited demo instructions.
 				switch page.Slug {
 				case "home", "contact", DemoArticleSlug:
+					var previousBody string
+					if page.Slug == "contact" {
+						previousBody = getContactPageBody(!showContactPreview)
+					}
 					updated, err := queries.RefreshInitialDemoPageBody(ctx, RefreshInitialDemoPageBodyParams{
-						Body: page.Body, UpdatedAt: now, Slug: page.Slug, LanguageCode: langCode, AuthorID: authorID, Title: page.Title,
+						Body: page.Body, PreviousBody: previousBody, UpdatedAt: now, Slug: page.Slug,
+						LanguageCode: langCode, AuthorID: authorID, Title: page.Title,
 					})
 					if errors.Is(err, sql.ErrNoRows) {
 						continue
@@ -511,7 +517,7 @@ func seedDemoPages(ctx context.Context, tx *sql.Tx, authorID int64, langCode str
 	return nil
 }
 
-func getDemoPages() []demoPage {
+func getDemoPages(showContactPreview bool) []demoPage {
 	return []demoPage{
 		// Static pages
 		{
@@ -541,7 +547,7 @@ func getDemoPages() []demoPage {
 		{
 			Title:           "Contact",
 			Slug:            "contact",
-			Body:            getContactPageBody(),
+			Body:            getContactPageBody(showContactPreview),
 			Status:          "published",
 			PageType:        "page",
 			MetaTitle:       "Contact Us",
@@ -771,7 +777,11 @@ func getAboutPageBody() string {
 <p>oCMS is open source software released under the GPL-3.0 license. Contributions are welcome!</p>`
 }
 
-func getContactPageBody() string {
+func getContactPageBody(showContactPreview bool) string {
+	demoNote := `<p>The sample contact form preview is unavailable on this demo.</p>`
+	if showContactPreview {
+		demoNote = `<p><a href="` + DemoContactFormPath + `">Preview the sample contact form</a> to see its fields and validation. The shared demo does not accept submissions for this example. In the admin panel, open <a href="/admin/forms">Forms</a> and choose “Sample contact form” to inspect its settings.</p>`
+	}
 	return `<h2>Get in Touch</h2>
 
 <p>We'd love to hear from you! Whether you have questions about oCMS, need support, or want to contribute to the project.</p>
@@ -783,7 +793,7 @@ func getContactPageBody() string {
 </ul>
 
 <h3>Demo Note</h3>
-<p><a href="/forms/contact">Preview the sample contact form</a> to see its fields and validation. The shared demo does not accept submissions for this example. In the admin panel, open <a href="/admin/forms">Forms</a> and choose “Sample contact form” to inspect its settings.</p>
+` + demoNote + `
 
 <p>The form builder supports:</p>
 <ul>

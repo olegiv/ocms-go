@@ -453,6 +453,16 @@
             "translation": "Only unscheduled drafts can be saved in the shared demo."
         },
         {
+            "id": "pages.demo_form_too_large",
+            "message": "Demo page forms are limited to 64 KiB.",
+            "translation": "Demo page forms are limited to 64 KiB."
+        },
+        {
+            "id": "pages.demo_save_budget",
+            "message": "The shared demo’s draft save limit has been reached. Try again after the next reset.",
+            "translation": "The shared demo’s draft save limit has been reached. Try again after the next reset."
+        },
+        {
             "id": "pages.new",
             "message": "New Page",
             "translation": "New Page"

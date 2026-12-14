@@ -18,7 +18,7 @@ func TestBuildMenuTree(t *testing.T) {
 	now := time.Now()
 
 	// Create flat list of menu items
-	items := []store.ListMenuItemsWithPageRow{
+	items := []store.ListMenuItemsWithPublishedPageRow{
 		{
 			ID:        1,
 			MenuID:    1,
@@ -122,7 +122,7 @@ func TestBuildMenuTreeWithInactiveItems(t *testing.T) {
 	now := time.Now()
 
 	// Create flat list with inactive items
-	items := []store.ListMenuItemsWithPageRow{
+	items := []store.ListMenuItemsWithPublishedPageRow{
 		{
 			ID:        1,
 			MenuID:    1,
@@ -177,14 +177,14 @@ func TestBuildMenuTreeWithInactiveItems(t *testing.T) {
 // whose URL has a scheme menus do not allow is dropped with its children.
 func TestBuildMenuTreeDropsUnsafeURLs(t *testing.T) {
 	svc := &MenuService{}
-	item := func(id, parent int64, title, url string) store.ListMenuItemsWithPageRow {
-		return store.ListMenuItemsWithPageRow{
+	item := func(id, parent int64, title, url string) store.ListMenuItemsWithPublishedPageRow {
+		return store.ListMenuItemsWithPublishedPageRow{
 			ID: id, MenuID: 1, Title: title, IsActive: true, Position: id,
 			ParentID: sql.NullInt64{Int64: parent, Valid: parent != 0},
 			Url:      sql.NullString{String: url, Valid: true},
 		}
 	}
-	tree := svc.buildMenuTree([]store.ListMenuItemsWithPageRow{
+	tree := svc.buildMenuTree([]store.ListMenuItemsWithPublishedPageRow{
 		item(1, 0, "Relative", "about"),
 		item(2, 0, "Script", "javascript:alert(1)"),
 		item(3, 2, "Child of script", "/child"),
@@ -213,7 +213,7 @@ func TestBuildMenuTreeWithPageLinks(t *testing.T) {
 	now := time.Now()
 
 	// Create item linked to a page
-	items := []store.ListMenuItemsWithPageRow{
+	items := []store.ListMenuItemsWithPublishedPageRow{
 		{
 			ID:       1,
 			MenuID:   1,

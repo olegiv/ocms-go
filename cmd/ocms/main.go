@@ -2430,9 +2430,15 @@ func run(inspectRouter func(chi.Router) error) (runErr error) {
 			r.Get("/events", eventsHandler.List)
 
 			// Page management routes
+			createPage, updatePage := pagesHandler.Create, pagesHandler.Update
+			if middleware.IsDemoMode() {
+				limitDraftSaves := middleware.NewGlobalRateLimiter(1, 8).HTMLMiddleware()
+				createPage = limitDraftSaves(http.HandlerFunc(createPage)).ServeHTTP
+				updatePage = limitDraftSaves(http.HandlerFunc(updatePage)).ServeHTTP
+			}
 			registerCRUD(r, handler.RoutePages, handler.RoutePagesID, crudHandlers{
-				List: pagesHandler.List, NewForm: pagesHandler.NewForm, Create: pagesHandler.Create,
-				EditForm: pagesHandler.EditForm, Update: pagesHandler.Update, Delete: pagesHandler.Delete,
+				List: pagesHandler.List, NewForm: pagesHandler.NewForm, Create: createPage,
+				EditForm: pagesHandler.EditForm, Update: updatePage, Delete: pagesHandler.Delete,
 			})
 			r.Post(handler.RoutePages+handler.RouteSuffixBulkDelete, pagesHandler.BulkDelete)
 			r.Post(handler.RoutePagesID+"/publish", pagesHandler.TogglePublish)
