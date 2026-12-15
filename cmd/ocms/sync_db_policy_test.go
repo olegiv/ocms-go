@@ -16,12 +16,13 @@ import (
 	"github.com/olegiv/ocms-go/internal/store"
 	"github.com/olegiv/ocms-go/internal/testutil"
 	"github.com/olegiv/ocms-go/internal/testutil/moduleutil"
+	"github.com/olegiv/ocms-go/modules/snippets"
 )
 
 // Update this only after reviewing every changed built-in field and adding
 // any needed credential dispositions to sync-db-policy.sql. Names alone
 // cannot identify a new generic column that stores credentials.
-const reviewedSyncSchema = "2e7a67685af390c317234ff758def25eae3afc14fe68f7ad88d5ed17d8b047a0"
+const reviewedSyncSchema = "cf247fdab95a0b37c7795a5ee6d5d08374e9db77d23da0e6480f42c61c902d07"
 
 // Changes to built-in credential storage need an explicit production-copy
 // policy. The test reads the same classification CTE Go ocmsctl embeds.
@@ -135,7 +136,9 @@ func readSyncDBPolicy(t *testing.T) string {
 func TestSyncDatabasePolicyDisablesOutboundConsumers(t *testing.T) {
 	db, cleanup := testutil.TestDB(t)
 	t.Cleanup(cleanup)
+	moduleutil.RunMigrations(t, db, snippets.New().Migrations())
 	if _, err := db.Exec(`
+		INSERT INTO site_snippets VALUES (1, '<script>production()</script>', '', 1);
 		INSERT INTO users (id, email, name, password_hash, role)
 		VALUES (1, 'operator@example.test', 'Operator', 'synthetic', 'admin');
 		INSERT INTO webhooks (name, url, secret, created_by)
@@ -177,6 +180,14 @@ func TestSyncDatabasePolicyDisablesOutboundConsumers(t *testing.T) {
 		t.Fatal(err)
 	}
 	active(0)
+	for _, table := range []string{"site_snippets", "page_snippets"} {
+		if !strings.Contains(statements.String(), `DELETE FROM "`+table+`";`) {
+			t.Fatalf("missing scrub for %s", table)
+		}
+	}
+	if v, err := snippets.Load(ctx, q, 0); err != nil || v != (snippets.Values{}) {
+		t.Fatalf("production snippets retained: %v", err)
+	}
 	task, err := q.GetScheduledTask(ctx, 1)
 	if err != nil {
 		t.Fatal(err)

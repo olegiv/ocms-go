@@ -753,6 +753,7 @@ Additional documentation is available in the `docs/` directory:
 - `docs/embed-module.md` - Embed module: Dify AI widget, proxy token, origin/upstream allowlists
 - `docs/migrator-module.md` - Migrator module: content import from other CMSes (Elefant)
 - `docs/privacy-module.md` - Privacy module: Klaro consent banner, Google Consent Mode v2
+- `docs/snippets-module.md` - Header and Footer Scripts module for trusted site and page HTML, stylesheet policy, and saved previews
 - `docs/hcaptcha.md` - hCaptcha integration for bot protection on login
 - `docs/i18n.md` - Internationalization, translation file format, theme translations, and `TTheme` usage
 - `docs/csrf.md` - CSRF protection configuration, TrustedOrigins format, and troubleshooting

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -74,9 +75,9 @@ func TestPageSaveKeepsSubmittedFormOnTransactionFailure(t *testing.T) {
 				target += "/" + strconv.FormatInt(page.ID, 10)
 				form.Set("base_revision", strconv.FormatInt(page.Revision, 10))
 			}
-			post := func() *httptest.ResponseRecorder {
+			post := func(requestTarget string, submitted url.Values) *httptest.ResponseRecorder {
 				t.Helper()
-				req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
+				req := httptest.NewRequest(http.MethodPost, requestTarget, strings.NewReader(submitted.Encode()))
 				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 				rr := httptest.NewRecorder()
 				router.ServeHTTP(rr, withUser(req, user))
@@ -93,7 +94,7 @@ func TestPageSaveKeepsSubmittedFormOnTransactionFailure(t *testing.T) {
 					t.Fatalf("refused update changed the page: %v", err)
 				}
 			}
-			rr := post()
+			rr := post(target, form)
 			rendered := html.UnescapeString(rr.Body.String())
 			if rr.Code != http.StatusUnprocessableEntity || !strings.Contains(rendered, body) ||
 				!strings.Contains(rendered, i18n.T("en", "pages.conflict_missing_tag", 9999)) ||
@@ -106,7 +107,7 @@ func TestPageSaveKeepsSubmittedFormOnTransactionFailure(t *testing.T) {
 				BEGIN SELECT RAISE(ABORT, 'fixture private error'); END`); err != nil {
 				t.Fatal(err)
 			}
-			rr = post()
+			rr = post(target, form)
 			rendered = html.UnescapeString(rr.Body.String())
 			if rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Cache-Control") != "no-store" ||
 				!strings.Contains(rendered, body) || !strings.Contains(rendered, `action="`+target+`"`) ||
@@ -114,10 +115,31 @@ func TestPageSaveKeepsSubmittedFormOnTransactionFailure(t *testing.T) {
 				t.Errorf("storage fault: status %d, want 503 with safe retry and the submitted form", rr.Code)
 			}
 			assertUnchanged()
+			t.Run("body-only recovery", func(t *testing.T) {
+				queryOnly := url.Values{
+					"title":          {"Query-only title"},
+					"snippet_head":   {"<!-- query-only head -->"},
+					"snippet_footer": {"<!-- query-only footer -->"},
+				}
+				submitted := maps.Clone(form)
+				submitted.Del("title")
+				recovery := post(target+"?"+queryOnly.Encode(), submitted)
+				markup := html.UnescapeString(recovery.Body.String())
+				if recovery.Code != http.StatusServiceUnavailable || !strings.Contains(markup, body) ||
+					!strings.Contains(markup, `name="slug" value="submitted-title"`) {
+					t.Fatalf("status %d, want 503 preserving the submitted body and slug", recovery.Code)
+				}
+				for field, values := range queryOnly {
+					if strings.Contains(markup, values[0]) {
+						t.Errorf("recovery HTML contains the query-only %s value", field)
+					}
+				}
+			})
+			assertUnchanged()
 			if _, err = db.Exec("DROP TRIGGER fail_form_assignment"); err != nil {
 				t.Fatal(err)
 			}
-			if rr := post(); rr.Code != http.StatusSeeOther {
+			if rr = post(target, form); rr.Code != http.StatusSeeOther {
 				t.Fatalf("retry status %d, want successful redirect", rr.Code)
 			}
 			page, err := q.GetPageBySlug(ctx, "submitted-title")
@@ -207,6 +229,7 @@ func TestRefusedPageWritesExplainWhy(t *testing.T) {
 	if !strings.Contains(rr.Body.String(), `id="allow_ai_edits"`) || !strings.HasPrefix(rr.Header().Get("Content-Type"), "text/html") {
 		t.Errorf("update: the re-rendered form lost the AI-access control or its content type %q", rr.Header().Get("Content-Type"))
 	}
+	assertSavedPreviewLink(t, rr.Body.String(), draft)
 	if stored, loadErr := queries.GetPageByID(ctx, draft.ID); loadErr != nil || stored.Status != "draft" || stored.Title != "Valid title" {
 		t.Errorf("update: refused publish changed the page: %+v %v", stored, loadErr)
 	}

@@ -33,6 +33,7 @@ import (
 	"github.com/olegiv/ocms-go/internal/video"
 	adminviews "github.com/olegiv/ocms-go/internal/views/admin"
 	"github.com/olegiv/ocms-go/internal/webhook"
+	"github.com/olegiv/ocms-go/modules/snippets"
 )
 
 // Page statuses
@@ -90,6 +91,8 @@ type PagesHandler struct {
 	dispatcher            *webhook.Dispatcher
 	eventService          *service.EventService
 	cacheManager          *cache.Manager
+	snippetsActive        func() bool
+	snippetDenials        snippets.DenialLog
 	blockSuspiciousMarkup bool
 	sanitizePageHTML      bool
 	videoRegistry         *video.Registry
@@ -532,6 +535,9 @@ func (h *PagesHandler) NewForm(w http.ResponseWriter, r *http.Request) {
 
 	pc := buildPageContext(r, h.sessionManager, h.renderer, i18n.T(lang, "pages.new"), pagesNewBreadcrumbs(lang))
 	viewData := convertPageFormViewData(data, h.renderer, lang, h.sanitizePageHTML)
+	if !h.populateSnippetFields(w, r, &viewData, false, nil) {
+		return
+	}
 	renderTempl(w, r, adminviews.PageFormPage(pc, viewData))
 }
 
@@ -549,8 +555,10 @@ func (h *PagesHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse form input
-	input := parsePageFormInput(r)
-	input.FormValues["base_revision"] = r.FormValue("base_revision")
+	input, ok := h.readPageFormInput(w, r, nil)
+	if !ok {
+		return
+	}
 
 	// Default to the default language if not specified
 	if input.LanguageCode == "" {
@@ -655,6 +663,9 @@ func (h *PagesHandler) Create(w http.ResponseWriter, r *http.Request) {
 		VideoUrl:          input.VideoURL,
 		VideoTitle:        input.VideoTitle,
 	}, h.formWrite(r, input, nil))
+	if h.snippetWriteError(w, r, err, nil, input) {
+		return
+	}
 	if demoPageSaveBudgetExceeded(w, lang, err) {
 		return
 	}
@@ -864,6 +875,9 @@ func (h *PagesHandler) EditForm(w http.ResponseWriter, r *http.Request) {
 
 	pc := buildPageContext(r, h.sessionManager, h.renderer, i18n.T(adminLang, "pages.edit"), pagesEditBreadcrumbs(adminLang, page.Title, page.ID))
 	viewData := convertPageFormViewData(data, h.renderer, adminLang, h.sanitizePageHTML)
+	if !h.populateSnippetFields(w, r, &viewData, false, nil) {
+		return
+	}
 	viewData.PublicURL = sessionPreviewPath(page)
 	viewData.Review, err = h.reviewPanel(r, page, page.Revision)
 	if err != nil {
@@ -897,8 +911,10 @@ func (h *PagesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	input := parsePageFormInput(r)
-	input.FormValues["base_revision"] = r.FormValue("base_revision")
+	input, ok := h.readPageFormInput(w, r, &existingPage)
+	if !ok {
+		return
+	}
 
 	// Auto-generate slug if empty
 	if input.Slug == "" {
@@ -961,6 +977,19 @@ func (h *PagesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// Update page
 	now := time.Now()
 
+	// The date controls only display minutes. Keep exact timestamps on a
+	// snippet-only edit so it cannot accidentally create a content revision.
+	const editorMinute = "2006-01-02T15:04"
+	if input.FormValues["created_at"] == "" || input.FormValues["created_at"] == existingPage.CreatedAt.Format(editorMinute) {
+		input.CreatedAt = existingPage.CreatedAt
+	}
+	if existingPage.PublishedAt.Valid && input.FormValues["published_at"] == existingPage.PublishedAt.Time.Format(editorMinute) {
+		input.HasPublishedAt = false
+	}
+	if existingPage.ScheduledAt.Valid && input.FormValues["scheduled_at"] == existingPage.ScheduledAt.Time.Format(editorMinute) {
+		input.ScheduledAt = existingPage.ScheduledAt
+	}
+
 	// Determine published_at: unpublishing always clears it, then respect user input
 	var publishedAt sql.NullTime
 	switch {
@@ -1013,6 +1042,9 @@ func (h *PagesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}, existingPage.Slug, h.formWrite(r, input, submittedPageRevision(r)))
 	if errors.Is(err, errProtectedDemoPage) {
 		demoDraftWriteForbidden(w, lang)
+		return
+	}
+	if h.snippetWriteError(w, r, err, &existingPage, input) {
 		return
 	}
 	if demoPageSaveBudgetExceeded(w, lang, err) {
@@ -1201,11 +1233,7 @@ func (h *PagesHandler) renderPageFormErrors(w http.ResponseWriter, r *http.Reque
 		data.AllLanguages = ListActiveLanguagesWithFallback(ctx, h.queries)
 	} else {
 		titleKey, breadcrumbs = "pages.edit", pagesEditBreadcrumbs(lang, existingPage.Title, pageID)
-		if middleware.IsDemoMode() {
-			data.PublicURL = sessionPreviewPath(*existingPage)
-		} else {
-			data.PublicURL = publicPagePath(ctx, h.queries, *existingPage)
-		}
+		data.PublicURL = sessionPreviewPath(*existingPage)
 		// Keep the submitted revision, including an explicit conflict confirmation.
 		if revision := submittedPageRevision(r); revision != nil {
 			data.FormValues["base_revision"] = strconv.FormatInt(*revision, 10)
@@ -1223,12 +1251,19 @@ func (h *PagesHandler) renderPageFormErrors(w http.ResponseWriter, r *http.Reque
 			data.AIEditable = r.FormValue("allow_ai_edits") == "on"
 		}
 	}
+	viewData := convertPageFormViewData(data, h.renderer, lang, h.sanitizePageHTML)
+	if status == http.StatusForbidden {
+		w.Header().Set("Cache-Control", "no-store")
+		viewData.SnippetEditingUnavailable = true
+	} else if !h.populateSnippetFields(w, r, &viewData, status == http.StatusConflict, input.snippetValidationErr) {
+		return
+	}
 	pc := buildPageContext(r, h.sessionManager, h.renderer, i18n.T(lang, titleKey), breadcrumbs)
 	if status != http.StatusOK {
 		w.Header().Set(HeaderContentType, "text/html; charset=utf-8")
 		w.WriteHeader(status)
 	}
-	renderTempl(w, r, adminviews.PageFormPage(pc, convertPageFormViewData(data, h.renderer, lang, h.sanitizePageHTML)))
+	renderTempl(w, r, adminviews.PageFormPage(pc, viewData))
 }
 
 // TogglePublish handles POST /admin/pages/{id}/publish - toggles publish status.
@@ -1640,30 +1675,32 @@ func (h *PagesHandler) requirePageWithError(w http.ResponseWriter, r *http.Reque
 
 // pageFormInput holds parsed page form input values.
 type pageFormInput struct {
-	Title             string
-	Slug              string
-	Body              string
-	Summary           string
-	Status            string
-	FeaturedImageID   sql.NullInt64
-	MetaTitle         string
-	MetaDescription   string
-	MetaKeywords      string
-	OgImageID         sql.NullInt64
-	NoIndex           int64
-	NoFollow          int64
-	CanonicalURL      string
-	ScheduledAt       sql.NullTime
-	LanguageCode      string
-	HideFeaturedImage int64
-	PageType          string
-	ExcludeFromLists  int64
-	VideoURL          string
-	VideoTitle        string
-	CreatedAt         time.Time
-	PublishedAt       sql.NullTime
-	HasPublishedAt    bool
-	FormValues        map[string]string
+	snippets             *snippets.Values
+	snippetValidationErr error
+	Title                string
+	Slug                 string
+	Body                 string
+	Summary              string
+	Status               string
+	FeaturedImageID      sql.NullInt64
+	MetaTitle            string
+	MetaDescription      string
+	MetaKeywords         string
+	OgImageID            sql.NullInt64
+	NoIndex              int64
+	NoFollow             int64
+	CanonicalURL         string
+	ScheduledAt          sql.NullTime
+	LanguageCode         string
+	HideFeaturedImage    int64
+	PageType             string
+	ExcludeFromLists     int64
+	VideoURL             string
+	VideoTitle           string
+	CreatedAt            time.Time
+	PublishedAt          sql.NullTime
+	HasPublishedAt       bool
+	FormValues           map[string]string
 }
 
 // parsePageFormInput parses common page form values from request.
@@ -1778,6 +1815,16 @@ func parsePageFormInput(r *http.Request) pageFormInput {
 		"exclude_from_lists":  excludeFromListsStr,
 		"video_url":           videoURL,
 		"video_title":         videoTitle,
+	}
+	for field := range formValues {
+		switch field {
+		case "no_index", "no_follow", "hide_featured_image", "exclude_from_lists":
+			// A submitted form omits unchecked checkboxes.
+		default:
+			if !r.PostForm.Has(field) {
+				delete(formValues, field)
+			}
+		}
 	}
 
 	return pageFormInput{

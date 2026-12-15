@@ -22,6 +22,7 @@ import (
 	"github.com/olegiv/ocms-go/internal/review"
 	"github.com/olegiv/ocms-go/internal/store"
 	adminviews "github.com/olegiv/ocms-go/internal/views/admin"
+	"github.com/olegiv/ocms-go/modules/snippets"
 )
 
 func submittedPageRevision(r *http.Request) *int64 {
@@ -96,6 +97,15 @@ func (h *PagesHandler) formWrite(r *http.Request, input pageFormInput, base *int
 		}
 		if !middleware.IsDemoMode() && !input.CreatedAt.IsZero() && !input.CreatedAt.Equal(page.CreatedAt) {
 			if err := work.Q.UpdatePageCreatedAt(ctx, store.UpdatePageCreatedAtParams{ID: page.ID, CreatedAt: input.CreatedAt}); err != nil {
+				return err
+			}
+		}
+		if input.snippets != nil {
+			if page.ID <= 0 {
+				return snippets.ErrForbidden
+			}
+			// Recheck role and activation through the transaction, without taking the registry lock.
+			if err := snippets.Save(ctx, work.Q, userID, page.ID, *input.snippets); err != nil {
 				return err
 			}
 		}
@@ -231,20 +241,27 @@ func (h *PagesHandler) pageConflict(w http.ResponseWriter, r *http.Request, err 
 		return true
 	}
 	info := h.loadPageLanguageInfo(r.Context(), latest)
-	data := PageFormData{Page: &latest, BaseRevision: page.Revision, ConflictRevision: latest.Revision, IsEdit: true,
+	data := PageFormData{Page: &latest, BaseRevision: page.Revision, ConflictRevision: latest.Revision, IsEdit: true, PublicURL: sessionPreviewPath(latest),
 		Tags: tags, Categories: selectedPageCategoriesFromForm(r.Form["categories[]"]), AllCategories: buildPageCategoryTree(allCategories, nil, 0),
 		Aliases: pageAliasesFromForm(r.Form["aliases[]"]), AllLanguages: info.AllLanguages, Language: info.EntityLanguage,
 		Translations: info.Translations, MissingLanguages: info.MissingLanguages, Statuses: ValidPageStatuses, PageTypes: ValidPageTypes,
 		FormValues: input.FormValues, FeaturedImage: featured, OgImage: ogImage,
 		AIEditable: r.FormValue("allow_ai_edits") == "on", CanManageAI: latest.AuthorID == user.ID || user.Role == model.RoleAdmin}
+	viewData := convertPageFormViewData(data, h.renderer, lang, h.sanitizePageHTML)
+	if !h.populateSnippetFields(w, r, &viewData, false, nil) {
+		return true
+	}
 	pc := buildPageContext(r, h.sessionManager, h.renderer, i18n.T(lang, "pages.revision_conflict_title"), pagesEditBreadcrumbs(lang, latest.Title, latest.ID))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusConflict)
-	renderTempl(w, r, adminviews.PageFormPage(pc, convertPageFormViewData(data, h.renderer, lang, h.sanitizePageHTML)))
+	renderTempl(w, r, adminviews.PageFormPage(pc, viewData))
 	return true
 }
 
 func (h *PagesHandler) preservePageEdits(w http.ResponseWriter, r *http.Request, pageID int64, cause error) {
+	if err := r.ParseForm(); err != nil {
+		slog.WarnContext(r.Context(), "failed to parse page recovery form", "error", err, "page_id", pageID)
+	}
 	lang := h.renderer.GetAdminLang(r)
 	retryable := !errors.Is(cause, sql.ErrNoRows)
 	status, messageKey := http.StatusNotFound, "pages.edit_recovery_missing"
@@ -256,13 +273,13 @@ func (h *PagesHandler) preservePageEdits(w http.ResponseWriter, r *http.Request,
 	action, breadcrumbs := redirectAdminPages, pagesNewBreadcrumbs(lang)
 	if pageID > 0 {
 		action = fmt.Sprintf(redirectAdminPagesID, pageID)
-		breadcrumbs = pagesEditBreadcrumbs(lang, r.FormValue("title"), pageID)
+		breadcrumbs = pagesEditBreadcrumbs(lang, r.PostForm.Get("title"), pageID)
 	}
 	pc := buildPageContext(r, h.sessionManager, h.renderer, title, breadcrumbs)
 	w.Header().Set(HeaderContentType, "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	renderTempl(w, r, adminviews.PageEditRecovery(pc, action, r.Form, i18n.T(lang, messageKey), retryable))
+	renderTempl(w, r, adminviews.PageEditRecovery(pc, action, r.PostForm, i18n.T(lang, messageKey), retryable))
 }
 
 // revisionForAction rejects malformed/missing revisions before an editor action.

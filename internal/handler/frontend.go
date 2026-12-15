@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"html"
 	"html/template"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -39,6 +40,7 @@ import (
 	"github.com/olegiv/ocms-go/internal/theme"
 	"github.com/olegiv/ocms-go/internal/util"
 	"github.com/olegiv/ocms-go/internal/video"
+	"github.com/olegiv/ocms-go/modules/snippets"
 )
 
 // PageView represents a page with computed fields for template rendering.
@@ -165,6 +167,9 @@ type SiteData struct {
 
 // BaseTemplateData contains common fields expected by all frontend templates.
 type BaseTemplateData struct {
+	// Shared only among the copies made for this render.
+	snippetOptIn *bool
+
 	// SEO Meta
 	Title                string
 	MetaDescription      string
@@ -427,6 +432,8 @@ type FrontendHandler struct {
 	sanitizePages       bool
 	videoRegistry       *video.Registry
 	moduleFuncsProvider ModuleTemplateFuncsProvider
+	snippetsActive      func() bool
+	nonPage404Namespace func(string) bool
 	agentShareAllowed   preview.AgentSharePolicy
 
 	// openAPISpecProvider returns the served OpenAPI 3.1 document as bytes
@@ -1596,6 +1603,11 @@ func (h *FrontendHandler) NotFound(w http.ResponseWriter, r *http.Request) {
 	h.renderNotFound(w, r)
 }
 
+// NotFoundWithoutSnippets renders the site's 404 for a non-frontend route.
+func (h *FrontendHandler) NotFoundWithoutSnippets(w http.ResponseWriter, r *http.Request) {
+	h.renderNotFoundWithSnippets(w, r, false)
+}
+
 // Sitemap generates and serves the sitemap.xml file.
 func (h *FrontendHandler) Sitemap(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -2374,6 +2386,9 @@ func (h *FrontendHandler) getBaseTemplateData(r *http.Request, title, metaDesc s
 		PageOrigin:      pageOrigin,
 		HomeURL:         "/",
 	}
+	if h.snippetsEnabled() && !preview.IsRequest(ctx) {
+		data.snippetOptIn = new(bool)
+	}
 	// Populate module HTML for templ-based layouts by calling known template funcs.
 	// HTML themes call these directly; templ layouts need the aggregated output.
 	// Fetched per-request so module toggle takes effect without restart.
@@ -3053,74 +3068,123 @@ func templComponent(templateName string, data any) templ.Component {
 	return nil
 }
 
-// render renders a page using the active theme's render engine.
-// For templ engine (embedded/core themes): renders via templ components.
-// For html engine (custom/ThemeForest themes): renders via html/template.
-func (h *FrontendHandler) render(w http.ResponseWriter, r *http.Request, templateName string, data any) {
-	activeTheme := h.themeManager.GetActiveTheme()
+// SetSnippetsActive supplies the live registry switch without capturing startup state.
+func (h *FrontendHandler) SetSnippetsActive(active func() bool) { h.snippetsActive = active }
 
-	// Determine engine: if no active theme, default to templ.
-	engine := theme.EngineTempl
-	if activeTheme != nil {
-		engine = activeTheme.RenderEngine()
-	}
-
-	if engine == theme.EngineHTML {
-		h.renderHTML(w, activeTheme, templateName, data)
-	} else {
-		h.renderTempl(w, r, templateName, data)
-	}
+// SetNonPage404Namespace supplies the router's policy for non-private namespaces.
+func (h *FrontendHandler) SetNonPage404Namespace(nonPage func(string) bool) {
+	h.nonPage404Namespace = nonPage
 }
 
-// renderTempl renders a page using templ components.
-func (h *FrontendHandler) renderTempl(w http.ResponseWriter, r *http.Request, templateName string, data any) {
-	comp := templComponent(templateName, data)
-	if comp == nil {
-		slog.Error("no templ component for template", "template", templateName)
-		h.renderInternalError(w)
-		return
-	}
+func (h *FrontendHandler) snippetsEnabled() bool {
+	return h.snippetsActive != nil && h.snippetsActive() && !middleware.IsDemoMode()
+}
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+// EnableSnippets opts a layout in once for both positions. The caller only
+// receives an empty string, never an executable fragment or a policy handle.
+func (b BaseTemplateData) EnableSnippets() string {
+	if b.snippetOptIn != nil {
+		*b.snippetOptIn = true
+	}
+	return ""
+}
+
+func (b BaseTemplateData) snippetSwitch() *bool { return b.snippetOptIn }
+
+type themedData interface{ snippetSwitch() *bool }
+
+func (h *FrontendHandler) render(w http.ResponseWriter, r *http.Request, templateName string, data themedData) {
 	mdneg.AddVaryAccept(w)
-	ctx := templ.WithNonce(r.Context(), middleware.GetCSPNonce(r))
-	if err := comp.Render(ctx, w); err != nil {
-		slog.Error("templ render failed", "template", templateName, "error", err)
-		h.renderInternalError(w)
-		return
+	active := h.themeManager.GetActiveTheme()
+	var comp templ.Component
+	if active == nil || active.RenderEngine() != theme.EngineHTML {
+		comp = templComponent(templateName, data)
 	}
+	h.renderTheme(w, r, active, templateName, data, comp)
 }
 
-// renderHTML renders a page using the html/template engine of the active theme.
-func (h *FrontendHandler) renderHTML(w http.ResponseWriter, activeTheme *theme.Theme, templateName string, data any) {
-	if activeTheme == nil {
-		slog.Error("html engine selected but no active theme")
-		h.renderInternalError(w)
-		return
-	}
-
+// renderTheme defers header commitment until both the layout and its
+// response-specific stylesheet origins are known. Keep streaming templ
+// responses when the module is off.
+func (h *FrontendHandler) renderTheme(w http.ResponseWriter, r *http.Request, active *theme.Theme, name string, data themedData, comp templ.Component) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	nonce := middleware.GetCSPNonce(r)
+	enabled := data.snippetSwitch()
+	notFound := name == "404"
 	var buf bytes.Buffer
-	if err := activeTheme.RenderPage(&buf, templateName, data); err != nil {
-		slog.Error("html theme render failed", "template", templateName, "theme", activeTheme.Name, "error", err)
-		h.renderInternalError(w)
+	var err error
+	switch {
+	case active != nil && active.RenderEngine() == theme.EngineHTML:
+		err = active.RenderPage(&buf, name, data)
+	case comp != nil:
+		var dst io.Writer = &buf
+		stream := enabled == nil && !notFound
+		if stream {
+			dst = w
+		}
+		err = comp.Render(templ.WithNonce(r.Context(), nonce), dst)
+		if err == nil && stream {
+			return
+		}
+	default:
+		err = fmt.Errorf("no templ component for %s", name)
+	}
+	if err != nil {
+		slog.Error("theme render failed", "template", name, "error", err)
+		if !notFound {
+			h.renderInternalError(w)
+			return
+		}
+		const fallback = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Page Not Found</title></head>
+<body><h1>Page Not Found</h1></body></html>`
+		w.WriteHeader(http.StatusNotFound)
+		if _, writeErr := io.WriteString(w, fallback); writeErr != nil {
+			slog.Error("failed to write fallback 404 page", "error", writeErr)
+		}
 		return
 	}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	mdneg.AddVaryAccept(w)
-	_, _ = w.Write(buf.Bytes())
+	doc := buf.Bytes()
+	if enabled != nil && *enabled {
+		// Cached copies could keep serving removed snippets. The private directive
+		// would suppress page-view tracking in modules/analytics_int/tracker.go.
+		w.Header().Set("Cache-Control", "no-store")
+		var pageID int64
+		if detail, ok := data.(PageData); ok && detail.Page != nil {
+			pageID = detail.Page.ID
+		}
+		body, origins, loadErr := snippets.InjectPublic(r.Context(), h.db, doc, pageID, nonce)
+		if loadErr != nil {
+			// A read failure must not queue another write to the same database.
+			slog.ErrorContext(service.WithoutEventLog(r.Context()), "loading public snippets", "error", loadErr, "page_id", pageID)
+		} else {
+			doc = body
+			middleware.AddStylesheetSources(w.Header(), origins)
+		}
+	}
+	if notFound {
+		w.WriteHeader(http.StatusNotFound)
+	}
+	_, _ = w.Write(doc)
 }
 
 // renderNotFound renders the 404 page.
 // Before rendering 404, it checks if the requested path is a registered page alias.
 // If so, it redirects to the canonical page URL (HTTP 301).
 func (h *FrontendHandler) renderNotFound(w http.ResponseWriter, r *http.Request) {
-	// Check arbitrary, including multi-segment, page aliases. Language
-	// middleware leaves r.URL.Path intact for logging and canonical URL work, so
-	// remove only the verified active prefix before querying the alias table.
-	if alias := pageAliasLookupPath(r); alias != "" && h.redirectPageAlias(w, r, alias) {
+	h.renderNotFoundWithSnippets(w, r, true)
+}
+
+func (h *FrontendHandler) renderNotFoundWithSnippets(w http.ResponseWriter, r *http.Request, allowSnippets bool) {
+	if h.RedirectRequestedPageAlias(w, r) {
 		return
 	}
+	segment, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if segment == "api" {
+		http.NotFound(w, r)
+		return
+	}
+	allowSnippets = allowSnippets && !util.IsPrivateRoutePath(r.URL.Path) &&
+		(h.nonPage404Namespace == nil || !h.nonPage404Namespace(segment))
 
 	// Log 404 for monitoring and debugging
 	clientIP := middleware.GetClientIP(r)
@@ -3145,6 +3209,9 @@ func (h *FrontendHandler) renderNotFound(w http.ResponseWriter, r *http.Request)
 	}
 
 	base := h.getBaseTemplateData(r, "Page Not Found", "")
+	if !allowSnippets {
+		base.snippetOptIn = nil
+	}
 	base.BodyClass = "error-404"
 
 	// Get suggested pages in the current route language only. Applying the
@@ -3176,8 +3243,14 @@ func (h *FrontendHandler) renderNotFound(w http.ResponseWriter, r *http.Request)
 		BaseTemplateData: base,
 		SuggestedPages:   suggestedPages,
 	}
-	w.WriteHeader(http.StatusNotFound)
 	h.render(w, r, "404", data)
+}
+
+// RedirectRequestedPageAlias checks the entire request path for a published
+// page alias, with only the verified active language prefix removed.
+func (h *FrontendHandler) RedirectRequestedPageAlias(w http.ResponseWriter, r *http.Request) bool {
+	alias := pageAliasLookupPath(r)
+	return alias != "" && h.redirectPageAlias(w, r, alias)
 }
 
 func pageAliasLookupPath(r *http.Request) string {

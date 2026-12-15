@@ -1,0 +1,45 @@
+<script>
+  (() => {
+    document.addEventListener('DOMContentLoaded', () => {
+      // Select the page body inside each bundled theme's detail article.
+      const article = document.querySelector([
+        'main article.fe-article > .fe-article-body',
+        'main article.single-page > .page-content',
+        'main article.dev-article > .dev-article-body',
+        'main article.st-article > .st-article__body',
+      ].join(', '));
+      if (!article) return;
+      const headings = [...article.querySelectorAll('h2, h3')].filter(heading => heading.textContent.trim());
+      if (headings.length < 2) return;
+
+      const taken = new Set([...document.querySelectorAll('[id]')].map(element => element.id));
+      const nav = document.createElement('nav');
+      nav.className = 'ocms-example-toc';
+      nav.setAttribute('aria-label', 'Contents');
+      const title = document.createElement('strong');
+      title.textContent = 'Contents';
+      const list = document.createElement('ul');
+      for (const heading of headings) {
+        const label = heading.textContent.trim();
+        if (!heading.id) {
+          const slug = label.normalize('NFKC').toLowerCase()
+            .replace(/[^\p{L}\p{N}\p{M}]+/gu, '-').replace(/^-|-$/g, '') || 'section';
+          let id = slug;
+          for (let suffix = 2; taken.has(id); suffix++) id = `${slug}-${suffix}`;
+          heading.id = id;
+          taken.add(id);
+        }
+
+        const link = document.createElement('a');
+        link.href = `#${encodeURIComponent(heading.id)}`;
+        link.textContent = label;
+        const item = document.createElement('li');
+        if (heading.tagName === 'H3') item.className = 'ocms-example-toc-subheading';
+        item.append(link);
+        list.append(item);
+      }
+      nav.append(title, list);
+      headings[0].before(nav);
+    }, { once: true });
+  })();
+</script>

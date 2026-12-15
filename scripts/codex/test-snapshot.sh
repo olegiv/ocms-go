@@ -14,6 +14,18 @@ if [[ ! -e "$shared_root/.git" ]]; then
 fi
 shared_objects=$(git -C "$shared_root" rev-parse --path-format=absolute --git-path objects)
 
+wiki_link=$(git ls-tree --format='%(objectmode) %(objectname)' "$tree" -- wiki)
+wiki=
+if [[ "$wiki_link" == '160000 '* ]]; then
+  wiki=${wiki_link#160000 }
+  wiki_root="$root/wiki"
+  if [[ ! -e "$wiki_root/.git" || $(GIT_NO_LAZY_FETCH=1 git -C "$wiki_root" cat-file -t "$wiki" 2>/dev/null) != commit ]]; then
+    echo 'Initialize wiki at the recorded revision before preparing a commit.' >&2
+    exit 2
+  fi
+  wiki_objects=$(git -C "$wiki_root" rev-parse --path-format=absolute --git-path objects)
+fi
+
 snapshot=$(mktemp -d "${TMPDIR:-/tmp}/ocms-test-tree.XXXXXXXX")
 trap 'rm -rf -- "$snapshot"' EXIT
 git archive "$tree" | tar -xf - -C "$snapshot"
@@ -32,11 +44,22 @@ git archive "$tree" | tar -xf - -C "$snapshot"
   printf '%s\n' "$shared_objects" > .claude/shared/.git/objects/info/alternates
   git -C .claude/shared switch --quiet --detach "$shared"
 
+  if [[ -n "$wiki" ]]; then
+    git init -q --template= wiki
+    printf '%s\n' "$wiki_objects" > wiki/.git/objects/info/alternates
+    git -C wiki switch --quiet --detach "$wiki"
+  fi
+
   check_tree() {
     if [[ $(git write-tree) != "$tree" || $(git -C .claude/shared rev-parse HEAD) != "$shared" ]] ||
       ! git diff --exit-code --no-ext-diff --no-textconv --ignore-submodules=all ||
       [[ -n $(git -C .claude/shared status --porcelain) ]]; then
       echo 'The snapshot changed tracked content or the shared tooling revision.' >&2
+      exit 2
+    fi
+    if [[ -n "$wiki" ]] &&
+      [[ $(git -C wiki rev-parse HEAD) != "$wiki" || -n $(git -C wiki status --porcelain) ]]; then
+      echo 'The snapshot changed the wiki revision or its contents.' >&2
       exit 2
     fi
   }

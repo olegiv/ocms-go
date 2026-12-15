@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/olegiv/ocms-go/internal/store"
+	snippetaudit "github.com/olegiv/ocms-go/modules/snippets/audit"
 )
 
 // Delete removes a page, severs translation edges, retains replay tombstones,
@@ -31,6 +32,9 @@ func (t *Tx) Delete(ctx context.Context, id int64) error {
 		return err
 	}
 	if err := t.Q.DeletePageVersions(ctx, id); err != nil {
+		return err
+	}
+	if err := snippetaudit.BeforePageDelete(ctx, t.Q, t.principal, id); err != nil {
 		return err
 	}
 	return t.Q.DeletePage(ctx, id)

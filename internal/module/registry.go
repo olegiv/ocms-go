@@ -49,7 +49,8 @@ type Registry struct {
 	// allocate middleware or have other side effects. All registered modules,
 	// including inactive ones, pass through RouteAll, so later activation cannot
 	// expose a route shadowed by an imported database redirect.
-	publicRoutes map[string]map[string]struct{}
+	publicRoutes        map[string]map[string]struct{}
+	publicRouteSegments map[string]struct{}
 	// cspProblems remembers the CSPSources panics and rejected sources
 	// already logged, so each is logged once instead of on every response.
 	cspProblems sync.Map
@@ -200,6 +201,15 @@ func (r *Registry) OwnsPublicPath(path string) bool {
 		}
 	}
 	return false
+}
+
+// HasPublicRouteSegment reports whether a module registered a public route
+// with this literal first segment, even when the module is currently inactive.
+func (r *Registry) HasPublicRouteSegment(segment string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.publicRouteSegments[segment]
+	return ok
 }
 
 func routePatternsOwnPath(patterns map[string]struct{}, method, path string) bool {
@@ -742,7 +752,21 @@ func (r *Registry) routeAllWithFunc(router chi.Router, isAdmin bool, registerFun
 
 		// Create a sub-router with middleware that checks active status
 		router.Group(func(subRouter chi.Router) {
-			subRouter.Use(r.moduleActiveMiddleware(moduleName, isAdmin))
+			var logDenial func(*http.Request, AdminDenial)
+			if denialLogger, ok := m.(AdminDenialLogger); isAdmin && ok {
+				app := r.ctx
+				logDenial = func(req *http.Request, reason AdminDenial) {
+					if app != nil && app.Events != nil {
+						denialLogger.LogAdminDenial(req, app.Events, reason)
+					}
+				}
+				if !AllowsEditors(m) {
+					subRouter.Use(middleware.RequireAdminWithDenialLog(func(req *http.Request) {
+						logDenial(req, AdminDenialRoleRequired)
+					}))
+				}
+			}
+			subRouter.Use(r.moduleActiveMiddleware(moduleName, isAdmin, logDenial))
 			registerFunc(m, subRouter)
 		})
 	}
@@ -759,13 +783,21 @@ func (r *Registry) RouteAll(router chi.Router) {
 	})
 
 	after := routePatternSnapshot(router)
+	segments := make(map[string]struct{})
 	for method, patterns := range after {
 		for pattern := range before[method] {
 			delete(patterns, pattern)
 		}
+		for pattern := range patterns {
+			segment, _, _ := strings.Cut(strings.TrimPrefix(pattern, "/"), "/")
+			if segment != "" && !strings.ContainsAny(segment, "{*") {
+				segments[segment] = struct{}{}
+			}
+		}
 	}
 	r.mu.Lock()
 	r.publicRoutes = after
+	r.publicRouteSegments = segments
 	r.mu.Unlock()
 }
 
@@ -775,11 +807,12 @@ func (r *Registry) RouteAll(router chi.Router) {
 // EditorAccessible and returns true. The gate lives here, not in each module,
 // so that a module which forgets its own middleware is closed rather than open:
 // the router mounts these routes in the editor-level admin group, and the
-// sidebar already hides module pages from editors. Denials here are logged
-// to slog only; the registry has no EventService.
+// sidebar already hides module pages from editors. Modules that implement
+// AdminDenialLogger record role refusals before the active-module check and
+// unsafe requests refused by that check.
 func (r *Registry) AdminRouteAll(router chi.Router) {
 	r.routeAllWithFunc(router, true, func(m Module, subRouter chi.Router) {
-		if !AllowsEditors(m) {
+		if _, logsDenial := m.(AdminDenialLogger); !logsDenial && !AllowsEditors(m) {
 			subRouter.Use(middleware.RequireAdmin())
 		}
 		m.RegisterAdminRoutes(subRouter)
@@ -793,9 +826,18 @@ func AllowsEditors(m Module) bool {
 	return ok && editorAccessible.EditorAdminRoutes()
 }
 
+type publicRouteContextKey struct{}
+
+// IsPublicRouteRequest reports whether a request reached an active module's
+// public routing middleware, including misses within a mounted router.
+func IsPublicRouteRequest(req *http.Request) bool {
+	public, _ := req.Context().Value(publicRouteContextKey{}).(bool)
+	return public
+}
+
 // moduleActiveMiddleware returns middleware that checks if a module is active.
 // If not active, returns 404 for public routes or redirects to /admin/modules for admin routes.
-func (r *Registry) moduleActiveMiddleware(moduleName string, isAdmin bool) func(http.Handler) http.Handler {
+func (r *Registry) moduleActiveMiddleware(moduleName string, isAdmin bool, logDenial func(*http.Request, AdminDenial)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if !r.IsActive(moduleName) {
@@ -805,12 +847,18 @@ func (r *Registry) moduleActiveMiddleware(moduleName string, isAdmin bool) func(
 					"isAdmin", isAdmin,
 				)
 				if isAdmin {
+					if logDenial != nil && req.Method != http.MethodGet && req.Method != http.MethodHead && req.Method != http.MethodOptions {
+						logDenial(req, AdminDenialModuleInactive)
+					}
 					http.Redirect(w, req, "/admin/modules", http.StatusSeeOther)
 					return
 				}
 				w.Header().Set("Cache-Control", "no-store")
 				http.NotFound(w, req)
 				return
+			}
+			if !isAdmin {
+				req = req.WithContext(context.WithValue(req.Context(), publicRouteContextKey{}, true))
 			}
 			next.ServeHTTP(w, req)
 		})

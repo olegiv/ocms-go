@@ -1,0 +1,88 @@
+// Copyright (c) 2025-2026 Oleg Ivanchenko
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package admin
+
+import "strconv"
+import "github.com/olegiv/ocms-go/internal/views/components/alert"
+import "github.com/olegiv/ocms-go/internal/views/components/button"
+import "github.com/olegiv/ocms-go/internal/views/components/card"
+import "github.com/olegiv/ocms-go/internal/views/components/textarea"
+
+// SnippetFields is shared by site settings and the administrator page editor.
+type SnippetFields struct {
+	Head, Footer                 string
+	LimitKiB                     int
+	HeadError, FooterError       string
+	Version                      int64
+	Unsanitized, InlineHandlers  bool
+	Current                      *SnippetFields
+}
+
+templ snippetFields(pc *PageContext, data *SnippetFields) {
+	<div class="space-y-4">
+		if data.Current != nil {
+			@alert.Alert(alert.Props{Class: "alert-warning"}) {
+				@alert.Description() {
+					{ pc.T("snippets.conflict") }
+				}
+			}
+			<details>
+				<summary class="cursor-pointer font-medium">{ pc.T("snippets.current") }</summary>
+				<p>{ pc.T("snippets.head") }</p>
+				<pre class="whitespace-pre-wrap">{ data.Current.Head }</pre>
+				<p>{ pc.T("snippets.footer") }</p>
+				<pre class="whitespace-pre-wrap">{ data.Current.Footer }</pre>
+			</details>
+		}
+		<input type="hidden" name="snippet_version" value={ strconv.FormatInt(data.Version, 10) }/>
+		<p class="text-sm">{ pc.T("snippets.trusted") }</p>
+		if data.HeadError == "" && data.FooterError == "" {
+			<p class="text-sm text-muted-foreground">{ pc.T("snippets.limit", data.LimitKiB) }</p>
+		}
+		if data.Unsanitized {
+			@alert.Alert(alert.Props{Class: "alert-warning"}) {
+				@alert.Description() {
+					{ pc.T("snippets.sanitizer") }
+				}
+			}
+		}
+		@snippetField(pc.T("snippets.head"), "head", data.Head, data.HeadError)
+		@snippetField(pc.T("snippets.footer"), "footer", data.Footer, data.FooterError)
+		if data.InlineHandlers {
+			@alert.Alert(alert.Props{Class: "alert-warning"}) {
+				@alert.Description() {
+					{ pc.T("snippets.handlers") }
+				}
+			}
+		} else {
+			<p class="text-sm text-muted-foreground">{ pc.T("snippets.handlers") }</p>
+		}
+	</div>
+}
+
+templ snippetField(label, field, value, fieldError string) {
+	<div class="space-y-2">
+		<label class="font-medium" for={ "snippet-" + field }>{ label }</label>
+		@textarea.Textarea(textarea.Props{ID: "snippet-" + field, HasError: fieldError != "", Name: "snippet_" + field, Value: "\n" + value, Rows: 8, Class: "font-mono", Attributes: templ.Attributes{"spellcheck": "false", "autocapitalize": "off"}})
+		if fieldError != "" {
+			<p role="alert" class="form-error">{ fieldError }</p>
+		}
+	</div>
+}
+
+// SnippetSettings renders escaped code even for snippets containing textarea end tags.
+templ SnippetSettings(pc *PageContext, data *SnippetFields) {
+	@AdminLayout(pc) {
+		@PageHeader(pc.T("snippets.title"), pc.T("snippets.site"))
+		@card.Card() {
+			<form method="POST" action="/admin/snippets" class="p-6 space-y-4">
+				@csrfField()
+				@snippetFields(pc, data)
+				@button.Button(button.Props{Type: button.TypeSubmit}) {
+					{ pc.T("snippets.save") }
+				}
+			</form>
+		}
+	}
+}

@@ -243,11 +243,9 @@ steps before enabling public routing:
    development-mode first boot leaves **Developer**, **Embed** and
    **Migrator** active: deactivate them under **Modules** (or configure
    `OCMS_EMBED_PROXY_TOKEN` and the embed allowlists, or
-   `OCMS_MIGRATOR_ALLOWED_DB_HOSTS`). Form captcha is required: set the
-   hCaptcha keys (`OCMS_HCAPTCHA_SITE_KEY` and `OCMS_HCAPTCHA_SECRET_KEY` as
-   Fly secrets, or in the hCaptcha settings) and give every active public form
-   a captcha field, or deactivate those forms. Otherwise the public profile
-   refuses to start and names the first unmet check in `flyctl logs`.
+   `OCMS_MIGRATOR_ALLOWED_DB_HOSTS`). Both Fly development profiles disable
+   hCaptcha and the form CAPTCHA requirement. Keep hCaptcha credentials
+   out of this app's settings and Fly secrets.
 
 Both accounts and the MFA enrollment persist on the volume through promotion.
 Finish this bootstrap before the next deploy. Close the tunnel with Ctrl-C
@@ -468,7 +466,7 @@ historical R1.1 probe result as a CMS-write pass.
 Do not rerun first-install creation, seed/bootstrap or secret generation.
 An app created before staging got the production startup checks needs,
 before its next deploy: the `OCMS_API_ALLOWED_CIDRS` secret (section 3),
-and the module and form-captcha preparation of section 4, step 5. Without
+and the module preparation of section 4, step 5. Without
 them the public profile refuses to start; check `flyctl logs` for the
 `refusing to start` line naming the unmet check.
 After the next separately approved commit, repeat section 1 to archive the

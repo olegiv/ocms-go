@@ -224,7 +224,7 @@ templ activationPasswordDialog(pc *PageContext, mod ModuleViewItem) {
 						{ pc.T("modules.activation_password_title", mod.Name) }
 					}
 					@dialog.Description() {
-						{ pc.T("modules.activation_password_description") }
+						{ pc.TDefault("modules."+mod.Name+"_activation", pc.T("modules.activation_password_description")) }
 					}
 				}
 				<div class="form-group my-4">

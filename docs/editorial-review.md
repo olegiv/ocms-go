@@ -134,6 +134,26 @@ path can resolve only the exact stored alias for the original request, and
 registered preview routes retain precedence. Aliases such as
 `blog/preview/x` follow ordinary routing because `blog` is never a language prefix.
 
+## Preview with snippets
+
+With [Header and Footer Scripts](snippets-module.md) active, administrators
+can save a Page or Post and select **Preview with snippets** beside **Preview**.
+The button opens a separate tab with a CSRF-protected POST to
+`/admin/pages/{id}/preview-with-snippets`. It uses the latest saved revision
+and the current snippets for the site and this translation. Unsaved edits
+are excluded. Restoring content leaves the current snippets in place.
+
+A banner warns that trusted scripts can read draft content. The preview keeps
+public-only navigation, sanitization, no-store, no-referrer, noindex and
+framing restrictions. It adds trusted snippets after sanitization and allows
+their nonce-bearing scripts and validated HTTPS stylesheet origins. When the
+public page path is available, the interactive preview sets a same-origin
+`<base>` and uses `base-uri 'self'`. Relative URLs resolve against the public
+page, and in-page `#anchor` links navigate to the public page at that anchor.
+Other integrations remain suppressed. Session previews, draft slugs,
+historical revisions and anonymous share links omit snippets and `<base>`
+and use `base-uri 'none'`.
+
 ## Explicit secure sharing
 
 Sharing is a separate action. The owner of a plain, unscheduled, AI-editable

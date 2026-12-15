@@ -245,11 +245,10 @@ var bootstrapStartupOnlyChecks = map[string]string{
 }
 
 // TestFlyStagingMatchesProductionHardening checks the effective posture of
-// both Fly staging profiles against production's defaults. The public
-// staging profile must match production with no exceptions: OCMS_ENV=staging
-// gets every production default and startup check (2026-11-03 audit C-1).
-// The development-mode bootstrap must state every runtime flag itself,
-// apart from the startup-only checks listed above.
+// both Fly staging profiles against production's defaults. The dedicated Fly
+// development app keeps hCaptcha and the form CAPTCHA requirement disabled.
+// The development-mode bootstrap must state the other
+// runtime flags itself, apart from the startup-only checks listed above.
 //
 // Bug state: make Config.IsProductionLike true only for "production", or
 // remove OCMS_BLOCK_SUSPICIOUS_PAGE_HTML from fly.staging.bootstrap.toml, and
@@ -269,7 +268,11 @@ func TestFlyStagingMatchesProductionHardening(t *testing.T) {
 			production[key] = value
 		}
 	}
-	productionCfg := reflect.ValueOf(*loadIsolatedConfig(t, production))
+	defaults := loadIsolatedConfig(t, production)
+	if !defaults.RequireFormCaptcha || defaults.HCaptchaDisabled {
+		t.Fatal("production must require form CAPTCHA and allow hCaptcha by default")
+	}
+	productionCfg := reflect.ValueOf(*defaults)
 	for name, exceptions := range map[string]map[string]string{
 		"fly.staging.toml":           nil,
 		"fly.staging.bootstrap.toml": bootstrapStartupOnlyChecks,
@@ -278,12 +281,27 @@ func TestFlyStagingMatchesProductionHardening(t *testing.T) {
 		for key, value := range secrets {
 			profile[key] = value
 		}
-		stagingCfg := reflect.ValueOf(*loadIsolatedConfig(t, profile))
+		staging := loadIsolatedConfig(t, profile)
+		if profile["OCMS_REQUIRE_FORM_CAPTCHA"] != "false" || staging.RequireFormCaptcha {
+			t.Errorf("%s must explicitly allow Fly development staging to start without hCaptcha", name)
+		}
+		if !staging.HCaptchaDisabled {
+			t.Errorf("%s must disable hCaptcha even if credentials are present", name)
+		}
+		for _, key := range []string{"OCMS_HCAPTCHA_SITE_KEY", "OCMS_HCAPTCHA_SECRET_KEY"} {
+			if _, exists := profile[key]; exists {
+				t.Errorf("%s must omit %s", name, key)
+			}
+		}
+		stagingCfg := reflect.ValueOf(*staging)
 		typeOf := stagingCfg.Type()
 		checked := 0
 		for i := range typeOf.NumField() {
 			key, _, _ := strings.Cut(typeOf.Field(i).Tag.Get("env"), ",")
 			if typeOf.Field(i).Type.Kind() != reflect.Bool || !productionCfg.Field(i).Bool() || !strings.HasPrefix(key, "OCMS_") {
+				continue
+			}
+			if key == "OCMS_REQUIRE_FORM_CAPTCHA" {
 				continue
 			}
 			checked++

@@ -881,7 +881,7 @@ to check another port or `--port 0` to skip the port check. The database lock
 still applies with either option.
 
 The scrub ([sync-db-policy.sql](../cmd/ocmsctl/templates/sync-db-policy.sql)) deletes sessions, OAuth
-tokens and codes and preview links; clears webhook URLs, secrets and headers and
+tokens and codes, preview links, and site and page snippets. It clears webhook URLs, secrets and headers and
 scheduled-task URLs and disables both; clears the hCaptcha secret; resets embed
 providers. **The result is still production data**: it keeps password and API
 key hashes, sealed MFA secrets, recovery-code hashes, content, form submissions

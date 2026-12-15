@@ -19,10 +19,27 @@ import (
 
 // Headers applies even to denied previews. No reporting endpoint receives a bearer URL.
 func Headers(h http.Header) {
+	setHeaders(h, "", false)
+}
+
+// SnippetHeaders allows nonce-bearing scripts and a same-origin base when one
+// was added to the interactive preview.
+func SnippetHeaders(h http.Header, nonce string, hasBase bool) {
+	setHeaders(h, nonce, hasBase)
+}
+
+func setHeaders(h http.Header, nonce string, hasBase bool) {
+	scriptSource, baseSource := "'none'", "'none'"
+	if nonce != "" {
+		scriptSource = "'nonce-" + nonce + "'"
+	}
+	if hasBase {
+		baseSource = "'self'"
+	}
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Robots-Tag", "noindex, nofollow")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; script-src "+scriptSource+"; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri "+baseSource+"; form-action 'none'; frame-ancestors 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Del("Link")
@@ -225,6 +242,33 @@ func SanitizeTheme(raw []byte, banner, placeholder string) ([]byte, error) {
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// AddPublicBase inserts the root-relative public path before any child of the
+// sanitized head. The byte splice preserves the rest of the sanitized markup.
+func AddPublicBase(doc []byte, publicPath string) ([]byte, bool) {
+	if publicPath == "" {
+		return doc, false
+	}
+	z := html.NewTokenizer(bytes.NewReader(doc))
+	for offset := 0; ; {
+		kind := z.Next()
+		if kind == html.ErrorToken {
+			return doc, false
+		}
+		offset += len(z.Raw())
+		if kind != html.StartTagToken {
+			continue
+		}
+		name, _ := z.TagName()
+		if string(name) == "head" {
+			var out bytes.Buffer
+			out.Write(doc[:offset])
+			out.WriteString(`<base href="` + html.EscapeString(publicPath) + `">`)
+			out.Write(doc[offset:])
+			return out.Bytes(), true
+		}
+	}
 }
 
 func attr(n *html.Node, key string) string {

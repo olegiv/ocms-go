@@ -216,10 +216,23 @@ var cspHostSource = regexp.MustCompile(`^https?://(\*\.)?[A-Za-z0-9]([A-Za-z0-9-
 
 // IsCSPHostSource reports whether source is a host source that a module may
 // add to the Content-Security-Policy (see cspHostSource), with a port, if
-// any, between 1 and 65535. Settings that become CSP sources, such as a
+// any, between 1 and 65535, and DNS hostname and label length limits.
+// Settings that become CSP sources, such as a
 // tracker URL, should be validated with it so the value an administrator
 // saves is the value the policy keeps.
 func IsCSPHostSource(source string) bool {
+	const maxHostnameBytes, maxLabelBytes = 253, 63
+	_, authority, _ := strings.Cut(source, "://")
+	host, _, _ := strings.Cut(authority, ":")
+	host = strings.TrimPrefix(host, "*.")
+	if len(host) > maxHostnameBytes {
+		return false
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if len(label) > maxLabelBytes {
+			return false
+		}
+	}
 	match := cspHostSource.FindStringSubmatch(source)
 	if match == nil {
 		return false
@@ -234,6 +247,15 @@ func IsCSPHostSource(source string) bool {
 // rejectedCSPSources remembers rejected sources so each is logged once, not on
 // every response.
 var rejectedCSPSources sync.Map
+
+// AddStylesheetSources extends only this response, after the theme opted
+// in and before any status or HTML has been sent.
+func AddStylesheetSources(h http.Header, origins []string) {
+	const key = "Content-Security-Policy"
+	if policy := h.Get(key); policy != "" && len(origins) > 0 {
+		h.Set(key, addCSPSources(policy, map[string][]string{"style-src": origins}))
+	}
+}
 
 // addCSPSources appends module sources to the matching directives of policy.
 // Only host sources for directives in cspExtendableDirectives that the policy

@@ -117,6 +117,18 @@ func TestAuthenticatedRoutesArePrivate(t *testing.T) {
 // session themselves instead of sitting behind middleware.Auth.
 var sessionGatedSegments = []string{"oauth"}
 
+func TestTopLevelRoutesClassifyFrontend404s(t *testing.T) {
+	for _, route := range scanStaticTopLevelRoutes(t, false) {
+		// Module namespaces are derived from the actual registrations.
+		if route.fromModule || util.IsPrivateRoutePath("/"+route.segment) {
+			continue
+		}
+		if _, ok := frontend404Segments[route.segment]; !ok {
+			t.Errorf("%s: classify /%s in frontend404Segments", route.position, route.segment)
+		}
+	}
+}
+
 // TestExactRoutesReservePageSlugs fails when util.ReservedPageSlugs differs
 // from the single-segment URLs that a route answers on GET.
 //
@@ -249,6 +261,7 @@ type topLevelRoute struct {
 	exact         bool   // the path is exactly "/" + segment
 	authenticated bool
 	position      string
+	fromModule    bool
 }
 
 // routeRegistrars are the chi.Router methods whose first argument is a path.
@@ -262,6 +275,11 @@ var routeRegistrars = map[string]bool{
 // and in built-in modules' RegisterRoutes whose first segment could also be a
 // page slug. It fails the test when the scan finds too little to be trusted.
 func scanTopLevelRoutes(t *testing.T) []topLevelRoute {
+	t.Helper()
+	return scanStaticTopLevelRoutes(t, true)
+}
+
+func scanStaticTopLevelRoutes(t *testing.T, slugOnly bool) []topLevelRoute {
 	t.Helper()
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
@@ -303,7 +321,7 @@ func scanTopLevelRoutes(t *testing.T) []topLevelRoute {
 
 	handlerConsts := stringConstants(files[handlerDir])
 	var routes []topLevelRoute
-	scan := func(dir string, body *ast.BlockStmt) {
+	scan := func(dir string, body *ast.BlockStmt, fromModule bool) {
 		resolve := pathResolver{local: stringConstants(files[dir]), handler: handlerConsts}
 		walkRoutes(body, false, func(pathExpr ast.Expr, method string, authenticated bool) {
 			path, ok := resolve.value(pathExpr)
@@ -313,7 +331,7 @@ func scanTopLevelRoutes(t *testing.T) []topLevelRoute {
 			segment, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 			// Only a segment with slug grammar can collide with a page slug
 			// or language code; "sitemap.xml" and "{slug}" cannot.
-			if !util.IsValidSlug(segment) {
+			if segment == "" || strings.ContainsAny(segment, "{*") || (slugOnly && !util.IsValidSlug(segment)) {
 				return
 			}
 			routes = append(routes, topLevelRoute{
@@ -323,6 +341,7 @@ func scanTopLevelRoutes(t *testing.T) []topLevelRoute {
 				exact:         path == "/"+segment,
 				authenticated: authenticated,
 				position:      fset.Position(pathExpr.Pos()).String(),
+				fromModule:    fromModule,
 			})
 		})
 	}
@@ -339,7 +358,7 @@ func scanTopLevelRoutes(t *testing.T) []topLevelRoute {
 					continue
 				}
 				if inCmd || (fn.Recv != nil && fn.Name.Name == "RegisterRoutes") {
-					scan(dir, fn.Body)
+					scan(dir, fn.Body, inModules)
 				}
 			}
 		}

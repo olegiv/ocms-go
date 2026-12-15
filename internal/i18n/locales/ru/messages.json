@@ -3,6 +3,11 @@
     "language": "ru",
     "messages": [
         {
+            "id": "pages.snippets_unavailable",
+            "message": "Snippet editing is no longer available. Nothing was saved. Save again to keep your page edits.",
+            "translation": "Редактирование фрагментов больше недоступно. Ничего не сохранено. Сохраните страницу ещё раз, чтобы применить правки."
+        },
+        {
             "id": "media.picker_demo_restriction",
             "message": "Choose an existing demo image. Uploads are disabled on the shared demo.",
             "translation": "Выберите изображение из медиатеки демосайта. Загрузка новых файлов отключена."
@@ -3091,6 +3096,11 @@
             "id": "modules.activation_password_description",
             "message": "This module can read and change every table, user accounts and sessions included. Enter your current password to activate it.",
             "translation": "Этот модуль может читать и менять любые таблицы, включая учётные записи и сессии. Введите текущий пароль, чтобы включить его."
+        },
+        {
+            "id": "modules.snippets_activation",
+            "message": "This lets every administrator run code on public pages and in the dedicated draft preview. Enter your current password to activate it. Edits need no further confirmation. Reactivation also restores previously saved scripts.",
+            "translation": "Все администраторы смогут запускать код на публичных страницах и при специальном просмотре черновиков. Введите текущий пароль для активации. Дальнейшие изменения не потребуют подтверждения. При повторном включении ранее сохранённые скрипты снова заработают."
         },
         {
             "id": "modules.activation_password_required",

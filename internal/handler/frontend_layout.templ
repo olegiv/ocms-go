@@ -40,6 +40,7 @@ templ frontendBreadcrumbs(base BaseTemplateData) {
 
 // frontendBaseLayout renders the full HTML shell with <head>, meta, CSS/JS includes.
 templ frontendBaseLayout(base BaseTemplateData) {
+	{{ base.EnableSnippets() }}
 	<!DOCTYPE html>
 	<html lang={ langOrDefault(base.LangCode) } dir={ dirOrDefault(base.LangDirection) }>
 		<head>

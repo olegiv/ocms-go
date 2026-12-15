@@ -122,6 +122,7 @@ Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and the [Good f
 - **Sample Theme Archive**: Upload [Tiny Sample](examples/themes/tiny-sample.tar.gz) to try theme import and activation with a minimal HTML theme; the import card links to it, and [examples/README.md](examples/README.md) describes it.
 
 ### Module System
+- **[Header and Footer Scripts](docs/snippets-module.md)** lets administrators add trusted HTML, JavaScript and styles site-wide or per translation of a Page or Post. The optional `snippets` module includes a separate preview for saved drafts.
 - **Extensible Architecture**: Add custom functionality via modules
 - **Module Lifecycle**: Init, routes, admin routes, and shutdown hooks
 - **Module Migrations**: Modules can have their own database migrations
@@ -159,7 +160,7 @@ Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and the [Good f
 - **Authentication**: Secure session-based authentication with argon2id password hashing
 - **Two-Factor Authentication**: Authenticator apps (TOTP) with single-use recovery codes, required for every account in production; admin reset and `ocms mfa-reset` for lost devices. See [docs/login-security.md](docs/login-security.md)
 - **Account Security Page**: Every account (admin, editor or public) sets up or replaces its authenticator app, issues new recovery codes and, where a second factor is not required, turns it off at `/account/security`
-- **Confirmation for Sensitive Changes**: Changes that could hand an account over (a new password or email for any user, giving or taking away the admin role, resetting another user's second factor), theme imports and switching on the DB Manager module ask for the acting administrator's current password; wrong attempts count toward the login lockout
+- **Confirmation for Sensitive Changes**: Changes that could hand an account over (a new password or email for any user, giving or taking away the admin role, resetting another user's second factor), theme imports and switching on DB Manager or Header and Footer Scripts ask for the acting administrator's current password; wrong attempts count toward the login lockout
 - **Event Logging**: Comprehensive audit trail for all actions
 - **Admin Dashboard**: Modern responsive UI with HTMX and Alpine.js
   - Statistics overview

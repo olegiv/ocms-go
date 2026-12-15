@@ -9,6 +9,16 @@ import (
 	"testing"
 )
 
+func TestPageHTMLStripsAttributeDrivenCode(t *testing.T) {
+	const raw = `<p hx-post="/test" HX-TRIGGER="load" data-hx-get="/test" hx-nonce="forged" x-data="state" x-init="start()" @click="run()" :class="visible" onclick="run()">Visible</p>`
+	saved, _ := NormalizePageHTMLForStorage(raw, true)
+	for phase, result := range map[string]string{"storage": saved, "render": SanitizePageHTML(raw)} {
+		if result != "<p>Visible</p>" {
+			t.Errorf("%s: attribute-driven code survived: %s", phase, result)
+		}
+	}
+}
+
 func TestPageHTMLPreservesImageAltText(t *testing.T) {
 	for _, alt := range []string{
 		"Workflow diagram: AI draft, editorial review, then human publication.",

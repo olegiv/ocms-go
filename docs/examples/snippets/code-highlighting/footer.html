@@ -1,0 +1,44 @@
+<script src="https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.12.0/highlight.min.js" integrity="sha256-ircesJxR9QHl4lFX2c/xAORswpvL/HRNC3RtRR/Kf1M=" crossorigin="anonymous"></script>
+<script>
+  (() => {
+    document.addEventListener('DOMContentLoaded', () => {
+      const highlighter = window.hljs;
+      const languageClass = element => [...element.classList].find(name => name.startsWith('language-'));
+      for (const block of document.querySelectorAll('pre')) {
+        let code = block.querySelector('code');
+        const blockLanguage = languageClass(block);
+        if (!code && !blockLanguage) continue;
+
+        const source = (code ?? block).textContent;
+        const codeLanguage = code && languageClass(code);
+        const language = (codeLanguage || blockLanguage)?.slice('language-'.length);
+        if (highlighter && (!language || highlighter.getLanguage(language))) {
+          if (!code) {
+            code = document.createElement('code');
+            block.replaceChildren(code);
+          }
+          // The bundled themes run Prism first. Pass plain text to highlight.js.
+          code.textContent = source;
+          if (!codeLanguage && blockLanguage) code.classList.add(blockLanguage);
+          highlighter.highlightElement(code);
+          if (code.classList.contains('hljs')) block.classList.add('ocms-example-highlight');
+        }
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'ocms-example-copy';
+        button.textContent = 'Copy';
+        button.setAttribute('aria-live', 'polite');
+        button.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(source);
+            button.textContent = 'Copied';
+          } catch {
+            button.textContent = 'Copy failed';
+          }
+        });
+        block.before(button);
+      }
+    }, { once: true });
+  })();
+</script>

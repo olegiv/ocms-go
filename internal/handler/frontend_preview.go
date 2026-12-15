@@ -18,6 +18,7 @@ import (
 	"github.com/olegiv/ocms-go/internal/contentpath"
 	"github.com/olegiv/ocms-go/internal/i18n"
 	"github.com/olegiv/ocms-go/internal/middleware"
+	"github.com/olegiv/ocms-go/internal/model"
 	"github.com/olegiv/ocms-go/internal/pagewrite"
 	"github.com/olegiv/ocms-go/internal/preview"
 	"github.com/olegiv/ocms-go/internal/security"
@@ -25,6 +26,49 @@ import (
 	"github.com/olegiv/ocms-go/internal/theme"
 	"github.com/olegiv/ocms-go/internal/util"
 	previewviews "github.com/olegiv/ocms-go/internal/views/preview"
+	"github.com/olegiv/ocms-go/modules/snippets"
+)
+
+// PreviewWithSnippets is a separate, CSRF-protected admin POST. Only the
+// latest saved version can be combined with current executable settings.
+func (h *FrontendHandler) PreviewWithSnippets(w http.ResponseWriter, r *http.Request) {
+	preview.Headers(w.Header())
+	user := middleware.GetUser(r)
+	if r.Method != http.MethodPost || user == nil || user.Role != model.RoleAdmin || !h.snippetsEnabled() {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	if err := snippets.RequireAdmin(r.Context(), h.queries, user.ID); err != nil {
+		if errors.Is(err, snippets.ErrForbidden) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+		} else {
+			previewFailure(w, r, err)
+		}
+		return
+	}
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil || id <= 0 {
+		http.NotFound(w, r)
+		return
+	}
+	page, err := h.queries.GetPageByID(r.Context(), id)
+	if err != nil {
+		previewFailure(w, r, err)
+		return
+	}
+	snapshot, err := preview.Load(r.Context(), h.queries, id, page.Revision)
+	if err != nil {
+		previewFailure(w, r, err)
+		return
+	}
+	h.renderCapturedPreview(w, r, snapshot, interactivePreview, true)
+}
+
+type previewMode int
+
+const (
+	isolatedPreview previewMode = iota
+	interactivePreview
 )
 
 // PreviewSession renders exactly the recorded revision, without going through page caches.
@@ -54,7 +98,7 @@ func (h *FrontendHandler) renderRevisionPreview(w http.ResponseWriter, r *http.R
 		previewFailure(w, r, err)
 		return
 	}
-	h.renderCapturedPreview(w, r, snapshot, true)
+	h.renderCapturedPreview(w, r, snapshot, isolatedPreview, true)
 }
 
 // previewFailure answers a preview that cannot be shown. A link or revision
@@ -106,7 +150,7 @@ func (h *FrontendHandler) PreviewShare(w http.ResponseWriter, r *http.Request) {
 	// person who issued the link answers for the profile it shows to anyone
 	// holding it, so another recorded author's name, avatar, bio and links
 	// stay out of the page (security audit 2026-11-03, C-8).
-	h.renderCapturedPreview(w, r, snapshot, snapshot.Page.AuthorID == issuer)
+	h.renderCapturedPreview(w, r, snapshot, isolatedPreview, snapshot.Page.AuthorID == issuer)
 }
 
 func postedPreviewToken(w http.ResponseWriter, r *http.Request) string {
@@ -131,7 +175,7 @@ func postedPreviewToken(w http.ResponseWriter, r *http.Request) string {
 // renderCapturedPreview renders a recorded snapshot. showAuthor says whether
 // the recorded author's profile box may appear: signed-in editors always see
 // it, an anonymous share only when the author is the user who issued the link.
-func (h *FrontendHandler) renderCapturedPreview(w http.ResponseWriter, r *http.Request, snapshot preview.Snapshot, showAuthor bool) {
+func (h *FrontendHandler) renderCapturedPreview(w http.ResponseWriter, r *http.Request, snapshot preview.Snapshot, mode previewMode, showAuthor bool) {
 	preview.Headers(w.Header())
 	page := snapshot.Page
 	language, err := contentpath.RouteLanguage(r.Context(), h.queries, page.LanguageCode)
@@ -226,6 +270,9 @@ func (h *FrontendHandler) renderCapturedPreview(w http.ResponseWriter, r *http.R
 	if view.FeaturedImageLarge != "" {
 		view.FeaturedImage = view.FeaturedImageLarge
 	}
+	if mode == interactivePreview {
+		base.snippetOptIn = new(bool)
+	}
 	base.Page = &view
 	base.FeaturedImage = view.FeaturedImage
 	base.BodyClass = "single-page preview-page"
@@ -249,11 +296,38 @@ func (h *FrontendHandler) renderCapturedPreview(w http.ResponseWriter, r *http.R
 		http.Error(w, i18n.T(language.Code, "preview.render_error"), http.StatusServiceUnavailable)
 		return
 	}
-	body, err := preview.SanitizeTheme(rendered.Bytes(), fmt.Sprintf(i18n.T(language.Code, "preview.banner"), page.ID, page.Revision), i18n.T(language.Code, "preview.placeholder"))
+	banner := fmt.Sprintf(i18n.T(language.Code, "preview.banner"), page.ID, page.Revision)
+	if mode == interactivePreview {
+		if !*base.snippetOptIn {
+			http.Error(w, i18n.T(language.Code, "snippets.no_hook"), http.StatusUnprocessableEntity)
+			return
+		}
+		banner += " · " + i18n.T(language.Code, "snippets.banner")
+	}
+	body, err := preview.SanitizeTheme(rendered.Bytes(), banner, i18n.T(language.Code, "preview.placeholder"))
 	if err != nil {
 		slog.Error("failed to sanitize preview", "error", err, "page_id", page.ID, "revision", page.Revision)
 		http.Error(w, i18n.T(language.Code, "preview.render_error"), http.StatusServiceUnavailable)
 		return
+	}
+	// Sanitize the whole untrusted document first. Only this explicit action
+	// can introduce code after sanitization, and only from the snippet tables.
+	if mode == interactivePreview {
+		nonce := middleware.GetCSPNonce(r)
+		if nonce == "" {
+			http.Error(w, "Preview unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		var hasBase bool
+		body, hasBase = preview.AddPublicBase(body, publicPagePath(r.Context(), h.queries, page))
+		var origins []string
+		body, origins, err = snippets.InjectPreview(r.Context(), h.queries, body, page.ID, nonce)
+		if err != nil {
+			previewFailure(w, r, err)
+			return
+		}
+		preview.SnippetHeaders(w.Header(), nonce, hasBase)
+		middleware.AddStylesheetSources(w.Header(), origins)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(body)
