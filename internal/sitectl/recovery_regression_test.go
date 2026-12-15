@@ -652,7 +652,7 @@ func TestFreshServerOpensWhatItCreates(t *testing.T) {
 			}
 			for _, dir := range []string{env.Root, env.binDir(), env.releasesDir(), filepath.Dir(env.sharedTrack().binary(env.Current(), env.Name))} {
 				if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o755 {
-					t.Errorf("%s: %v, %v", dir, info.Mode(), err)
+					t.Errorf("%s: %v, %v", dir, info, err)
 				}
 			}
 		})

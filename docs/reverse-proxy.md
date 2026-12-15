@@ -30,13 +30,15 @@ oCMS honors the client-address headers `X-Forwarded-For` and `X-Real-IP`, and th
 ## HTML and CDN caching
 
 Honor the origin's `Cache-Control: no-store` on [public theme HTML](caching.md#public-html),
-including error pages. Disable any “cache everything” rule, forced TTL or stale
+including error pages. Disable any "cache everything" rule, forced TTL or stale
 fallback for HTML. Keep caching enabled for static assets.
 
 If a CDN or proxy previously cached HTML, deploy the new policy to all instances,
 then purge cached HTML once at every layer, including language and query variants.
 The new header cannot evict copies already stored. Once all layers honor it,
-edits, unpublishes and deletions require no further HTML purges.
+edits, unpublishes and deletions require no further HTML purges. Markdown
+responses, feeds, the sitemap and redirects keep their own cache policies, and
+each oCMS instance still keeps its own in-memory caches.
 
 To verify the policy, request the same public page twice through the proxy.
 Both responses should include `no-store` and have different nonces in

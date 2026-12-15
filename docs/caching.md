@@ -8,10 +8,14 @@ oCMS sends `Cache-Control: no-store` on all public theme HTML, including forms,
 themed 404s and HTML error pages. Each request gets a fresh Content Security
 Policy (CSP) nonce. Reusing a cached page would repeat that nonce and could
 keep serving content after an edit, unpublish or deletion. oCMS omits `ETag`
-and `Last-Modified` for this HTML and never returns a 304 for it.
+and `Last-Modified` for this HTML and never returns a 304 for it. The API
+reference page (`/api/v2/docs`) carries a nonce too and is also sent with
+`no-store`.
 
-Every HTML request reaches oCMS. The server still caches page data, menus and
-configuration, and browsers and CDNs can still cache static assets. Some
+When proxies and CDNs honor the header, every request for this HTML reaches
+oCMS. The server still caches page data, menus and configuration, and browsers
+and CDNs can still cache static assets. Markdown responses on the same URLs,
+feeds, the sitemap and redirects keep their own cache policies. Some
 browsers may limit back/forward caching. Public page views still count in
 internal analytics. Previews retain `private, no-store` and stay out of analytics.
 

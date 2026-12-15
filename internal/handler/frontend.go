@@ -3103,8 +3103,10 @@ func (h *FrontendHandler) render(w http.ResponseWriter, r *http.Request, templat
 	h.renderTheme(w, r, active, templateName, data, comp)
 }
 
-// Each HTML response has its own CSP nonce. Keep the preview middleware's
-// private directive on fallback pages. On public pages it would suppress analytics.
+// setFrontendHTMLHeaders marks themed HTML as uncacheable: each response has
+// its own CSP nonce. It keeps the preview middleware's "private, no-store" on
+// 404 and 500 pages under the preview namespace. On public pages the private
+// directive would stop internal analytics from counting the view.
 func setFrontendHTMLHeaders(h http.Header) {
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	if h.Get("Cache-Control") != "private, no-store" {

@@ -59,6 +59,9 @@ func TestSwaggerUsesSameOriginPaths(t *testing.T) {
 					if !strings.Contains(body, "url: '/api/v2/openapi.json'") {
 						t.Error("Swagger UI must load its spec from the same origin")
 					}
+					if got := response.Result().Header.Get("Cache-Control"); got != "no-store" {
+						t.Errorf("docs page carries a CSP nonce: Cache-Control = %q, want no-store", got)
+					}
 					continue
 				}
 				var spec struct{ Servers []struct{ URL string } }

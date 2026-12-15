@@ -129,7 +129,7 @@ func TestBackupWritesPrivateVerifiedCopiesAndExpiresOldOnes(t *testing.T) {
 		if slices.Contains(operatorFiles, entry.Name()) {
 			continue
 		}
-		info, err := entry.Info()
+		info, err = entry.Info()
 		if err != nil {
 			t.Fatal(err)
 		}
