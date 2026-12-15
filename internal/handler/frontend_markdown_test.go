@@ -79,6 +79,9 @@ func TestFrontendHandler_Page_Markdown_Negotiated(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); ct != "text/markdown; charset=utf-8" {
 		t.Errorf("Content-Type = %q; want text/markdown; charset=utf-8", ct)
 	}
+	if got := resp.Header.Get("Cache-Control"); got != "" {
+		t.Errorf("Markdown unexpectedly sets Cache-Control = %q", got)
+	}
 	if v := resp.Header.Get("Vary"); !strings.Contains(v, "Accept") {
 		t.Errorf("Vary = %q; want to contain Accept", v)
 	}

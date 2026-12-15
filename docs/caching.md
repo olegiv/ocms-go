@@ -2,6 +2,21 @@
 
 oCMS uses a multi-layer caching system to improve performance while ensuring data freshness.
 
+## Public HTML
+
+oCMS sends `Cache-Control: no-store` on all public theme HTML, including forms,
+themed 404s and HTML error pages. Each request gets a fresh Content Security
+Policy (CSP) nonce. Reusing a cached page would repeat that nonce and could
+keep serving content after an edit, unpublish or deletion. oCMS omits `ETag`
+and `Last-Modified` for this HTML and never returns a 304 for it.
+
+Every HTML request reaches oCMS. The server still caches page data, menus and
+configuration, and browsers and CDNs can still cache static assets. Some
+browsers may limit back/forward caching. Public page views still count in
+internal analytics. Previews retain `private, no-store` and stay out of analytics.
+
+If a proxy or CDN previously cached HTML, [purge those copies once after upgrading](reverse-proxy.md#html-and-cdn-caching).
+
 ## RSS and Atom feeds
 
 [Feeds](feeds.md) are generated from current database data on every request.
@@ -24,7 +39,7 @@ Error responses use `no-store`.
 
 ## Context-Aware Page Caching
 
-Pages are cached using context-aware keys that include language and user role:
+The in-memory page cache stores published page data by language, user role and slug:
 
 ```
 {language}:{role}:{slug}

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	chimw "github.com/go-chi/chi/v5/middleware"
 	"golang.org/x/net/html"
 
 	"github.com/olegiv/ocms-go/internal/i18n"
@@ -33,7 +34,7 @@ func newStructuredDataFixture(t *testing.T, renderer string) *feedFixture {
 		}
 	}
 	root, frontend := chi.NewRouter(), chi.NewRouter()
-	root.Use(middleware.SecurityHeaders(middleware.DefaultSecurityHeadersConfig(false)))
+	root.Use(middleware.SecurityHeaders(middleware.DefaultSecurityHeadersConfig(false)), chimw.GetHead)
 	frontend.Use(middleware.Language(f.db))
 	frontend.Get("/", f.handler.Home)
 	frontend.Get("/blog", f.handler.Blog)

@@ -381,8 +381,8 @@ func TestSnippetPublicAndPreview(t *testing.T) {
 			createPublishedLanguagePage(t, f.db, "example", "en", f.admin.ID)
 			createDraftPage(t, f.db, f.admin.ID)
 			anon := store.User{}
-			assertSnippetNoStore(t, f.request(t, anon, "/example", nil, http.StatusOK))
-			assertSnippetNoStore(t, f.request(t, anon, "/missing", nil, http.StatusNotFound))
+			assertPublicHTMLNoStore(t, f.request(t, anon, "/example", nil, http.StatusOK))
+			assertPublicHTMLNoStore(t, f.request(t, anon, "/missing", nil, http.StatusNotFound))
 			const site = `<script>window.siteMarker=true</script>`
 			const head = `<link href="https://styles.test/a.css" rel="stylesheet"><script>window.localMarker=true</script>`
 			f.request(t, f.admin, "/admin/snippets", snippetForm(site, "site-end", 0), 303)
@@ -390,7 +390,7 @@ func TestSnippetPublicAndPreview(t *testing.T) {
 				t.Fatal(err)
 			}
 			first := f.request(t, anon, "/example", nil, 200)
-			assertSnippetNoStore(t, first)
+			assertPublicHTMLNoStore(t, first)
 			next := f.request(t, anon, "/example", nil, 200)
 			const key = "Content-Security-Policy"
 			policy := first.Header().Get(key)
@@ -415,7 +415,7 @@ func TestSnippetPublicAndPreview(t *testing.T) {
 			}
 			for path, code := range map[string]int{"/": 200, "/missing": 404} {
 				w := f.request(t, anon, path, nil, code)
-				assertSnippetNoStore(t, w)
+				assertPublicHTMLNoStore(t, w)
 				if !strings.Contains(w.Body.String(), "siteMarker") || strings.Contains(w.Body.String(), "localMarker") || strings.Contains(w.Header().Get(key), "styles.test") {
 					t.Errorf("wrong scope on %s", path)
 				}
@@ -424,7 +424,9 @@ func TestSnippetPublicAndPreview(t *testing.T) {
 			if _, err := store.New(f.db).CreateForm(t.Context(), store.CreateFormParams{Name: "Test", Title: "Test", Slug: "contact", LanguageCode: "en", IsActive: true, CreatedAt: now, UpdatedAt: now}); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(f.request(t, anon, "/forms/contact", nil, 200).Body.String(), "siteMarker") {
+			contact := f.request(t, anon, "/forms/contact", nil, 200)
+			assertPublicHTMLNoStore(t, contact)
+			if !strings.Contains(contact.Body.String(), "siteMarker") {
 				t.Fatal("public form missing site snippet")
 			}
 			p, err := store.New(f.db).GetPageBySlug(t.Context(), "draft-page")
@@ -454,9 +456,8 @@ func TestSnippetPublicAndPreview(t *testing.T) {
 				t.Fatal(err)
 			}
 			disabled := f.request(t, anon, "/example", nil, 200)
-			if got := disabled.Result().Header.Values("Cache-Control"); len(got) != 0 {
-				t.Errorf("Cache-Control with snippets disabled = %q, want no header", got)
-			}
+			assertPublicHTMLNoStore(t, disabled)
+			assertPublicHTMLNoStore(t, f.request(t, anon, "/forms/contact", nil, 200))
 			if strings.Contains(disabled.Body.String(), "localMarker") {
 				t.Fatal("snippet after disable")
 			}
@@ -468,9 +469,7 @@ func TestSnippetPublicAndPreview(t *testing.T) {
 			if name == "developer" {
 				f.frontend.themeManager.GetActiveTheme().Templates = template.Must(template.New("layouts/base.html").Parse(`<html><head></head><body>plain</body></html>{{define "content_page"}}plain{{end}}`))
 				plain := f.request(t, anon, "/example", nil, 200)
-				if got := plain.Result().Header.Values("Cache-Control"); len(got) != 0 {
-					t.Errorf("Cache-Control without layout opt-in = %q, want no header", got)
-				}
+				assertPublicHTMLNoStore(t, plain)
 				if strings.Contains(plain.Body.String(), "Marker") || strings.Contains(plain.Header().Get(key), "styles.test") {
 					t.Fatal("theme without opt-in affected")
 				}
@@ -514,6 +513,7 @@ func TestHTMLThemeMissing404KeepsNotFoundStatus(t *testing.T) {
 				{path: "/missing", status: http.StatusNotFound},
 			} {
 				w := f.request(t, anon, route.path, nil, route.status)
+				assertPublicHTMLNoStore(t, w)
 				body := w.Body.String()
 				if !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || !strings.Contains(body, "<html") {
 					t.Errorf("%s did not return an HTML fallback", route.path)
@@ -523,14 +523,6 @@ func TestHTMLThemeMissing404KeepsNotFoundStatus(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func assertSnippetNoStore(t *testing.T, response *httptest.ResponseRecorder) {
-	t.Helper()
-	// modules/analytics_int/tracker.go skips page views if the header contains "private".
-	if got := response.Result().Header.Values("Cache-Control"); len(got) != 1 || got[0] != "no-store" {
-		t.Errorf("Cache-Control for HTTP %d = %q, want [no-store]", response.Code, got)
 	}
 }
 
@@ -913,7 +905,7 @@ func TestSnippetLoadFailure(t *testing.T) {
 	}()
 	for range 2 {
 		w := f.request(t, store.User{}, "/example", nil, 200)
-		assertSnippetNoStore(t, w)
+		assertPublicHTMLNoStore(t, w)
 		if !strings.Contains(w.Body.String(), "Published content") || strings.Contains(w.Body.String(), "site_snippets") {
 			t.Fatal("public fallback failed")
 		}

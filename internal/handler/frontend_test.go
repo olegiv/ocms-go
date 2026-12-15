@@ -10,6 +10,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"html"
 	"html/template"
 	"log/slog"
 	"maps"
@@ -866,6 +867,96 @@ func TestFrontendHandler_Page_DraftPreview_AdminSeesPage(t *testing.T) {
 	}
 }
 
+func assertPublicHTMLNoStore(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	// Inspect the headers committed by the first write, including streamed layouts.
+	h := w.Result().Header
+	if got := h.Get("Content-Type"); got != "text/html; charset=utf-8" {
+		t.Errorf("Content-Type = %q, want HTML", got)
+	}
+	if got := h.Values("Cache-Control"); len(got) != 1 || got[0] != "no-store" {
+		t.Errorf("Cache-Control for HTTP %d = %q, want [no-store]", w.Code, got)
+	}
+	if h.Get("ETag") != "" || h.Get("Last-Modified") != "" {
+		t.Errorf("unexpected HTML validators: ETag=%q Last-Modified=%q", h.Get("ETag"), h.Get("Last-Modified"))
+	}
+}
+
+func TestFrontendHTMLCachePolicy(t *testing.T) {
+	for _, renderer := range []string{"default", "developer"} {
+		t.Run(renderer, func(t *testing.T) {
+			f := newStructuredDataFixture(t, renderer)
+			f.handler.cacheManager = cache.NewManager(f.handler.queries)
+			f.post(t, "article", "en")
+			for path, want := range map[string]int{
+				"/": 200, "/blog": 200, "/category/tech": 200, "/tag/go": 200, "/search?q=Go": 200, "/missing": 404,
+			} {
+				t.Run(path, func(t *testing.T) {
+					w := f.request(http.MethodGet, path, "")
+					if w.Code != want {
+						t.Fatalf("status = %d, want %d", w.Code, want)
+					}
+					assertPublicHTMLNoStore(t, w)
+				})
+			}
+
+			// A hit in the page data cache must still render a fresh document.
+			var previous string
+			for _, method := range []string{http.MethodGet, http.MethodGet, http.MethodHead} {
+				req := httptest.NewRequest(method, "/article", nil)
+				if previous != "" {
+					req.Header.Set("If-None-Match", `"old"`)
+					req.Header.Set("If-Modified-Since", "Wed, 31 Dec 2031 23:59:59 GMT")
+				}
+				w := httptest.NewRecorder()
+				f.router.ServeHTTP(w, req)
+				if w.Code != http.StatusOK {
+					t.Fatalf("%s /article: status = %d", method, w.Code)
+				}
+				assertPublicHTMLNoStore(t, w)
+				nonce := snippetResponseNonce(t, w)
+				if nonce == previous {
+					t.Fatal("reused CSP nonce")
+				}
+				if method == http.MethodGet && !strings.Contains(html.UnescapeString(w.Body.String()), `nonce="`+nonce+`"`) {
+					t.Fatal("page markup does not contain the response nonce")
+				}
+				previous = nonce
+			}
+			if f.handler.cacheManager.Page.Stats().Hits == 0 {
+				t.Fatal("repeated page requests bypassed the data cache")
+			}
+		})
+	}
+}
+
+func TestFrontendHTMLSessionCookie(t *testing.T) {
+	f := newStructuredDataFixture(t, "default")
+	sm := testSessionManager(t)
+	handler := sm.LoadAndSave(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sm.Put(r.Context(), "key", "value")
+		f.router.ServeHTTP(w, r)
+	}))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	h := w.Result().Header
+	if got := h.Values("Cache-Control"); w.Code != http.StatusOK || h.Get("Set-Cookie") == "" ||
+		len(got) != 2 || got[0] != "no-store" || got[1] != `no-cache="Set-Cookie"` {
+		t.Fatalf("session response: status=%d Cache-Control=%q", w.Code, got)
+	}
+}
+
+func TestFrontendInternalErrorNoStore(t *testing.T) {
+	// A lookup failure can bypass renderTheme entirely.
+	w := httptest.NewRecorder()
+	w.Header().Set("Cache-Control", "public, max-age=60")
+	new(FrontendHandler).renderInternalError(w)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", w.Code)
+	}
+	assertPublicHTMLNoStore(t, w)
+}
+
 func TestFrontendHandler_Page_PublishedPageWorksForAnonymous(t *testing.T) {
 	db, _ := testHandlerSetup(t)
 	admin := createTestAdminUser(t, db)
@@ -1542,6 +1633,9 @@ func TestFrontendHandler_NotFound_ResolvesUnprefixedMultiSegmentAlias(t *testing
 	if location := w.Header().Get("Location"); location != "/node-one" {
 		t.Fatalf("Location = %q; want %q", location, "/node-one")
 	}
+	if got := w.Result().Header.Get("Cache-Control"); got != "" {
+		t.Errorf("alias redirect unexpectedly sets Cache-Control = %q", got)
+	}
 }
 
 func TestLegacyPreviewAliasRedirectsAndCanBeRetained(t *testing.T) {
@@ -1569,7 +1663,7 @@ func TestLegacyPreviewAliasRedirectsAndCanBeRetained(t *testing.T) {
 		if w.Code != tc.status || w.Header().Get("Location") != tc.location {
 			t.Errorf("%s %s: status = %d, location = %q", tc.method, tc.path, w.Code, w.Header().Get("Location"))
 		}
-		if w.Header().Get("Referrer-Policy") != "no-referrer" {
+		if w.Result().Header.Get("Referrer-Policy") != "no-referrer" || w.Result().Header.Get("Cache-Control") != "private, no-store" {
 			t.Errorf("%s %s lost preview privacy headers", tc.method, tc.path)
 		}
 	}
