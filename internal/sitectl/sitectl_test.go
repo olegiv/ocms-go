@@ -324,6 +324,15 @@ func (h *fakeHost) systemctlCalls() []string {
 	return calls
 }
 
+func (h *fakeHost) systemctlCallsSince(t *testing.T, offset int) []string {
+	t.Helper()
+	calls := h.systemctlCalls()
+	if len(calls) < offset {
+		t.Fatalf("systemctl history shrank from %d to %d calls", offset, len(calls))
+	}
+	return calls[offset:]
+}
+
 type testEnv struct {
 	*App
 	host   *fakeHost
@@ -455,6 +464,27 @@ func (env *testEnv) addSite(t *testing.T, id string) (Site, *healthState) {
 	return site, health
 }
 
+func (env *testEnv) healthFor(t *testing.T, id string) *healthState {
+	t.Helper()
+	health := env.health[id]
+	if health == nil {
+		t.Fatalf("no health state for site %q", id)
+	}
+	return health
+}
+
+func (env *testEnv) rollbackReleases(t *testing.T) []string {
+	t.Helper()
+	releases, err := env.Releases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(releases) < 2 {
+		t.Fatalf("rollback needs at least two releases, got %v", releases)
+	}
+	return releases
+}
+
 type healthState struct {
 	mu       sync.Mutex
 	ok       bool
@@ -523,6 +553,9 @@ func TestSitesSkipsDisabledAndRejectsMalformedLines(t *testing.T) {
 	}
 	if _, err := env.Pick([]string{"old_com"}, false); err == nil {
 		t.Error("a disabled site was picked")
+	}
+	if _, err := env.Site("old_com"); err == nil {
+		t.Error("a disabled site was returned by ID")
 	}
 
 	for _, bad := range []string{"a_com /srv/a alice", "a_com /srv/a alice http", "a;b /srv/a alice 80", "a_com relative alice 80"} {

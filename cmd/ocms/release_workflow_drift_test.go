@@ -252,7 +252,7 @@ func TestReleaseArchivesShipOcmsctl(t *testing.T) {
 	}
 	commands := shellCommands(run)
 	if len(commands) == 0 || commands[0] != "set -euo pipefail" {
-		t.Error("the archive step does not start with set -euo pipefail")
+		t.Fatal("the archive step does not start with set -euo pipefail")
 	}
 
 	start := slices.Index(commands, "mapfile -t targets <<'TARGETS'")

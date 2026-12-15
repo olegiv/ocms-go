@@ -25,7 +25,7 @@ func TestLayoutRetryRequiresReadiness(t *testing.T) {
 	ctx := context.Background()
 	env, sites := layoutServer(t)
 	o := LayoutOpts{Target: "shared", SharedFrom: "w", Restart: true}
-	env.health["a"].setReady(false)
+	env.healthFor(t, "a").setReady(false)
 	env.now = env.now.Add(time.Minute)
 	if err := env.Layout(ctx, o); err == nil {
 		t.Fatal("a layout whose restart failed its readiness check succeeded")
@@ -49,7 +49,7 @@ func TestLayoutRetryRequiresReadiness(t *testing.T) {
 	if got := groupIDs(t, env); slices.Contains(got, "w") {
 		t.Errorf("w joined the shared file while a is not ready: %v", got)
 	}
-	env.health["a"].setReady(true)
+	env.healthFor(t, "a").setReady(true)
 	env.now = env.now.Add(time.Minute)
 	if err := env.Layout(ctx, o); err != nil {
 		t.Fatalf("retry once a is ready: %v\n%s", err, env.out)
@@ -66,7 +66,7 @@ func TestLayoutRetryRequiresReadiness(t *testing.T) {
 func TestShareRequiresReadiness(t *testing.T) {
 	ctx := context.Background()
 	env, sites := layoutServer(t)
-	env.health["p"].setReady(false)
+	env.healthFor(t, "p").setReady(false)
 	env.now = env.now.Add(time.Minute)
 	if err := env.install(t, "core", sites["p"]); err == nil {
 		t.Fatal("a deploy that failed its readiness check succeeded")
@@ -79,7 +79,7 @@ func TestShareRequiresReadiness(t *testing.T) {
 	if !maps.Equal(serverTree(t, env), tree) {
 		t.Fatal("a refused share changed the server")
 	}
-	env.health["p"].setReady(true)
+	env.healthFor(t, "p").setReady(true)
 	if err := env.ShareSite(ctx, sites["p"]); err != nil {
 		t.Fatalf("share once p is ready: %v\n%s", err, env.out)
 	}
@@ -144,7 +144,7 @@ func TestFailedLayoutLeavesARollbackThatWorks(t *testing.T) {
 			case "snapshot":
 				writeFiles(t, filepath.Dir(db), map[string]string{"app.db": "not a database"})
 			case "restart":
-				env.health["b"].set(false)
+				env.healthFor(t, "b").set(false)
 			}
 			o := LayoutOpts{Target: "shared", SharedFrom: "w", Required: map[string][]string{"a": {"weather"}}, Restart: true}
 			env.now = env.now.Add(time.Minute)
@@ -167,7 +167,7 @@ func TestFailedLayoutLeavesARollbackThatWorks(t *testing.T) {
 			if err := os.Remove(db); err != nil && !errors.Is(err, os.ErrNotExist) {
 				t.Fatal(err)
 			}
-			env.health["b"].set(true)
+			env.healthFor(t, "b").set(true)
 			env.now = env.now.Add(time.Minute)
 			if err := env.Layout(ctx, o); err != nil {
 				t.Fatalf("second run: %v\n%s", err, env.out)
@@ -326,7 +326,7 @@ func TestSecondFailedSwitchPrintsARealRollback(t *testing.T) {
 func TestMigratePlanNamesUnreadySites(t *testing.T) {
 	ctx := context.Background()
 	env, _ := layoutServer(t)
-	env.health["a"].setReady(false)
+	env.healthFor(t, "a").setReady(false)
 	env.now = env.now.Add(time.Minute)
 	if err := env.Layout(ctx, LayoutOpts{Target: "shared", SharedFrom: "w", Restart: true}); err == nil {
 		t.Fatal("a layout whose restart failed its readiness check succeeded")
@@ -353,7 +353,7 @@ func TestRepairKeepsTheCurrentRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := env.Current()
-	env.health["a"].setReady(false)
+	env.healthFor(t, "a").setReady(false)
 	env.out.Reset()
 	o := LayoutOpts{Target: "shared", Pin: []string{"w", "p"}, Restart: true}
 	if err := env.Layout(ctx, o); err == nil {
@@ -368,7 +368,7 @@ func TestRepairKeepsTheCurrentRelease(t *testing.T) {
 	if err := env.Rollback(ctx, "", group); err == nil || !strings.Contains(err.Error(), "with other bytes") {
 		t.Errorf("rollback to a release with the same bytes: %v", err)
 	}
-	env.health["a"].setReady(true)
+	env.healthFor(t, "a").setReady(true)
 	if err := env.Layout(ctx, o); err != nil || env.Current() != current {
 		t.Fatalf("layout once a is ready: %v, release %s\n%s", err, env.Current(), env.out)
 	}

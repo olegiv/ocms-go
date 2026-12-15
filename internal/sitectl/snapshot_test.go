@@ -57,13 +57,15 @@ func TestEveryDeployTargetGetsASnapshot(t *testing.T) {
 	createSiteDB(t, a)
 	dbB := createSiteDB(t, b)
 
-	var releases []string
+	var firstRelease string
 	for i := 1; i <= keepReleases; i++ {
 		env.now = env.now.Add(time.Minute)
 		if err := env.install(t, fmt.Sprintf("v%d", i), a, b, fresh); err != nil {
 			t.Fatal(err)
 		}
-		releases = append(releases, env.Current())
+		if i == 1 {
+			firstRelease = env.Current()
+		}
 	}
 	for _, site := range []Site{a, b} {
 		if got := snapshotsOf(t, env, site); len(got) != keepReleases {
@@ -82,15 +84,15 @@ func TestEveryDeployTargetGetsASnapshot(t *testing.T) {
 	// renamed to sort after any other name of its release.
 	var oldest string
 	for _, path := range snapshotsOf(t, env, a) {
-		if strings.HasPrefix(filepath.Base(path), releases[0]+"-") {
-			oldest = filepath.Join(filepath.Dir(path), releases[0]+"-9999999999.db.gz")
+		if strings.HasPrefix(filepath.Base(path), firstRelease+"-") {
+			oldest = filepath.Join(filepath.Dir(path), firstRelease+"-9999999999.db.gz")
 			if err := os.Rename(path, oldest); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
 	before := snapshotsOf(t, env, a)
-	if err := env.Rollback(ctx, releases[0], []Site{a, b, fresh}); err != nil {
+	if err := env.Rollback(ctx, firstRelease, []Site{a, b, fresh}); err != nil {
 		t.Fatal(err)
 	}
 	after := snapshotsOf(t, env, a)
@@ -100,7 +102,7 @@ func TestEveryDeployTargetGetsASnapshot(t *testing.T) {
 			rollback = path
 		}
 	}
-	if len(after) != keepReleases || !strings.HasPrefix(filepath.Base(rollback), releases[0]+"-") || slices.Contains(after, oldest) {
+	if len(after) != keepReleases || !strings.HasPrefix(filepath.Base(rollback), firstRelease+"-") || slices.Contains(after, oldest) {
 		t.Errorf("after the rollback: %v (new %q), want %d with the rollback's and without %s", after, rollback, keepReleases, oldest)
 	}
 
@@ -112,7 +114,7 @@ func TestEveryDeployTargetGetsASnapshot(t *testing.T) {
 	if err := env.install(t, "broken", a, b, fresh); err == nil || !strings.Contains(err.Error(), "b: database snapshot") {
 		t.Fatalf("deploy over an unreadable database: %v", err)
 	}
-	if env.Current() != current || len(env.host.systemctlCalls()) != calls {
-		t.Errorf("a failed snapshot switched or restarted: current %s, systemctl %v", env.Current(), env.host.systemctlCalls()[calls:])
+	if added := env.host.systemctlCallsSince(t, calls); env.Current() != current || len(added) != 0 {
+		t.Errorf("a failed snapshot switched or restarted: current %s, systemctl %v", env.Current(), added)
 	}
 }

@@ -116,6 +116,9 @@ func (a *App) Site(id string) (Site, error) {
 	if err != nil {
 		return Site{}, err
 	}
+	if len(sites) == 0 {
+		return Site{}, fmt.Errorf("site %q is not in %s", id, a.registry())
+	}
 	return sites[0], nil
 }
 

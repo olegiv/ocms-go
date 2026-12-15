@@ -267,6 +267,9 @@ func isLayoutVoidElement(name string) bool {
 }
 
 func (c *fragmentCache) insert(ctx context.Context, doc []byte, site, page Values, nonce string, pageID int64) ([]byte, []string) {
+	if len(doc) == 0 {
+		return nil, nil
+	}
 	head, body := documentEndTags(doc)
 	// A body close before a head insertion cannot be used as an insertion point.
 	if body < head && (site.Head != "" || page.Head != "") {

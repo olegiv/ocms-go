@@ -210,7 +210,7 @@ func TestPullUsesEachSidesConfiguredPaths(t *testing.T) {
 	writeTree(t, dir, map[string]string{".env": "OCMS_UPLOADS_DIR='./my media'\n"})
 	err = run(context.Background(), w.local, []string{"pull", "root@server", "example_com", "--yes", "--no-db"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "OCMS_UPLOADS_DIR") || len(w.rsync) != 0 {
-		t.Errorf("unsafe server path: err = %v, rsync %v", err, w.rsync)
+		t.Fatalf("unsafe server path: err = %v, rsync %v", err, w.rsync)
 	}
 	if strings.Contains(err.Error(), "server-setup") {
 		t.Errorf("an unsafe path is no reason to update the server: %v", err)

@@ -141,8 +141,11 @@ func TestReleaseDownloadCommandsNeedNoCheckout(t *testing.T) {
 		if rest, ok = strings.CutSuffix(rest, " &&"); ok && len(ran) == 0 {
 			chained = true // the deploy runs only when bootstrap worked
 		}
-		var args []string
-		for _, field := range strings.Fields(rest) {
+		args := strings.Fields(rest)
+		if len(args) == 0 {
+			t.Fatalf("missing ocmsctl command in %q", line)
+		}
+		for i, field := range args {
 			switch strings.Trim(field, `"`) {
 			case "root@server.example.com":
 				field = "root@server"
@@ -154,7 +157,7 @@ func TestReleaseDownloadCommandsNeedNoCheckout(t *testing.T) {
 			if strings.Contains(field, "$") {
 				t.Fatalf("unresolved %s in the guide's %q", field, line)
 			}
-			args = append(args, field)
+			args[i] = field
 		}
 		if err := run(t.Context(), w.local, args, nil); err != nil {
 			t.Fatalf("%q from an empty directory: %v\n%s", args, err, w.out)

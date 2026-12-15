@@ -639,8 +639,11 @@ func TestSnippetContentWriters(t *testing.T) {
 		} else {
 			page, err = svc.UpdateWith(ctx, actor, page.ID, patch, apipages.WriteOptions{ForceDraft: true, RequestID: uuid.NewString(), Authorize: func(context.Context, *store.Queries) error { return nil }})
 		}
-		if err != nil || page.Title != name {
-			t.Fatalf("%s update: %v", name, err)
+		if err != nil || page == nil {
+			t.Fatalf("%s update returned no page: %v", name, err)
+		}
+		if page.Title != name {
+			t.Fatalf("%s update: got title %q", name, page.Title)
 		}
 		wire, marshalErr := json.Marshal(page)
 		if marshalErr != nil || strings.Contains(string(wire), "reservedMarker") {

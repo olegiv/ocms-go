@@ -52,23 +52,25 @@ func TestDemoLoginForm(t *testing.T) {
 	}
 }
 
+func startDemoAuth(t *testing.T, db *sql.DB) (http.Handler, *scs.SessionManager) {
+	t.Helper()
+	sm := session.New(db, false)
+	t.Cleanup(sm.Store.(*sqlite3store.SQLite3Store).StopCleanup)
+	return authTestRouter(testAuthHandler(t, db, sm), db, sm), sm
+}
+
 // A wake rotates the public login password while the mounted database survives.
 // A daily reset instead seeds another database, including an empty session store.
 func TestDemoAdminSessionAcrossRestartAndReset(t *testing.T) {
 	t.Setenv("OCMS_DEMO_MODE", "true")
 	db := testDB(t)
-	start := func(database *sql.DB) (http.Handler, *scs.SessionManager) {
-		sm := session.New(database, false)
-		t.Cleanup(sm.Store.(*sqlite3store.SQLite3Store).StopCleanup)
-		return authTestRouter(testAuthHandler(t, database, sm), database, sm), sm
-	}
 	user := testUser{Email: store.DemoAdminEmail, Role: model.RoleAdmin, Name: "Demo"}
 	createTestUser(t, db, user)
 	password, err := store.RotateDemoAdminPassword(t.Context(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	router, sm := start(db)
+	router, sm := startDemoAuth(t, db)
 	login := authRequest(router, http.MethodPost, "/login", url.Values{"email": {user.Email}, "password": {password}})
 	if login.Header().Get("Location") != "/admin" {
 		t.Fatalf("demo login returned %d, location %q", login.Code, login.Header().Get("Location"))
@@ -84,13 +86,13 @@ func TestDemoAdminSessionAcrossRestartAndReset(t *testing.T) {
 	if _, err := db.Exec("UPDATE sessions SET expiry = expiry - 9.0 / (24 * 60)"); err != nil {
 		t.Fatal(err)
 	}
-	router, _ = start(db)
+	router, _ = startDemoAuth(t, db)
 	if got := authRequest(router, http.MethodGet, "/admin", nil, cookie); got.Code != http.StatusNoContent {
 		t.Fatalf("surviving session after rotation and idle interval: %d %q", got.Code, got.Header().Get("Location"))
 	}
 	resetDB := testDB(t)
 	createTestUser(t, resetDB, user)
-	router, _ = start(resetDB)
+	router, _ = startDemoAuth(t, resetDB)
 	if got := authRequest(router, http.MethodGet, "/admin", nil, cookie); got.Code != http.StatusSeeOther || got.Header().Get("Location") != "/login" {
 		t.Fatalf("session after database replacement: %d %q", got.Code, got.Header().Get("Location"))
 	}

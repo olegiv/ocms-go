@@ -65,7 +65,10 @@ func Dir(dbPath string) string { return dbPath + dirSuffix }
 // is a broken or restarting service, not a release without copies.
 func HasServed(dbPath string) bool {
 	info, err := os.Lstat(Dir(dbPath))
-	return err == nil && info.IsDir()
+	if err != nil {
+		return false
+	}
+	return info.IsDir()
 }
 
 // SocketPath is the socket the server of the database at dbPath listens on.

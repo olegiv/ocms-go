@@ -371,6 +371,22 @@ func TestSeedDemo_Idempotent(t *testing.T) {
 	assertDemoEditorialFixtures(t, q, uploadsDir)
 }
 
+func openDemoDB(t *testing.T, path string) (*sql.DB, *Queries) {
+	t.Helper()
+	db, err := NewDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := Migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := Seed(t.Context(), db, true); err != nil {
+		t.Fatal(err)
+	}
+	return db, New(db)
+}
+
 func TestSeedDemoUpgradesLegacyFixturesAndRestoresAfterReset(t *testing.T) {
 	dir := t.TempDir()
 	path, uploads := filepath.Join(dir, "ocms.db"), filepath.Join(dir, "uploads")
@@ -378,21 +394,7 @@ func TestSeedDemoUpgradesLegacyFixturesAndRestoresAfterReset(t *testing.T) {
 	t.Setenv("OCMS_UPLOADS_DIR", uploads)
 	ctx := t.Context()
 
-	openDB := func() (*sql.DB, *Queries) {
-		db, err := NewDB(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = db.Close() })
-		if err := Migrate(db); err != nil {
-			t.Fatal(err)
-		}
-		if err := Seed(ctx, db, true); err != nil {
-			t.Fatal(err)
-		}
-		return db, New(db)
-	}
-	db, q := openDB()
+	db, q := openDemoDB(t, path)
 	adminID, err := seedDemoUsers(ctx, q)
 	if err != nil {
 		t.Fatal(err)
@@ -473,7 +475,7 @@ func TestSeedDemoUpgradesLegacyFixturesAndRestoresAfterReset(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(uploads, "originals", legacy.Uuid)); !os.IsNotExist(err) {
 		t.Fatalf("reset did not clear old uploads: %v", err)
 	}
-	db, q = openDB()
+	db, q = openDemoDB(t, path)
 	if _, err := q.GetConfig(ctx, "demo_page_save_count"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("demo reset retained the save count: %v", err)
 	}

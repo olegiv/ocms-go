@@ -95,7 +95,7 @@ func TestVerifyModulesFromStrippedLinuxBinary(t *testing.T) {
 		}
 		err := verifyModules(binary, []string{"weather"})
 		// A rollback passes over a release only for this error.
-		if name == "with" && err != nil || name == "without" && (!errors.Is(err, sitectl.ErrModuleMissing) || !strings.Contains(err.Error(), "missing required custom module weather")) {
+		if name == "with" && err != nil || name == "without" && (err == nil || !errors.Is(err, sitectl.ErrModuleMissing) || !strings.Contains(err.Error(), "missing required custom module weather")) {
 			t.Errorf("%s: verify Weather: %v", name, err)
 		}
 		// What migrate reads to derive a pinned site's module policy.
@@ -321,11 +321,15 @@ func TestRestartFalseAllowsNoRestart(t *testing.T) {
 		{"migrate", "root@server", "--layout", "shared", "--restart", "--restart=false"},
 	} {
 		calls = nil
-		if err := run(t.Context(), w.local, append(args, "--ctl", binary), nil); err != nil || len(afterVersionQuery(t, calls)) != 2 {
+		if err := run(t.Context(), w.local, append(args, "--ctl", binary), nil); err != nil {
 			t.Fatalf("%q: calls %q, error %v", args, calls, err)
 		}
-		if strings.Contains(calls[2], "--restart") {
-			t.Errorf("%q runs %q on the server", args, calls[2])
+		commands := afterVersionQuery(t, calls)
+		if len(commands) != 2 {
+			t.Fatalf("%q: want two calls after the version check, got %q", args, commands)
+		}
+		if strings.Contains(commands[1], "--restart") {
+			t.Errorf("%q runs %q on the server", args, commands[1])
 		}
 	}
 }

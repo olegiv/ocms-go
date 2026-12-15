@@ -112,7 +112,11 @@ func TestBackupWritesPrivateVerifiedCopiesAndExpiresOldOnes(t *testing.T) {
 	}
 
 	backups := filepath.Join(site.Dir, "backups")
-	if info, _ := os.Stat(backups); info.Mode().Perm() != 0o700 {
+	info, err := os.Stat(backups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
 		t.Errorf("backups/ has mode %o, want 700", info.Mode().Perm())
 	}
 	entries, err := os.ReadDir(backups)
@@ -122,7 +126,14 @@ func TestBackupWritesPrivateVerifiedCopiesAndExpiresOldOnes(t *testing.T) {
 	var names []string
 	for _, entry := range entries {
 		names = append(names, entry.Name())
-		if info, _ := entry.Info(); !slices.Contains(operatorFiles, entry.Name()) && info.Mode().Perm() != 0o600 {
+		if slices.Contains(operatorFiles, entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
 			t.Errorf("%s has mode %o, want 600", entry.Name(), info.Mode().Perm())
 		}
 	}
@@ -293,7 +304,7 @@ func TestCheckRestartsWithACapAndAlertsOncePerOutage(t *testing.T) {
 	health.set(false)
 	for run := 1; run <= maxRestarts+2; run++ {
 		out, err := check()
-		if !errors.Is(err, ErrSitesDown) || !strings.HasSuffix(err.Error(), ": a") {
+		if err == nil || !errors.Is(err, ErrSitesDown) || !strings.HasSuffix(err.Error(), ": a") {
 			t.Fatalf("run %d: err = %v, want a down", run, err)
 		}
 		if strings.Contains(err.Error(), "stopped") {

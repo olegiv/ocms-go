@@ -41,7 +41,10 @@ func IsAllowedMenuURLScheme(scheme string) bool {
 // slash, so links saved before that validator existed keep working.
 func IsRenderableMenuURL(rawURL string) bool {
 	parsed, err := url.Parse(rawURL)
-	return err == nil && (!parsed.IsAbs() || IsAllowedMenuURLScheme(parsed.Scheme))
+	if err != nil {
+		return false
+	}
+	return !parsed.IsAbs() || IsAllowedMenuURLScheme(parsed.Scheme)
 }
 
 // Menu target values
