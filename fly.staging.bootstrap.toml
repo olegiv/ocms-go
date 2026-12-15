@@ -54,10 +54,12 @@ kill_timeout = 60
   # default. Stated explicitly so the development-mode bootstrap keeps the
   # same posture (TestFlyStagingMatchesProductionHardening).
   OCMS_BLOCK_SUSPICIOUS_PAGE_HTML = 'true'
-  OCMS_REQUIRE_FORM_CAPTCHA = 'true'
   OCMS_REVOKE_API_KEY_ON_SOURCE_IP_CHANGE = 'true'
   OCMS_REQUIRE_WEBHOOK_ALLOWED_HOSTS = 'true'
   OCMS_REQUIRE_EMBED_ALLOWED_UPSTREAM_HOSTS = 'true'
+  # This Fly development app runs without hCaptcha credentials.
+  OCMS_REQUIRE_FORM_CAPTCHA = 'false'
+  OCMS_HCAPTCHA_DISABLED = 'true'
 
 [processes]
   app = '/app/ocms'
