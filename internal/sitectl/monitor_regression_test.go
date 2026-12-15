@@ -89,7 +89,7 @@ func TestCheckReportsAUnitStateItCannotRead(t *testing.T) {
 	}
 
 	env.host.set("app@a", "bogus")
-	if out, err := runCheck(env, sitesOf(site)); !errors.Is(err, ErrSitesDown) || !strings.HasSuffix(err.Error(), ": a") {
+	if out, err := runCheck(env, sitesOf(site)); err == nil || !errors.Is(err, ErrSitesDown) || !strings.HasSuffix(err.Error(), ": a") {
 		t.Errorf("unexpected state text: err = %v, output %q", err, out)
 	}
 }
@@ -128,7 +128,7 @@ func TestStatusFailsWhileASiteIsDown(t *testing.T) {
 	health.set(false)
 	env.out.Reset()
 	err := env.List(context.Background(), []Site{up, down, stopped})
-	if !errors.Is(err, ErrSitesDown) || !strings.HasSuffix(err.Error(), ": down") {
+	if err == nil || !errors.Is(err, ErrSitesDown) || !strings.HasSuffix(err.Error(), ": down") {
 		t.Errorf("err = %v, want only the down site", err)
 	}
 	if !strings.Contains(env.out.String(), "down: not answering /health: HTTP 503") {

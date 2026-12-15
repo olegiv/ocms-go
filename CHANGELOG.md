@@ -31,7 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The Event Log records permission refusals and site saves blocked by module
   deactivation without exposing snippet text.
   [#207](https://github.com/olegiv/ocms-go/issues/207)
-- Public pages that can carry snippets send `Cache-Control: no-store` so CDNs and proxies do not keep serving removed scripts.
+- All public theme HTML and the API reference page (`/api/v2/docs`) now send
+  `Cache-Control: no-store` to prevent stale pages and CSP nonce reuse. If your proxy or CDN cached HTML,
+  [purge those copies once after upgrading](docs/reverse-proxy.md#html-and-cdn-caching).
+  [#247](https://github.com/olegiv/ocms-go/issues/247)
 
 ## [0.35.0] - 2026-12-14 - Refreshed Fly.io demo and admin walkthrough
 

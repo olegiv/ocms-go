@@ -65,10 +65,7 @@ func TestSharedPolicyGuardsTheSharedFile(t *testing.T) {
 	if err := env.Rollback(ctx, "", group); err == nil || !strings.Contains(err.Error(), "carries the required modules [weather]") {
 		t.Fatalf("rollback to a build without weather: %v", err)
 	}
-	releases, err := env.Releases()
-	if err != nil {
-		t.Fatal(err)
-	}
+	releases := env.rollbackReleases(t)
 	if err := env.Rollback(ctx, releases[0], group); err == nil || !strings.Contains(err.Error(), "missing required custom module weather") {
 		t.Fatalf("rollback --to a build without weather: %v", err)
 	}
@@ -255,17 +252,14 @@ func TestDefaultRollbackPassesOverOnlyAMissingModule(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	releases, err := env.Releases()
-	if err != nil {
-		t.Fatal(err)
-	}
+	releases := env.rollbackReleases(t)
 	// The release before the current one can no longer be read.
 	damaged := env.sharedTrack().binary(releases[len(releases)-2], env.Name)
 	if err := os.Remove(damaged); err != nil {
 		t.Fatal(err)
 	}
 	current := env.Current()
-	err = env.Rollback(ctx, "", group)
+	err := env.Rollback(ctx, "", group)
 	if err == nil || !strings.Contains(err.Error(), releases[len(releases)-2]) {
 		t.Fatalf("rollback past a release it cannot check: %v\n%s", err, env.out)
 	}

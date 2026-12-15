@@ -289,7 +289,7 @@ func TestMigrateAdoptsALegacyServerWithoutRestarts(t *testing.T) {
 	if got := strings.Count(env.out.String(), "already"); got != 5 {
 		t.Errorf("second run:\n%s", env.out)
 	}
-	for _, call := range env.host.systemctlCalls()[calls:] {
+	for _, call := range env.host.systemctlCallsSince(t, calls) {
 		if call != "daemon-reload" {
 			t.Errorf("second run ran systemctl %s", call)
 		}

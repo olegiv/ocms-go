@@ -96,6 +96,14 @@ func TestInjectPublicReadsOnlyPagePublicationColumns(t *testing.T) {
 	}
 }
 
+func TestInsertEmptyDocument(t *testing.T) {
+	site := Values{Head: `<link rel="stylesheet" href="https://cdn.example.org/a.css">`, Footer: "footer"}
+	body, origins := storedFragments.insert(t.Context(), nil, site, Values{}, "token", 0)
+	if len(body) != 0 || len(origins) != 0 {
+		t.Fatalf("empty document yielded body %q and origins %v", body, origins)
+	}
+}
+
 func TestInsertOnlyRewritesTrustedFragments(t *testing.T) {
 	const original = `<html><head><!-- </head> --><script>let a="</head>";</script></HEAD><body><p hx-get="/">public</p><script>document.body.textContent="</body>"</script></body></html>`
 	site := Values{Head: `<SCRIPT nonce="stale" nonce="other" defer async integrity="sha384-test" crossorigin="anonymous" referrerpolicy="no-referrer" type="module" src="https://example.test/js?a=1&amp;b=2"></SCRIPT>`,

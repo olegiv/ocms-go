@@ -3103,11 +3103,22 @@ func (h *FrontendHandler) render(w http.ResponseWriter, r *http.Request, templat
 	h.renderTheme(w, r, active, templateName, data, comp)
 }
 
+// setFrontendHTMLHeaders marks themed HTML as uncacheable: each response has
+// its own CSP nonce. It keeps the preview middleware's "private, no-store" on
+// 404 and 500 pages under the preview namespace. On public pages the private
+// directive would stop internal analytics from counting the view.
+func setFrontendHTMLHeaders(h http.Header) {
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	if h.Get("Cache-Control") != "private, no-store" {
+		h.Set("Cache-Control", "no-store")
+	}
+}
+
 // renderTheme defers header commitment until both the layout and its
 // response-specific stylesheet origins are known. Keep streaming templ
 // responses when the module is off.
 func (h *FrontendHandler) renderTheme(w http.ResponseWriter, r *http.Request, active *theme.Theme, name string, data themedData, comp templ.Component) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	setFrontendHTMLHeaders(w.Header())
 	nonce := middleware.GetCSPNonce(r)
 	enabled := data.snippetSwitch()
 	notFound := name == "404"
@@ -3145,9 +3156,6 @@ func (h *FrontendHandler) renderTheme(w http.ResponseWriter, r *http.Request, ac
 	}
 	doc := buf.Bytes()
 	if enabled != nil && *enabled {
-		// Cached copies could keep serving removed snippets. The private directive
-		// would suppress page-view tracking in modules/analytics_int/tracker.go.
-		w.Header().Set("Cache-Control", "no-store")
 		var pageID int64
 		if detail, ok := data.(PageData); ok && detail.Page != nil {
 			pageID = detail.Page.ID
@@ -3380,7 +3388,7 @@ func writePermanentPageRedirect(w http.ResponseWriter, languageCode, slug string
 
 // renderInternalError renders a 500 Internal Server Error page.
 func (h *FrontendHandler) renderInternalError(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	setFrontendHTMLHeaders(w.Header())
 	w.WriteHeader(http.StatusInternalServerError)
 	if err := FrontendInternalErrorPage().Render(context.Background(), w); err != nil {
 		slog.Error("failed to render 500 page", "error", err)

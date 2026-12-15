@@ -59,7 +59,7 @@ func TestUploadImageRestrictionAndLegacyUpload(t *testing.T) {
 			if count, countErr := q.CountMedia(t.Context()); countErr != nil || count != 0 {
 				t.Fatalf("refused upload stored row: %d %v", count, countErr)
 			}
-		} else if err != nil || result.Media.MimeType != "application/pdf" {
+		} else if err != nil || result == nil || result.Media.MimeType != "application/pdf" {
 			t.Fatalf("legacy upload no longer accepts PDF: %+v %v", result, err)
 		}
 	}

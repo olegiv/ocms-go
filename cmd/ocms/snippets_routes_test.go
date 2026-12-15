@@ -189,6 +189,11 @@ func TestProductionSnippetNotFoundIsolation(t *testing.T) {
 				if w.Code != http.StatusNotFound {
 					t.Fatalf("status %d, want 404", w.Code)
 				}
+				// Themed HTML carries a per-request CSP nonce: no cache may keep it.
+				if cacheControl := w.Result().Header.Values("Cache-Control"); strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") &&
+					!slices.Contains(cacheControl, "no-store") {
+					t.Fatalf("HTML 404 Cache-Control = %q, want no-store", cacheControl)
+				}
 				public := path == "/ordinary/unknown" || path == "/ordinary-unknown" || path == "/blog/unknown" ||
 					path == "/fr/ordinary/unknown" || path == "/fr/widgets/unknown"
 				if strings.Contains(w.Body.String(), marker) != public ||

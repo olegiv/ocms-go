@@ -438,7 +438,11 @@ func testMediaServiceUploadCancellation(t *testing.T, filename string, data []by
 			t.Error(err)
 		}
 	})
-	header := r.MultipartForm.File["file"][0]
+	files := r.MultipartForm.File["file"]
+	if len(files) != 1 {
+		t.Fatalf("got %d files, want one", len(files))
+	}
+	header := files[0]
 	file, err := header.Open()
 	if err != nil {
 		t.Fatal(err)

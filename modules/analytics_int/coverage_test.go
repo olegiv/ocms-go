@@ -669,9 +669,10 @@ func TestTrackingMiddleware_TracksSuccessfulGET(t *testing.T) {
 	defer cleanup()
 
 	m := testModule(t, db)
-	defer func() { _ = m.Shutdown() }()
+	m.settings.Enabled = true
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
 	})
 
@@ -686,8 +687,14 @@ func TestTrackingMiddleware_TracksSuccessfulGET(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Errorf("status = %d, want 200", w.Code)
 	}
-	// Let the async goroutine complete.
-	// We can't wait for it deterministically, but we verify no panic.
+	// Shutdown waits for the asynchronous page view write.
+	if err := m.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM page_analytics_views WHERE path = ?", req.URL.Path).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("public no-store page views = %d, want 1, err = %v", count, err)
+	}
 }
 
 func TestTrackingMiddleware_DoesNotTrackNon200(t *testing.T) {

@@ -650,7 +650,7 @@ func TestAConversionThatFailsAfterItsWritePutsTheDropInBack(t *testing.T) {
 			}
 			if c.older != 0 {
 				if info, err := os.Lstat(managed); err != nil || info.Mode().Perm() != c.older {
-					t.Errorf("the older drop-in came back as %v (%v), want mode %v", info.Mode(), err, c.older)
+					t.Errorf("the older drop-in came back as %v (%v), want mode %v", info, err, c.older)
 				}
 			}
 			if files, err := env.unitEnvFiles(ctx, site); err != nil || files != file+" (ignore_errors=no)" {

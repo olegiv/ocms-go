@@ -30,7 +30,7 @@ func TestRepairOfAJoinerKeepsItsRollback(t *testing.T) {
 	env, sites := layoutServer(t)
 	p := sites["p"]
 	adopted := linkedRelease(env.siteTrack(p).link)
-	env.health["p"].setReady(false)
+	env.healthFor(t, "p").setReady(false)
 	o := LayoutOpts{Target: "shared", Pin: []string{"w"}, Restart: true}
 	for range 2 {
 		env.now = env.now.Add(time.Minute)
@@ -73,7 +73,7 @@ func TestFailedRedeployOfTheSameBytesKeepsTheRollback(t *testing.T) {
 	lenv, sites := layoutServer(t)
 	p := sites["p"]
 	before := linkedRelease(lenv.siteTrack(p).link)
-	lenv.health["p"].set(false)
+	lenv.healthFor(t, "p").set(false)
 	for range 2 {
 		lenv.now = lenv.now.Add(time.Minute)
 		if err := lenv.install(t, "p2", p); err == nil {
@@ -83,7 +83,7 @@ func TestFailedRedeployOfTheSameBytesKeepsTheRollback(t *testing.T) {
 			t.Fatalf("p's previous is %s, not %s", got, before)
 		}
 	}
-	lenv.health["p"].set(true)
+	lenv.healthFor(t, "p").set(true)
 	if err := lenv.Rollback(ctx, "", []Site{p}); err != nil || linkedRelease(lenv.siteTrack(p).link) != before {
 		t.Errorf("rollback p: %v, now %s", err, linkedRelease(lenv.siteTrack(p).link))
 	}
@@ -258,12 +258,12 @@ func TestRetryNamesTheReleaseInUseBeforeTheSwitch(t *testing.T) {
 		}
 	}
 	working := env.Current()
-	env.health["b"].set(false)
+	env.healthFor(t, "b").set(false)
 	env.now = env.now.Add(time.Minute)
 	if err := env.install(t, "core v3", group...); err == nil {
 		t.Fatal("a deploy whose site is unhealthy succeeded")
 	}
-	env.health["b"].set(true)
+	env.healthFor(t, "b").set(true)
 	if err := env.Rollback(ctx, working, group); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestRetryHintFollowsTheCurrentPolicy(t *testing.T) {
 	if err := env.PinSite(ctx, p, []string{"weather"}); err != nil {
 		t.Fatal(err)
 	}
-	env.health["p"].set(false)
+	env.healthFor(t, "p").set(false)
 	env.now = env.now.Add(time.Minute)
 	env.out.Reset()
 	if err := env.install(t, "core+weather", p); err == nil {
@@ -465,7 +465,7 @@ func TestAdoptionRefusesAnExecutableNotEveryUserMayRun(t *testing.T) {
 		t.Fatalf("adopting an executable of mode 700: %v", err)
 	}
 	if info, err := os.Stat(weather); err != nil || info.Mode().Perm() != 0o700 {
-		t.Errorf("the legacy executable changed: %v, %v", info.Mode(), err)
+		t.Errorf("the legacy executable changed: %v, %v", info, err)
 	}
 	if !maps.Equal(serverTree(t, env), tree) {
 		t.Error("a refused migration changed the server")
@@ -490,7 +490,7 @@ func TestStartSkipsASiteRemovedSinceItsSelection(t *testing.T) {
 		if err := run(); err == nil || !strings.Contains(err.Error()+env.out.String(), "not started") {
 			t.Errorf("%s of a removed site: %v", name, err)
 		}
-		if slices.Contains(env.host.systemctlCalls()[calls:], "start app@a") {
+		if slices.Contains(env.host.systemctlCallsSince(t, calls), "start app@a") {
 			t.Errorf("%s started the removed site", name)
 		}
 	}
@@ -504,13 +504,13 @@ func TestRollbackToTheSameBytesKeepsHistory(t *testing.T) {
 	env, sites := layoutServer(t)
 	p := sites["p"]
 	adopted := linkedRelease(env.siteTrack(p).link)
-	var twins []string
-	for range 2 {
+	var twins [2]string
+	for i := range twins {
 		env.now = env.now.Add(time.Minute)
 		if err := env.install(t, "p2", p); err != nil {
 			t.Fatal(err)
 		}
-		twins = append(twins, linkedRelease(env.siteTrack(p).link))
+		twins[i] = linkedRelease(env.siteTrack(p).link)
 	}
 	if err := env.Rollback(ctx, twins[0], []Site{p}); err != nil {
 		t.Fatal(err)
@@ -534,10 +534,7 @@ func TestHistoryStaysWhenTheOutgoingReleaseCannotBeRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	releases, err := env.Releases()
-	if err != nil {
-		t.Fatal(err)
-	}
+	releases := env.rollbackReleases(t)
 	previous := linkedRelease(env.sharedTrack().previous)
 	locked := filepath.Join(env.releasesDir(), env.Current())
 	if err := os.Chmod(locked, 0o000); err != nil {
@@ -593,12 +590,12 @@ func TestEverySharedSwitchKeepsItsPredecessor(t *testing.T) {
 		t.Fatal(err)
 	}
 	working := env.Current()
-	env.health["b"].set(false)
+	env.healthFor(t, "b").set(false)
 	env.now = env.now.Add(time.Minute)
 	if err := env.install(t, "core v3", group...); err == nil {
 		t.Fatal("a deploy whose site is unhealthy succeeded")
 	}
-	env.health["b"].set(true)
+	env.healthFor(t, "b").set(true)
 	if err := env.Rollback(ctx, working, group); err != nil {
 		t.Fatal(err)
 	}
@@ -625,10 +622,7 @@ func TestRecoveryWorksWhenTheCurrentExecutableIsGone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	releases, err := env.Releases()
-	if err != nil {
-		t.Fatal(err)
-	}
+	releases := env.rollbackReleases(t)
 	if err := os.Remove(env.sharedTrack().binary(env.Current(), env.Name)); err != nil {
 		t.Fatal(err)
 	}
@@ -658,7 +652,7 @@ func TestFreshServerOpensWhatItCreates(t *testing.T) {
 			}
 			for _, dir := range []string{env.Root, env.binDir(), env.releasesDir(), filepath.Dir(env.sharedTrack().binary(env.Current(), env.Name))} {
 				if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o755 {
-					t.Errorf("%s: %v, %v", dir, info.Mode(), err)
+					t.Errorf("%s: %v, %v", dir, info, err)
 				}
 			}
 		})
@@ -770,7 +764,7 @@ func TestReleaseDirectoriesKeepTheirModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if info, err := os.Stat(env.releasesDir()); err != nil || info.Mode().Perm() != 0o750 {
-		t.Errorf("staging an upload changed %s to %v (%v)", env.releasesDir(), info.Mode(), err)
+		t.Errorf("staging an upload changed %s to %v (%v)", env.releasesDir(), info, err)
 	}
 }
 
@@ -808,10 +802,7 @@ func TestUnreadableOutgoingReleaseKeepsHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	releases, err := env.Releases()
-	if err != nil {
-		t.Fatal(err)
-	}
+	releases := env.rollbackReleases(t)
 	previous := linkedRelease(env.sharedTrack().previous)
 	unreadable := env.sharedTrack().binary(env.Current(), env.Name)
 	if err := os.Chmod(unreadable, 0o111); err != nil {
@@ -878,10 +869,7 @@ func TestRollbackRestartsWhenPreviousCannotBeCleared(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	releases, err := env.Releases()
-	if err != nil {
-		t.Fatal(err)
-	}
+	releases := env.rollbackReleases(t)
 	if err := os.Remove(env.sharedTrack().binary(env.Current(), env.Name)); err != nil {
 		t.Fatal(err)
 	}
@@ -890,7 +878,7 @@ func TestRollbackRestartsWhenPreviousCannotBeCleared(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = os.Chmod(env.releasesDir(), 0o755) }()
-	err = env.Rollback(context.Background(), releases[0], []Site{site})
+	err := env.Rollback(context.Background(), releases[0], []Site{site})
 	if err != nil || env.Current() != releases[0] {
 		t.Fatalf("rollback: %v, now %s\n%s", err, env.Current(), env.out)
 	}

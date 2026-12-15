@@ -271,6 +271,9 @@ func TestCloseRemovesTheSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !HasServed(path) {
+		t.Error("missing private directory while serving")
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}

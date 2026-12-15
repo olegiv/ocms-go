@@ -559,13 +559,16 @@ func (a *App) expireSnapshots(sites []Site) error {
 			}
 			snapshots = append(snapshots, info)
 		}
+		if len(snapshots) <= keepReleases {
+			continue
+		}
 		sort.Slice(snapshots, func(i, j int) bool {
 			if !snapshots[i].ModTime().Equal(snapshots[j].ModTime()) {
 				return snapshots[i].ModTime().Before(snapshots[j].ModTime())
 			}
 			return snapshots[i].Name() < snapshots[j].Name()
 		})
-		for _, old := range snapshots[:max(0, len(snapshots)-keepReleases)] {
+		for _, old := range snapshots[:len(snapshots)-keepReleases] {
 			errs = append(errs, os.Remove(filepath.Join(a.snapshotDir(site), old.Name())))
 		}
 	}

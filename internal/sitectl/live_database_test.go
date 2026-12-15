@@ -158,7 +158,11 @@ type heldUntilCopied struct {
 
 func (h *heldUntilCopied) Close() error {
 	info, err := os.Stat(h.dst)
-	h.copied = err == nil && info.Size() > 0
+	if err != nil {
+		h.copied = false
+	} else {
+		h.copied = info.Size() > 0
+	}
 	start, err := dbfile.Lock(h.db, false) // the site starting
 	h.startDenied = errors.Is(err, syscall.EWOULDBLOCK)
 	if err == nil {

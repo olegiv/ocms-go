@@ -110,13 +110,18 @@ func (a *App) Pick(ids []string, all bool) ([]Site, error) {
 	return picked, nil
 }
 
-// Site returns one site.
+// Site returns one site: the first registry entry with that ID.
 func (a *App) Site(id string) (Site, error) {
-	sites, err := a.Pick([]string{id}, false)
+	sites, _, err := a.readRegistry()
 	if err != nil {
 		return Site{}, err
 	}
-	return sites[0], nil
+	for _, site := range sites {
+		if site.ID == id {
+			return site, nil
+		}
+	}
+	return Site{}, fmt.Errorf("site %q is not in %s", id, a.registry())
 }
 
 // rewriteRegistry replaces the registry with its lines passed through keep,
