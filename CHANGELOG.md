@@ -7,34 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-16 - Header and Footer Scripts, plus safer HTML caching
+
+### Upgrade notes
+
+- If a proxy or CDN caches HTML, configure it to honor `Cache-Control: no-store`.
+  After upgrading all instances, [purge cached HTML once](https://github.com/olegiv/ocms-go/blob/v0.36.0/docs/reverse-proxy.md#html-and-cdn-caching)
+  at every layer, including language and query variants. Keep static asset caching enabled.
+
 ### Added
 
-- **[Header and Footer Scripts](docs/snippets-module.md)** lets administrators
-  manage site-wide and per-translation HTML, scripts and styles for Pages and
-  Posts. The module starts disabled and requires the current password to enable.
-  A separate draft preview runs trusted snippets. Ordinary previews stay
-  isolated. Custom HTML layouts can opt in with `{{.EnableSnippets}}`. Site and
-  page snippets share a per-response stylesheet policy limit of 16 origins
-  and 2,048 bytes. Page edits can still save with unchanged snippets when a
-  later site edit exhausts that budget. Includes ready-to-paste examples for
-  code highlighting and an article table of contents.
-  [#207](https://github.com/olegiv/ocms-go/issues/207)
+- **[Header and Footer Scripts](https://github.com/olegiv/ocms-go/blob/v0.36.0/docs/snippets-module.md)**
+  lets administrators add trusted HTML, JavaScript and CSS site-wide or to one
+  translation of a Page or Post. The module is off by default. Enabling it
+  requires your current administrator password. Once enabled, any signed-in
+  administrator can edit the code. [#207](https://github.com/olegiv/ocms-go/issues/207)
+- **Preview with snippets** runs saved code on a draft. Ordinary previews omit
+  snippets. Custom layouts can opt in with `{{.EnableSnippets}}`. The
+  [examples](https://github.com/olegiv/ocms-go/tree/v0.36.0/docs/examples/snippets)
+  cover syntax highlighting and an article table of contents.
 
-### Fixed
+### Security
 
-- Page-form validation, recovery and conflict responses link ordinary Preview
-  to the saved revision. Preview with snippets resolves relative URLs against
-  the public page, including its language prefix. In-page `#anchor` links
-  navigate to the public page at that anchor.
-- Public responses omit page snippets after an unpublish. Snippet fields
-  containing NUL bytes are rejected on save and skipped if already stored.
-  The Event Log records permission refusals and site saves blocked by module
-  deactivation without exposing snippet text.
-  [#207](https://github.com/olegiv/ocms-go/issues/207)
-- All public theme HTML and the API reference page (`/api/v2/docs`) now send
-  `Cache-Control: no-store` to prevent stale pages and CSP nonce reuse. If your proxy or CDN cached HTML,
-  [purge those copies once after upgrading](docs/reverse-proxy.md#html-and-cdn-caching).
-  [#247](https://github.com/olegiv/ocms-go/issues/247)
+- Public theme HTML, including error pages, and the API reference at
+  `/api/v2/docs` now send `Cache-Control: no-store` to prevent stale pages
+  and CSP nonce reuse. Internal caches remain in use. Regression tests
+  check the headers and nonce freshness. [#247](https://github.com/olegiv/ocms-go/issues/247)
+- The Event Log records snippet changes and denied edits without storing
+  the code. `ocmsctl` removes site and page snippets from production database
+  copies pulled into development. [#248](https://github.com/olegiv/ocms-go/pull/248)
+
+### Development
+
+- Both Fly.io staging profiles now run without hCaptcha keys. Production
+  defaults are unchanged. [#248](https://github.com/olegiv/ocms-go/pull/248)
+- Resolved 41 NilAway diagnostics in Go code and tests while keeping the
+  same analysis coverage. [#249](https://github.com/olegiv/ocms-go/issues/249)
+
+### Thanks
+
+Thanks to [@c-nv-s](https://github.com/c-nv-s) for proposing site-wide and
+per-page scripts in [#207](https://github.com/olegiv/ocms-go/issues/207)
+and [pointing us to HTMX’s `hx-csp` extension](https://github.com/olegiv/ocms-go/issues/207#issuecomment-6785681637).
 
 ## [0.35.0] - 2026-12-14 - Refreshed Fly.io demo and admin walkthrough
 
@@ -2447,7 +2461,8 @@ structural dependency.
 - **Import/Export**: JSON/ZIP with conflict resolution
 - **Caching**: In-memory + Redis support
 
-[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.36.0...HEAD
+[0.36.0]: https://github.com/olegiv/ocms-go/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/olegiv/ocms-go/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/olegiv/ocms-go/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/olegiv/ocms-go/compare/v0.32.0...v0.33.0
