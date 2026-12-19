@@ -86,7 +86,7 @@ func TestRunHonorsDatabaseReplacementLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = lock.Close() }()
-	if err := run(nil); !errors.Is(err, syscall.EWOULDBLOCK) {
+	if err := run(false, nil); !errors.Is(err, syscall.EWOULDBLOCK) {
 		t.Fatalf("startup with a database replacement in progress: %v", err)
 	}
 	if _, err := os.Stat("local.db"); !errors.Is(err, os.ErrNotExist) {

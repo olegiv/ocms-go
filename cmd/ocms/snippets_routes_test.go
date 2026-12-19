@@ -223,7 +223,7 @@ func TestProductionSnippetNotFoundIsolation(t *testing.T) {
 		}
 		return nil
 	}
-	if err = run(inspect); err != nil {
+	if err = run(false, inspect); err != nil {
 		t.Fatal(err)
 	}
 }
