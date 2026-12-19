@@ -295,7 +295,7 @@ func TestPageHTMLKeepsTableBorderAttribute(t *testing.T) {
 }
 
 // TestSanitizePageHTMLKeepsEditorFormatting replays markup captured from the
-// admin editor (TinyMCE 8.10, issue #202) through the page sanitizer: every
+// admin editor (issue #202) through the page sanitizer: every
 // format must come back with only the trailing semicolons dropped (and
 // rel="noopener" added to links opening a new tab), and a second pass must not change
 // it again. The drift tests compare the rule list with itself; only replayed
@@ -325,8 +325,7 @@ func TestEditorOutputNeverReportsRemovals(t *testing.T) {
 	}
 }
 
-// editorReplayCases is markup captured from the admin editor (TinyMCE 8.10)
-// with the policy's expected output.
+// editorReplayCases is markup captured from TinyMCE with the policy's expected output.
 var editorReplayCases = []struct{ name, editor, want string }{
 	{"align center", `<p style="text-align: center;">Centered</p>`, `<p style="text-align: center">Centered</p>`},
 	{"align right", `<p style="text-align: right;">Right</p>`, `<p style="text-align: right">Right</p>`},
@@ -351,6 +350,16 @@ var editorReplayCases = []struct{ name, editor, want string }{
 		"underline applied around superscript",
 		`<p><span style="text-decoration: underline;">Outer </span><sup><span style="text-decoration: underline;"><span style="color: #e03e2d; text-decoration: underline;">Colour</span></span></sup><span style="text-decoration: underline;"> end</span></p>`,
 		`<p><span style="text-decoration: underline">Outer </span><sup><span style="text-decoration: underline"><span style="color: #e03e2d; text-decoration: underline">Colour</span></span></sup><span style="text-decoration: underline"> end</span></p>`,
+	},
+	{
+		"underline subscript inside code",
+		`<p><code>formula <sub><span style="text-decoration: underline;">2</span></sub> end</code></p>`,
+		`<p><code>formula <sub><span style="text-decoration: underline">2</span></sub> end</code></p>`,
+	},
+	{
+		"remove strikethrough from superscript inside code",
+		`<p><code>formula <sup>2</sup> end</code></p>`,
+		`<p><code>formula <sup>2</sup> end</code></p>`,
 	},
 	{"strikethrough", `<p><s>Struck</s></p>`, `<p><s>Struck</s></p>`},
 	{"font size", `<p><span style="font-size: 18pt;">Sized</span></p>`, `<p><span style="font-size: 18pt">Sized</span></p>`},
