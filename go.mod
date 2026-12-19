@@ -8,7 +8,7 @@ ignore ./output
 require (
 	filippo.io/csrf v0.2.1
 	github.com/HugoSmits86/nativewebp v1.3.0
-	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.2
+	github.com/JohannesKaufmann/html-to-markdown/v2 v2.5.3
 	github.com/Oudwins/tailwind-merge-go v0.2.3
 	github.com/a-h/templ v0.3.1118
 	github.com/alexedwards/scs/sqlite3store v0.0.0-20261119174900-ed2e92329119
