@@ -30,8 +30,8 @@ func TestSnippetBrowser(t *testing.T) {
 	const head = `<meta name="htmx-config" content='extensions:"hx-csp",safeEval:true'>
 <script nonce="replace-me">window.siteProbe = "site"</script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="anonymous" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H">
-<script src="https://cdn.jsdelivr.net/npm/htmx.org@4.0.1/dist/htmx.min.js" crossorigin="anonymous" integrity="sha384-Qp9rdC8H7EqOoX+nR0P3RPG2Noji+qdwJlGpfzwQJsfOpp3sGwIdSP9xO3+UlEhn"></script>
-<script src="https://cdn.jsdelivr.net/npm/htmx.org@4.0.1/dist/ext/hx-csp.min.js" crossorigin="anonymous" integrity="sha384-l1UlMMjlxqJ9heYFHycJZCe5JK5ercIbf4mufiyK4B5B/8Hk3xk05wPOiWNv2OUX"></script>`
+<script src="https://cdn.jsdelivr.net/npm/htmx.org@4.0.2/dist/htmx.min.js" crossorigin="anonymous" integrity="sha384-6NzMyCdh08UZ4b4M17SJJKQLdDijx4z2IqqKLKD0Q/PzCFQLpFuk3konY0WgqbTy"></script>
+<script src="https://cdn.jsdelivr.net/npm/htmx.org@4.0.2/dist/ext/hx-csp.min.js" crossorigin="anonymous" integrity="sha384-l1UlMMjlxqJ9heYFHycJZCe5JK5ercIbf4mufiyK4B5B/8Hk3xk05wPOiWNv2OUX"></script>`
 	const footer = `<div class="leaflet-container" id="css-probe"></div><button id="probe" hx-on:click="document.body.dataset.tested='yes'">Check HTMX</button>`
 	_, err = f.db.Exec(`INSERT INTO page_snippets(page_id,head,footer,version) SELECT id,'<script>window.siteProbe += "-page"</script>','',1 FROM pages`)
 	if err != nil {

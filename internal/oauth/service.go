@@ -366,7 +366,9 @@ func (s *Service) engine(ts *tokenStore, client registeredClient) (*manage.Manag
 	m := manage.NewDefaultManager()
 	m.SetAuthorizeCodeExp(time.Minute)
 	m.SetAuthorizeCodeTokenCfg(&manage.Config{AccessTokenExp: s.options.AccessTTL, RefreshTokenExp: s.options.RefreshTTL, IsGenerateRefresh: true})
-	m.SetRefreshTokenCfg(&manage.RefreshingConfig{IsGenerateRefresh: true, IsRemoveRefreshing: true})
+	// The store consumes the old refresh token in the same transaction that
+	// charges the rotation budget and writes the replacement credentials.
+	m.SetRefreshTokenCfg(&manage.RefreshingConfig{IsGenerateRefresh: true})
 	m.MapAuthorizeGenerate(authorizeGenerator{})
 	m.MapAccessGenerate(accessGenerator{})
 	m.MapTokenStorage(ts)
