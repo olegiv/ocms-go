@@ -6,6 +6,7 @@ package middleware
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -68,6 +69,17 @@ func TestSecurityHeaders(t *testing.T) {
 			}
 			if tt.wantCSP && !strings.Contains(csp, "nonce-") {
 				t.Error("CSP should contain nonce in script-src")
+			}
+
+			// The policy comes from a map, so directive order can vary.
+			policy := strings.Split(rec.Header().Get("Permissions-Policy"), ", ")
+			slices.Sort(policy)
+			wantPolicy := []string{
+				"accelerometer=()", "camera=()", "geolocation=()", "gyroscope=()",
+				"magnetometer=()", "microphone=()", "payment=()", "usb=()",
+			}
+			if !slices.Equal(policy, wantPolicy) {
+				t.Errorf("Permissions-Policy = %v, want %v", policy, wantPolicy)
 			}
 
 			// Check X-Frame-Options header

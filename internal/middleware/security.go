@@ -139,16 +139,14 @@ func DefaultSecurityHeadersConfig(isDev bool) SecurityHeadersConfig {
 
 	// Default permissions policy - restrict sensitive features
 	cfg.PermissionsPolicy = buildPermissionsPolicy(map[string]string{
-		"accelerometer":   "()",
-		"camera":          "()",
-		"geolocation":     "()",
-		"gyroscope":       "()",
-		"magnetometer":    "()",
-		"microphone":      "()",
-		"payment":         "()",
-		"usb":             "()",
-		"interest-cohort": "()", // Block FLoC
-		"browsing-topics": "()", // Block Topics API
+		"accelerometer": "()",
+		"camera":        "()",
+		"geolocation":   "()",
+		"gyroscope":     "()",
+		"magnetometer":  "()",
+		"microphone":    "()",
+		"payment":       "()",
+		"usb":           "()",
 	})
 
 	return cfg
