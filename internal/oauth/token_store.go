@@ -36,7 +36,6 @@ type tokenStore struct {
 	verifier    string
 	redirectURI string
 	refresh     *store.OauthToken
-	rotated     bool
 	// reused marks a spent credential presented again; reuseEvent names it in
 	// the audit event Token writes once the revocation is committed.
 	reused     bool
@@ -65,7 +64,6 @@ func (t *tokenStore) Create(ctx context.Context, info lib.TokenInfo) error {
 		if n != 1 {
 			return liberrors.ErrInvalidRefreshToken
 		}
-		t.rotated = true
 	}
 	expiry := min(now+int64(t.s.options.AccessTTL/time.Second), t.grant.ExpiresAt)
 	info.SetAccessExpiresIn(time.Duration(expiry-now) * time.Second)
@@ -234,10 +232,7 @@ func (t *tokenStore) GetByRefresh(ctx context.Context, raw string) (lib.TokenInf
 	return info, nil
 }
 
-func (t *tokenStore) RemoveByRefresh(_ context.Context, raw string) error {
-	if t.rotated && t.refresh != nil && tokenHash(raw) == t.refresh.RefreshHash {
-		return nil
-	}
+func (t *tokenStore) RemoveByRefresh(context.Context, string) error {
 	return liberrors.ErrInvalidRefreshToken
 }
 
