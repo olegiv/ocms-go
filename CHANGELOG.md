@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-19 - Local startup URLs and browser launch
+
+### Upgrade notes
+
+- Upgrading from v0.36.0 requires no new database migrations or environment
+  variables.
+- For **custom themes**, update any integrity hashes pinned to the previous
+  versions of bundled JavaScript libraries, particularly Alpine.js. Use the
+  updated starter theme as a reference.
+  [#254](https://github.com/olegiv/ocms-go/pull/254)
+
+### Added
+
+- **Local startup URLs.** Once the development server starts listening,
+  `ocms serve` displays the website and admin URLs in the terminal, together
+  with the Ctrl+C shortcut to stop the server. Both URLs use the actual
+  listening port, including overrides such as `OCMS_SERVER_PORT=8081`.
+  [#251](https://github.com/olegiv/ocms-go/pull/251)
+- **Open your site automatically.** Run `ocms serve --open` to request both
+  pages in your default browser. Your browser determines whether they open
+  in separate tabs or windows. Plain `ocms serve` continues to start without
+  launching a browser.
+
+```bash
+./ocms init my-site
+cd my-site
+../ocms serve --open
+```
+
+The startup banner and automatic browser launch are limited to development
+servers listening on loopback addresses. If a browser cannot be launched,
+including on headless Linux, the server keeps running.
+
+### Fixed
+
+- **Chromium console warnings.** Removed the obsolete `interest-cohort` and
+  `browsing-topics` directives from the default Permissions-Policy header in
+  development and production. All eight remaining restrictions are preserved.
+  Custom policies remain unchanged.
+  [#253](https://github.com/olegiv/ocms-go/pull/253)
+
+### Changed
+
+- **OAuth compatibility.** Preserved transactional refresh-token rotation
+  with go-oauth2 4.6.1, including replay detection and retry handling after
+  storage failures. [#254](https://github.com/olegiv/ocms-go/pull/254)
+- **Frontend dependencies.** Updated HTMX to 4.0.2, Alpine.js and its plugins
+  to 3.17.6, TinyMCE to 8.12.0 and Swagger UI to 5.36.0. Refreshed script
+  integrity hashes across the admin interface, bundled themes and API
+  documentation.
+- **Go dependencies and build tooling.** Updated 17 Go modules, including
+  html-to-markdown 2.5.3 and Goldmark 1.8.8, alongside Sass 2.2.0 and
+  Playwright 1.66.1. [#252](https://github.com/olegiv/ocms-go/issues/252),
+  [#254](https://github.com/olegiv/ocms-go/pull/254)
+
 ## [0.36.0] - 2026-12-16 - Header and Footer Scripts, plus safer HTML caching
 
 ### Upgrade notes
@@ -2461,7 +2516,8 @@ structural dependency.
 - **Import/Export**: JSON/ZIP with conflict resolution
 - **Caching**: In-memory + Redis support
 
-[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.36.0...HEAD
+[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.37.0...HEAD
+[0.37.0]: https://github.com/olegiv/ocms-go/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/olegiv/ocms-go/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/olegiv/ocms-go/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/olegiv/ocms-go/compare/v0.33.0...v0.34.0
