@@ -167,7 +167,7 @@ func TestProductionOAuthRoutesStayGated(t *testing.T) {
 		}
 		return nil
 	}
-	if err := run(inspect); err != nil {
+	if err := run(false, inspect); err != nil {
 		t.Fatal(err)
 	}
 	if checked == 0 {
@@ -209,7 +209,7 @@ func TestProductionDCRInitialAccessToken(t *testing.T) {
 	if _, err := store.New(db).UpsertModule(t.Context(), store.UpsertModuleParams{Name: "mcp", IsActive: true}); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(func(router chi.Router) error {
+	if err := run(false, func(router chi.Router) error {
 		for _, tc := range []struct {
 			header string
 			status int

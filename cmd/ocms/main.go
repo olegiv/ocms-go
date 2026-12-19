@@ -329,6 +329,7 @@ func main() {
 	// Parse CLI flags
 	showVersion := flag.Bool("version", false, "Show version information")
 	flag.BoolVar(showVersion, "v", false, "Show version information (shorthand)")
+	openBrowser := flag.Bool("open", false, "Open the website and admin URLs in a browser (local development only)")
 	showHelp := flag.Bool("help", false, "Show help information")
 	flag.BoolVar(showHelp, "h", false, "Show help information (shorthand)")
 
@@ -393,7 +394,7 @@ func main() {
 		os.Exit(0)
 	}
 
-	if err := run(nil); err != nil {
+	if err := run(*openBrowser, nil); err != nil {
 		var logged loggedRunError
 		if !errors.As(err, &logged) {
 			slog.Error("application exited with error", "error", err)
@@ -1801,7 +1802,7 @@ func seedDemoInformer(cfg *config.Config, db *sql.DB, registry *module.Registry,
 	}
 }
 
-func run(inspectRouter func(chi.Router) error) (runErr error) {
+func run(openBrowser bool, inspectRouter func(chi.Router) error) (runErr error) {
 	if err := loadEnvFile(); err != nil {
 		return err
 	}
@@ -2824,6 +2825,7 @@ func run(inspectRouter func(chi.Router) error) (runErr error) {
 		drain:    handlerDrainTimeout,
 		inflight: &inflight,
 	}, func() {
+		showLocalSite(os.Stderr, listener.Addr(), cfg.ServerHost, cfg.IsDevelopment(), openBrowser, openLocalPage)
 		recordServerEvent(eventService, "Server started", map[string]any{
 			"addr":    cfg.ServerAddr(),
 			"env":     cfg.Env,

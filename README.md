@@ -250,6 +250,12 @@ cd my-site
 `custom/` directories.
 The development scaffold seeds a default password, so `init -host` accepts
 only loopback addresses or `localhost`.
+On a local development site, the terminal shows both the website and admin
+URLs once the server is listening. Use `../ocms serve --open` to open both
+in your default browser. The URLs use the actual port, including an override
+such as `OCMS_SERVER_PORT=8081` in `my-site/.env`. If no desktop browser is
+available, the server keeps running. Press Ctrl+C to stop it.
+
 `ocms serve` starts the server, reading `./.env` from the current directory.
 Running `ocms` with no command is equivalent to `ocms serve`. When
 `OCMS_ENV` is unset or empty after loading the environment file, the server
