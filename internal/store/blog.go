@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// RecentPostsLimit is the number of articles in the Recent Posts sidebar.
+const RecentPostsLimit = 5
+
 // BlogPage contains the articles and sidebar from the same SQLite snapshot.
 type BlogPage struct {
 	Posts  []Page
@@ -39,8 +42,20 @@ func ReadBlogPage(ctx context.Context, db *sql.DB, language string, asOf time.Ti
 	return result, nil
 }
 
+func blogCutoff(asOf time.Time) string {
+	return asOf.UTC().Format("2006-01-02 15:04:05.999999999")
+}
+
+// ListRecentBlogPosts uses the blog's eligibility and order without counting the archive.
+// An empty language selects posts in all languages.
+func (q *Queries) ListRecentBlogPosts(ctx context.Context, language string, asOf time.Time, limit int64) ([]Page, error) {
+	return q.ListBlogPosts(ctx, ListBlogPostsParams{
+		LanguageCode: language, AsOf: blogCutoff(asOf), ResultLimit: limit,
+	})
+}
+
 func (q *Queries) blogPage(ctx context.Context, language string, asOf time.Time, page, size int64) (BlogPage, error) {
-	cutoff := asOf.UTC().Format("2006-01-02 15:04:05.999999999")
+	cutoff := blogCutoff(asOf)
 	total, err := q.CountBlogPosts(ctx, CountBlogPostsParams{LanguageCode: language, AsOf: cutoff})
 	if err != nil {
 		return BlogPage{}, err
@@ -62,11 +77,10 @@ func (q *Queries) blogPage(ctx context.Context, language string, asOf time.Time,
 			return BlogPage{}, err
 		}
 	}
-	const recentLimit = 5
-	if page == 1 && size >= recentLimit {
-		result.Recent = result.Posts[:min(len(result.Posts), recentLimit)]
+	if page == 1 && size >= RecentPostsLimit {
+		result.Recent = result.Posts[:min(len(result.Posts), RecentPostsLimit)]
 	} else {
-		result.Recent, err = list(recentLimit, 0)
+		result.Recent, err = list(RecentPostsLimit, 0)
 		if err != nil {
 			return BlogPage{}, err
 		}
