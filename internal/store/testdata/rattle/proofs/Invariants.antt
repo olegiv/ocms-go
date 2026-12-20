@@ -1,0 +1,132 @@
+-- Loop invariants. Every loop in the crate is a `for` over a slice, so no measure is given.
+-- Each goal is left to the default tactic of proofs/Lib.antt.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.feed.crate.given use
+    candidate-dated_pass-given, candidate-emit-given, candidate-has_rank-given,
+    candidate-id_bit_pass-given, candidate-id_sign_pass-given, candidate-join-given,
+    candidate-locate-given, candidate-nanos_bit_pass-given, candidate-normalise-given,
+    candidate-ordered-given, candidate-reaches-given, candidate-seconds_bit_pass-given,
+    candidate-seconds_sign_pass-given
+from Rattle.feed.specs use claims, hits, rank
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use ℤ
+from native.List use get_elem?, length
+from std.Bool use false, true
+from std.List use []
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- The keys copied so far and the keys still to come add up to the input.
+abbrev pub candidate-normalise {𝓁} : candidate-normalise-given {𝓁, _}
+candidate-normalise = record {
+  loop-raw = λ now. length now.copy + length now.raw-iterator ≡ length now.keys.now;
+}
+
+abbrev pub candidate-join {𝓁} : candidate-join-given {𝓁, _}
+candidate-join = record {
+  loop-early = λ now. length now.joined + length now.early-iterator ≡ length now.front.now;
+  loop-late = λ now. length now.joined + length now.late-iterator ≡ length now.front.now + length now.back.now;
+}
+
+-- In every pass, the two buffers and the keys still to come add up to the input.
+-- This holds whichever way the test of the pass goes.
+abbrev pub candidate-id_bit_pass {𝓁} : candidate-id_bit_pass-given {𝓁, _}
+candidate-id_bit_pass = record {
+  loop-item = λ now. length now.highs + length now.lows + length now.item-iterator ≡ length now.items.now;
+}
+
+abbrev pub candidate-id_sign_pass {𝓁} : candidate-id_sign_pass-given {𝓁, _}
+candidate-id_sign_pass = record {
+  loop-item = λ now. length now.highs + length now.lows + length now.item-iterator ≡ length now.items.now;
+}
+
+abbrev pub candidate-nanos_bit_pass {𝓁} : candidate-nanos_bit_pass-given {𝓁, _}
+candidate-nanos_bit_pass = record {
+  loop-item = λ now. length now.highs + length now.lows + length now.item-iterator ≡ length now.items.now;
+}
+
+abbrev pub candidate-seconds_bit_pass {𝓁} : candidate-seconds_bit_pass-given {𝓁, _}
+candidate-seconds_bit_pass = record {
+  loop-item = λ now. length now.highs + length now.lows + length now.item-iterator ≡ length now.items.now;
+}
+
+abbrev pub candidate-seconds_sign_pass {𝓁} : candidate-seconds_sign_pass-given {𝓁, _}
+candidate-seconds_sign_pass = record {
+  loop-item = λ now. length now.highs + length now.lows + length now.item-iterator ≡ length now.items.now;
+}
+
+abbrev pub candidate-dated_pass {𝓁} : candidate-dated_pass-given {𝓁, _}
+candidate-dated_pass = record {
+  loop-item = λ now. length now.highs + length now.lows + length now.item-iterator ≡ length now.items.now;
+}
+
+-- Every pass keeps the number of keys.
+abbrev pub candidate-ordered {𝓁} : candidate-ordered-given {𝓁, _}
+candidate-ordered = record {
+  loop-id_mask = λ now. length now.current ≡ length now.keys.now;
+  loop-nano_mask = λ now. length now.current ≡ length now.keys.now;
+  loop-second_mask = λ now. length now.current ≡ length now.keys.now;
+}
+
+-- `ahead` counts down from `start` over the keys seen. The first part holds throughout.
+-- Until a key is found at rank `start` it is an equation, by the last part.
+abbrev pub candidate-reaches {𝓁} : candidate-reaches-given {𝓁, _}
+candidate-reaches = record {
+  loop-seen = λ now.
+      (now.start + length now.seen-iterator ≤ now.ahead + length now.keys.now)
+      × (now.found ≡ true → now.start < length now.keys.now)
+      × (now.found ≡ false → now.ahead + length now.keys.now ≤ now.start + length now.seen-iterator);
+}
+
+-- While no excess is seen, the two counters and the preceding keys seen add up to the target.
+-- Once an excess is seen, the preceding keys seen are more than the target.
+abbrev pub candidate-has_rank {𝓁} : candidate-has_rank-given {𝓁, _}
+candidate-has_rank = record {
+  loop-other = λ now.
+      (now.over ≡ false →
+          now.short + now.spare + rank now.all.now now.x
+            ≡ now.first + now.second + rank now.other-iterator now.x)
+      × (now.over ≡ true →
+          now.first + now.second + rank now.other-iterator now.x < rank now.all.now now.x);
+}
+
+-- 1. A claim about the keys still to come is a claim about all keys.
+-- 2. An answer, once found, is the id of a key with the wanted rank.
+-- 3. In the second scan, as long as nothing is found, no key seen has the wanted rank.
+abbrev pub candidate-locate {𝓁} : candidate-locate-given {𝓁, _}
+candidate-locate = record {
+  loop-guess = λ now.
+      ((id : ℤ) → claims now.keys.now now.guess-iterator (now.first + now.second) id ≡ true
+          → claims now.keys.now now.keys.now (now.first + now.second) id ≡ true)
+      × (now.found ≡ true → claims now.keys.now now.keys.now (now.first + now.second) now.answer ≡ true);
+  loop-cand = λ now.
+      ((id : ℤ) → claims now.keys.now now.cand-iterator (now.first + now.second) id ≡ true
+          → claims now.keys.now now.keys.now (now.first + now.second) id ≡ true)
+      × (now.found ≡ true → claims now.keys.now now.keys.now (now.first + now.second) now.answer ≡ true)
+      × (now.found ≡ false →
+          hits now.keys.now now.cand-iterator (now.first + now.second)
+            ≡ hits now.keys.now now.keys.now (now.first + now.second));
+}
+
+-- 1. The ids emitted and the slots still free add up to the page size.
+-- 2. Every id emitted so far is the id of a key with the rank of its slot, if a key has that rank.
+-- 3. While keys are still being skipped, nothing is emitted and `skip` is what is left of `start`.
+-- 4. After that, the keys seen are `start` skipped, those emitted and, once the page is full,
+--    those passed over.
+abbrev pub candidate-emit {𝓁} : candidate-emit-given {𝓁, _}
+candidate-emit = record {
+  loop-item = λ now.
+      (length now.out + now.left ≡ now.k)
+      × ((j : ℕ) (id : ℤ) → get_elem? now.out j ≡ some id
+          → 0 < hits now.keys.now now.keys.now (now.start + j)
+          → claims now.keys.now now.keys.now (now.start + j) id ≡ true)
+      × (0 < now.skip →
+          (length now.out ≡ 0)
+          × (now.skip + length now.sorted.now ≡ now.start + length now.item-iterator))
+      × (now.skip ≡ 0 →
+          (length now.out + now.start + length now.item-iterator ≤ length now.sorted.now)
+          × (0 < now.left → length now.out + now.start + length now.item-iterator ≡ length now.sorted.now));
+}

@@ -1,0 +1,416 @@
+// Opossum CMS paginator core: one page of article IDs from a snapshot of eligible keys.
+//
+// Algorithm: a stable binary LSD radix sort over the R1 key proposes, for each slot of the page,
+// the id of the key with that rank. Each proposal is then checked against the definition of rank
+// (`has_rank` counts the keys that precede it). A proposal that fails the check is replaced by a
+// scan of all keys, so the checked contract of `page` does not depend on the sort being right.
+// Every loop is a `for` over a slice. The only operators that carry an overflow obligation
+// are guarded decrements, `k - left` and one guarded `p - 1`.
+//
+// R1 order (first to last): dated before undated, later seconds, later nanoseconds, larger id.
+// The passes run from the least significant part of that order to the most significant:
+// id bits 0..62, id sign, nanosecond bits 0..31, seconds bits 0..62, seconds sign, dated flag.
+// Each pass is stable, so earlier passes break the ties of later ones.
+//
+// A pass scans its input once. Keys that pass the test go to `highs`, the others to `lows`,
+// both in input order, and the result is `highs` followed by `lows`. Writing the pass this way
+// lets the checker see that it keeps the number of keys whatever the test is.
+
+use crate::Key;
+
+ghost { from native.List use get_elem? };
+
+// Single-bit masks for bits 0..62 of an i64, lowest first. The sign bit has its own pass.
+const WORD_MASKS: [i64; 63] = [
+    0x1, 0x2, 0x4, 0x8,
+    0x10, 0x20, 0x40, 0x80,
+    0x100, 0x200, 0x400, 0x800,
+    0x1000, 0x2000, 0x4000, 0x8000,
+    0x10000, 0x20000, 0x40000, 0x80000,
+    0x100000, 0x200000, 0x400000, 0x800000,
+    0x1000000, 0x2000000, 0x4000000, 0x8000000,
+    0x10000000, 0x20000000, 0x40000000, 0x80000000,
+    0x100000000, 0x200000000, 0x400000000, 0x800000000,
+    0x1000000000, 0x2000000000, 0x4000000000, 0x8000000000,
+    0x10000000000, 0x20000000000, 0x40000000000, 0x80000000000,
+    0x100000000000, 0x200000000000, 0x400000000000, 0x800000000000,
+    0x1000000000000, 0x2000000000000, 0x4000000000000, 0x8000000000000,
+    0x10000000000000, 0x20000000000000, 0x40000000000000, 0x80000000000000,
+    0x100000000000000, 0x200000000000000, 0x400000000000000, 0x800000000000000,
+    0x1000000000000000, 0x2000000000000000, 0x4000000000000000,
+];
+
+// Single-bit masks for all 32 bits of a u32, lowest first.
+const NANO_MASKS: [u32; 32] = [
+    0x1, 0x2, 0x4, 0x8,
+    0x10, 0x20, 0x40, 0x80,
+    0x100, 0x200, 0x400, 0x800,
+    0x1000, 0x2000, 0x4000, 0x8000,
+    0x10000, 0x20000, 0x40000, 0x80000,
+    0x100000, 0x200000, 0x400000, 0x800000,
+    0x1000000, 0x2000000, 0x4000000, 0x8000000,
+    0x10000000, 0x20000000, 0x40000000, 0x80000000,
+];
+
+/// Copies the keys, zeroing the time fields of undated keys so that they carry no meaning.
+#[total]
+fn normalise(keys: &[Key]) -> Vec<Key>
+    ensures { length result ≡ length keys.now }
+{
+    let mut copy = Vec::new();
+    for &raw in keys {
+        if raw.dated {
+            copy.push(raw);
+        } else {
+            copy.push(Key { id: raw.id, dated: false, seconds: 0, nanos: 0 });
+        }
+    }
+    copy
+}
+
+/// `front` followed by `back`.
+#[total]
+fn join(front: &[Key], back: &[Key]) -> Vec<Key>
+    ensures { length result ≡ length front.now + length back.now }
+{
+    let mut joined = Vec::new();
+    for &early in front {
+        joined.push(early);
+    }
+    for &late in back {
+        joined.push(late);
+    }
+    joined
+}
+
+/// Stable pass: keys whose id has the masked bit set come first.
+#[total]
+fn id_bit_pass(items: &[Key], mask: i64) -> Vec<Key>
+    ensures { length result ≡ length items.now }
+{
+    let mut highs = Vec::new();
+    let mut lows = Vec::new();
+    for &item in items {
+        if (item.id & mask) != 0 {
+            highs.push(item);
+        } else {
+            lows.push(item);
+        }
+    }
+    join(&highs, &lows)
+}
+
+/// Stable pass: keys with a non-negative id come first.
+#[total]
+fn id_sign_pass(items: &[Key]) -> Vec<Key>
+    ensures { length result ≡ length items.now }
+{
+    let mut highs = Vec::new();
+    let mut lows = Vec::new();
+    for &item in items {
+        if item.id >= 0 {
+            highs.push(item);
+        } else {
+            lows.push(item);
+        }
+    }
+    join(&highs, &lows)
+}
+
+/// Stable pass: keys whose nanoseconds have the masked bit set come first.
+#[total]
+fn nanos_bit_pass(items: &[Key], mask: u32) -> Vec<Key>
+    ensures { length result ≡ length items.now }
+{
+    let mut highs = Vec::new();
+    let mut lows = Vec::new();
+    for &item in items {
+        if (item.nanos & mask) != 0 {
+            highs.push(item);
+        } else {
+            lows.push(item);
+        }
+    }
+    join(&highs, &lows)
+}
+
+/// Stable pass: keys whose seconds have the masked bit set come first.
+#[total]
+fn seconds_bit_pass(items: &[Key], mask: i64) -> Vec<Key>
+    ensures { length result ≡ length items.now }
+{
+    let mut highs = Vec::new();
+    let mut lows = Vec::new();
+    for &item in items {
+        if (item.seconds & mask) != 0 {
+            highs.push(item);
+        } else {
+            lows.push(item);
+        }
+    }
+    join(&highs, &lows)
+}
+
+/// Stable pass: keys with non-negative seconds come first.
+#[total]
+fn seconds_sign_pass(items: &[Key]) -> Vec<Key>
+    ensures { length result ≡ length items.now }
+{
+    let mut highs = Vec::new();
+    let mut lows = Vec::new();
+    for &item in items {
+        if item.seconds >= 0 {
+            highs.push(item);
+        } else {
+            lows.push(item);
+        }
+    }
+    join(&highs, &lows)
+}
+
+/// Stable pass: dated keys come first.
+#[total]
+fn dated_pass(items: &[Key]) -> Vec<Key>
+    ensures { length result ≡ length items.now }
+{
+    let mut highs = Vec::new();
+    let mut lows = Vec::new();
+    for &item in items {
+        if item.dated {
+            highs.push(item);
+        } else {
+            lows.push(item);
+        }
+    }
+    join(&highs, &lows)
+}
+
+/// All keys in R1 order. The checked clause only says that no key is lost or added by count.
+#[total]
+fn ordered(keys: &[Key], word_masks: &[i64], nano_masks: &[u32]) -> Vec<Key>
+    ensures { length result ≡ length keys.now }
+{
+    let mut current = normalise(keys);
+    for &id_mask in word_masks {
+        let next = id_bit_pass(&current, id_mask);
+        current = next;
+    }
+    let by_id = id_sign_pass(&current);
+    current = by_id;
+    for &nano_mask in nano_masks {
+        let next = nanos_bit_pass(&current, nano_mask);
+        current = next;
+    }
+    for &second_mask in word_masks {
+        let next = seconds_bit_pass(&current, second_mask);
+        current = next;
+    }
+    let by_seconds = seconds_sign_pass(&current);
+    dated_pass(&by_seconds)
+}
+
+/// Whether the snapshot has a key at zero-based rank `start`, that is `start < n`.
+#[total]
+fn reaches(keys: &[Key], start: u64) -> bool
+    ensures {
+        (result ≡ true → start < length keys.now)
+        × (result ≡ false → length keys.now ≤ start)
+    }
+{
+    let mut ahead = start;
+    let mut found = false;
+    for &seen in keys {
+        let _ = seen;
+        if ahead == 0 {
+            found = true;
+        } else {
+            ahead -= 1;
+        }
+    }
+    found
+}
+
+/// Whether `a` strictly precedes `b` in the order of CONTRACT.md.
+#[total]
+fn precedes(a: Key, b: Key) -> bool
+    ensures { result ≡ specs.before a b }
+{
+    if a.dated {
+        if b.dated {
+            if a.seconds > b.seconds {
+                true
+            } else if a.seconds < b.seconds {
+                false
+            } else if a.nanos > b.nanos {
+                true
+            } else if a.nanos < b.nanos {
+                false
+            } else {
+                a.id > b.id
+            }
+        } else {
+            true
+        }
+    } else if b.dated {
+        false
+    } else {
+        a.id > b.id
+    }
+}
+
+/// Whether the rank of `x` among `all` is exactly `first + second`.
+///
+/// The rank is the number of keys of `all` that strictly precede `x`. The two counters count
+/// down from `first` and `second`, so no addition can overflow.
+#[total]
+fn has_rank(all: &[Key], x: Key, first: u64, second: u64) -> bool
+    ensures {
+        (result ≡ true → specs.rank all.now x ≡ first + second)
+        × (result ≡ false → specs.rank all.now x ≢ first + second)
+    }
+{
+    let mut short = first;
+    let mut spare = second;
+    let mut over = false;
+    for &other in all {
+        if precedes(other, x) {
+            if short > 0 {
+                short -= 1;
+            } else if spare > 0 {
+                spare -= 1;
+            } else {
+                over = true;
+            }
+        }
+    }
+    if over {
+        false
+    } else if short > 0 {
+        false
+    } else if spare > 0 {
+        false
+    } else {
+        true
+    }
+}
+
+/// The id of a key of `keys` whose rank among `keys` is `first + second`, if there is one.
+///
+/// `hint` is the id that the radix sort proposes for that rank. The first scan tries only the
+/// keys with that id. The second scan tries every key, and runs its rank test only if the first
+/// scan found nothing. So the result never depends on the hint being right.
+#[total]
+fn locate(keys: &[Key], hint: i64, first: u64, second: u64) -> i64
+    ensures {
+        0 < specs.hits keys.now keys.now (first + second)
+        → specs.claims keys.now keys.now (first + second) result ≡ true
+    }
+{
+    let mut found = false;
+    let mut answer: i64 = 0;
+    for &guess in keys {
+        if found {
+        } else if guess.id == hint {
+            if has_rank(keys, guess, first, second) {
+                found = true;
+                answer = guess.id;
+            }
+        }
+    }
+    for &cand in keys {
+        if found {
+        } else if has_rank(keys, cand, first, second) {
+            found = true;
+            answer = cand.id;
+        }
+    }
+    answer
+}
+
+/// For each rank `start .. start + k` that `sorted` reaches, the id of the key of `keys` with
+/// that rank.
+///
+/// `counted` is the exact length `min(k, max(0, n - start))` with `n = length sorted`, written
+/// without `min` and `max`. `ranked` says which ids: position `j` of the result holds the id of
+/// a key of `keys` whose rank among `keys` is `start + j`, whenever such a key exists.
+/// `sorted` only supplies hints.
+#[total]
+fn emit(keys: &[Key], sorted: &[Key], start: u64, k: u64) -> Vec<i64>
+    ensures counted {
+        (length result ≤ k)
+        × (length sorted.now ≤ start → length result ≡ 0)
+        × (start + k ≤ length sorted.now → length result ≡ k)
+        × (start ≤ length sorted.now → (length sorted.now ≤ start + k → length result + start ≡ length sorted.now))
+    }
+    ensures ranked {
+        (j : ℕ) (id : ℤ) → get_elem? result j ≡ Some id
+        → 0 < specs.hits keys.now keys.now (start + j)
+        → specs.claims keys.now keys.now (start + j) id ≡ true
+    }
+{
+    let mut out = Vec::new();
+    let mut skip = start;
+    let mut left = k;
+    for &item in sorted {
+        if skip > 0 {
+            skip -= 1;
+        } else if left > 0 {
+            let id = locate(keys, item.id, start, k - left);
+            out.push(id);
+            left -= 1;
+        }
+    }
+    out
+}
+
+/// One page of ids. `p` is the one-based page and `k` the page size.
+///
+/// `exact` is the length rule of CONTRACT.md, `|Y| = min(k, max(0, n - b))` with
+/// `n = length keys` and `b = (p - 1) * k` in unbounded naturals, written without `min` and
+/// `max`. Its two premises are the claimed domain: `p` is at least 1 and `n` is at most
+/// 2^63 - 1. `k` needs no premise.
+///
+/// Outside the claimed domain (`p == 0`) the function returns an empty page.
+/// An offset `(p - 1) * k` that does not fit in a u64 is beyond any snapshot, so the page is empty.
+#[total]
+pub fn page(keys: &[Key], p: u64, k: u64) -> Vec<i64>
+    ensures bounded { length result ≤ k }
+    ensures exact {
+        1 ≤ p → (length keys.now ≤ 9223372036854775807 → (
+            (length result ≤ k)
+            × (length keys.now ≤ (p - 1) * k → length result ≡ 0)
+            × ((p - 1) * k + k ≤ length keys.now → length result ≡ k)
+            × ((p - 1) * k ≤ length keys.now → (length keys.now ≤ (p - 1) * k + k → length result + (p - 1) * k ≡ length keys.now))
+        ))
+    }
+    ensures ranked {
+        (j : ℕ) (id : ℤ) → get_elem? result j ≡ Some id
+        → 0 < specs.hits keys.now keys.now ((p - 1) * k + j)
+        → specs.claims keys.now keys.now ((p - 1) * k + j) id ≡ true
+    }
+    ensures law {
+        1 ≤ p → (length keys.now ≤ 9223372036854775807 → (specs.repeats keys.now ≡ 0 → (
+            (j : ℕ) (id : ℤ) → get_elem? result j ≡ Some id
+            → (i : ℕ) × (x : types.Key) × (get_elem? keys.now i ≡ Some x)
+                × (specs.rank keys.now x ≡ (p - 1) * k + j) × (x.id ≡ id)
+                × ((other : ℕ) (y : types.Key) → get_elem? keys.now other ≡ Some y
+                    → specs.rank keys.now y ≡ (p - 1) * k + j → other ≡ i)
+        )))
+    }
+{
+    if p == 0 {
+        Vec::new()
+    } else {
+        match (p - 1).checked_mul(k) {
+            Some(start) => {
+                if reaches(keys, start) {
+                    let sorted = ordered(keys, &WORD_MASKS, &NANO_MASKS);
+                    emit(keys, &sorted, start, k)
+                } else {
+                    Vec::new()
+                }
+            }
+            None => Vec::new(),
+        }
+    }
+}

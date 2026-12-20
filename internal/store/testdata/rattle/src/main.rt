@@ -1,0 +1,36 @@
+// Shared test driver. Receives only valid, already eligible keys.
+// argv: repetitions p k n (id dated seconds nanos)* . The final result is printed.
+mod candidate;
+
+#[derive(Clone, Copy)]
+pub struct Key {
+    pub id: i64,
+    pub dated: bool,
+    pub seconds: i64,
+    pub nanos: u32,
+}
+
+#[unconfined]
+fn main() {
+    let mut args = std::env::args();
+    let _ = args.next();
+    let repeat: u64 = args.next().unwrap().parse().unwrap();
+    let p: u64 = args.next().unwrap().parse().unwrap();
+    let k: u64 = args.next().unwrap().parse().unwrap();
+    let n: u64 = args.next().unwrap().parse().unwrap();
+    let mut keys = Vec::new();
+    for _ in 0..n {
+        let id: i64 = args.next().unwrap().parse().unwrap();
+        let flag: u8 = args.next().unwrap().parse().unwrap();
+        let seconds: i64 = args.next().unwrap().parse().unwrap();
+        let nanos: u32 = args.next().unwrap().parse().unwrap();
+        keys.push(Key { id, dated: flag == 1, seconds, nanos });
+    }
+    let mut ids = Vec::new();
+    for _ in 0..repeat {
+        ids = candidate::page(&keys, p, k);
+    }
+    for id in ids {
+        println!("{}", id);
+    }
+}
