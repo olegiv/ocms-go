@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-20 - Reliable blog pagination and database copies
+
+### Upgrade notes
+
+- Upgrading from v0.37.0 applies one reversible SQLite migration
+  automatically at startup. It adds the `idx_pages_blog` index to improve
+  blog listing queries. Back up your database before upgrading.
+- **Upgrade `ocmsctl` before `ocms`** on installations where the absolute
+  database-copy socket path exceeds 103 bytes. Both processes must be able
+  to create private temporary directories and symbolic links under `/tmp`.
+  Short paths require no changes.
+  [#258](https://github.com/olegiv/ocms-go/pull/258)
+- No new environment variables are required.
+
+### Fixed
+
+- **Blog pagination and publication timing.** Future-dated articles no
+  longer appear prematurely in blog listings, inflate page counts or
+  displace visible articles. Posts with identical publication times are
+  ordered consistently by descending article ID. Undated posts appear
+  last. Extremely large page numbers correctly return an empty result.
+  [#261](https://github.com/olegiv/ocms-go/pull/261)
+- **Recent Posts across the website.** Homepage listings and Recent Posts
+  sidebars now respect publication times, including multilingual pages,
+  category and tag archives, search pages and themes displaying article
+  sidebars. HTML and Markdown homepage listings use the same eligible
+  articles. [#263](https://github.com/olegiv/ocms-go/pull/263)
+- **Database copies with long paths.** Live SQLite copies now work on Linux
+  and macOS when the database-copy socket path exceeds the operating
+  system's address limit. The socket and working copies remain beside the
+  database. [#258](https://github.com/olegiv/ocms-go/pull/258)
+- **Error reporting.** The snippets editor preserves localized validation
+  messages for wrapped errors. Site readiness checks retain the underlying
+  error for diagnostics. [#262](https://github.com/olegiv/ocms-go/pull/262)
+
+### Changed
+
+- **Consistent blog queries.** Blog listings, article counts and Recent
+  Posts use a single publication cutoff and a consistent SQLite snapshot.
+  Indexed queries select article IDs before loading full article content,
+  improving pagination on large archives.
+  [#261](https://github.com/olegiv/ocms-go/pull/261)
+- **Rattle-based verification.** An evaluation of the Rattle programming
+  language uncovered pagination and publication-timing defects in oCMS.
+  The production implementation uses optimized SQLite queries, with
+  automated regression tests comparing their ordering against 302 recorded
+  results from a formally verified Rattle reference implementation. No
+  Rattle runtime is required.
+  [#261](https://github.com/olegiv/ocms-go/pull/261),
+  [#263](https://github.com/olegiv/ocms-go/pull/263)
+- **Code quality.** Simplified server routing and management command
+  dispatch. Resolved all 13 existing lint findings while preserving the
+  existing lint rules and complexity threshold.
+  [#262](https://github.com/olegiv/ocms-go/pull/262)
+
 ## [0.37.0] - 2026-12-19 - Local startup URLs and browser launch
 
 ### Upgrade notes
@@ -2516,7 +2571,8 @@ structural dependency.
 - **Import/Export**: JSON/ZIP with conflict resolution
 - **Caching**: In-memory + Redis support
 
-[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.38.0...HEAD
+[0.38.0]: https://github.com/olegiv/ocms-go/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/olegiv/ocms-go/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/olegiv/ocms-go/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/olegiv/ocms-go/compare/v0.34.0...v0.35.0
