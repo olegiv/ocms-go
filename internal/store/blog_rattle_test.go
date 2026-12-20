@@ -70,6 +70,17 @@ func TestBlogRattleReference(t *testing.T) {
 			if ids := blogIDs(got.Posts); got.Total != int64(len(set.Keys)) || !slices.Equal(ids, tc.IDs) {
 				t.Errorf("%s: SQLite %v of %d, Rattle %v of %d", tc.Name, ids, got.Total, tc.IDs, len(set.Keys))
 			}
+			// A first page large enough for the widget also specifies its full order.
+			if tc.Page == 1 && tc.Size >= RecentPostsLimit {
+				recent, err := q.ListRecentBlogPosts(ctx, "en", cutoff, RecentPostsLimit)
+				if err != nil {
+					t.Fatalf("%s: recent posts: %v", tc.Name, err)
+				}
+				want := tc.IDs[:min(len(tc.IDs), RecentPostsLimit)]
+				if ids := blogIDs(recent); !slices.Equal(ids, want) {
+					t.Errorf("%s: sidebar %v, Rattle %v", tc.Name, ids, want)
+				}
+			}
 			tested++
 		}
 	}

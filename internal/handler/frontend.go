@@ -663,6 +663,7 @@ func (h *FrontendHandler) markdownLabels(r *http.Request) mdneg.Labels {
 // Home handles the homepage.
 func (h *FrontendHandler) Home(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	asOf := time.Now()
 
 	// Get current language for filtering
 	var languageCode string
@@ -683,33 +684,15 @@ func (h *FrontendHandler) Home(w http.ResponseWriter, r *http.Request) {
 		SiteName: base.SiteName, SiteURL: base.SiteURL, SiteDescription: base.Site.Description,
 	})
 
-	// Get recent published posts (not pages) filtered by language
-	var recentPages []store.Page
-	var err error
-	if languageCode != "" {
-		recentPages, err = h.queries.ListPublishedPostsByLanguage(ctx, store.ListPublishedPostsByLanguageParams{
-			LanguageCode: languageCode,
-			Limit:        10,
-			Offset:       0,
-		})
-	} else {
-		recentPages, err = h.queries.ListPublishedPosts(ctx, store.ListPublishedPostsParams{
-			Limit:  10,
-			Offset: 0,
-		})
-	}
+	// The home list, Markdown and sidebar share the same eligible posts.
+	recentPages, err := h.queries.ListRecentBlogPosts(ctx, languageCode, asOf, defaultPerPage)
 	if err != nil {
 		h.logger.Error("failed to get recent pages", "error", err)
 		h.renderInternalError(w)
 		return
 	}
 
-	// Convert to PageViews
-	recentPageViews := make([]PageView, 0, len(recentPages))
-	for _, p := range recentPages {
-		pv := h.pageToView(ctx, p, languageCode, base.LangPrefix)
-		recentPageViews = append(recentPageViews, pv)
-	}
+	recentPageViews := h.postViews(ctx, recentPages, languageCode, base.LangPrefix)
 
 	// Content negotiation: serve Markdown when the client prefers it.
 	// See docs/agent-ready.md and internal/seo/markdown.
@@ -823,12 +806,8 @@ func (h *FrontendHandler) Home(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Build RecentPosts for sidebar (first 5 posts)
-	recentPosts := make([]RecentPost, 0, 5)
-	for i, pv := range recentPageViews {
-		if i >= 5 {
-			break
-		}
+	recentPosts := make([]RecentPost, 0, store.RecentPostsLimit)
+	for _, pv := range recentPageViews[:min(len(recentPageViews), store.RecentPostsLimit)] {
 		date := ""
 		if pv.PublishedAt != nil {
 			date = pv.PublishedAt.Format("Jan 2, 2006")
@@ -2089,17 +2068,9 @@ func (h *FrontendHandler) generateExcerpt(htmlContent string, maxLen int) string
 // languageCode: if non-empty, filters by language; if empty, shows all languages.
 // langPrefix: URL prefix for current language (used in PageView for template context).
 func (h *FrontendHandler) getSidebarData(ctx context.Context, languageCode, langPrefix string) ([]CategoryView, []TagView, []PageView) {
+	asOf := time.Now()
 	categories, tags := h.getSidebarTaxonomies(ctx, languageCode, langPrefix)
-	var recent []store.Page
-	var err error
-	if languageCode != "" {
-		recent, err = h.queries.ListPublishedPostsByLanguage(ctx, store.ListPublishedPostsByLanguageParams{
-			LanguageCode: languageCode,
-			Limit:        5,
-		})
-	} else {
-		recent, err = h.queries.ListPublishedPosts(ctx, store.ListPublishedPostsParams{Limit: 5})
-	}
+	recent, err := h.queries.ListRecentBlogPosts(ctx, languageCode, asOf, store.RecentPostsLimit)
 	if err != nil {
 		h.logger.Error("failed to get sidebar recent posts", "error", err)
 	}
