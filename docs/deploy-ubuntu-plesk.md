@@ -705,6 +705,18 @@ site first. A site on a release before v0.33.0 takes no database lock, so the
 refusal cannot see it reopen its database later: keep such a site stopped for
 the whole operation.
 
+On Linux and macOS the socket stays at `<database>.ocms-copy/socket`
+(mode 0600 inside a 0700 directory). If its absolute path exceeds 103
+bytes, each process briefly creates a symbolic link to that directory
+inside a private directory under `/tmp`. The server and ocmsctl can have
+separate temporary directories (`PrivateTmp=true`). The socket and working
+copies stay beside the database.
+
+For long paths, **upgrade ocmsctl before oCMS**. The updated tool can
+still take a read-only copy from a v0.37.0 site that never served copies.
+The v0.37.0 tool cannot reach the new server's socket on a long path.
+Short paths need no changes.
+
 A backup fails, and keeps every earlier copy, when the site directory or its
 database is missing or anything in it cannot be read. A site provisioned but
 not yet started has no database, so its backup fails until it first runs. Only
@@ -915,6 +927,16 @@ line has a URI after the port (`.../$1$is_args$args`). Remove it:
 
 **Sites are down after a reboot.** Their units were never enabled:
 `systemctl enable --now ocms@<site>` for each.
+
+**The database copy service does not answer.** Check the site's log for
+`database copies for ocmsctl unavailable`. Check that the site user owns
+the private directory beside the database. For a long path, the site user
+must be able to create a private directory and a symbolic link in `/tmp`
+both inside the service and when running ocmsctl. Correct the reported
+error, restart the site and retry the backup. A clean shutdown removes the
+socket and directory. After a crash, restarting a compatible server reclaims
+a stale socket. Keep the directory while the site is running. Removing it
+can hide a failed service and allow a second process to open the database.
 
 **Database corruption.** Every backup checks its copy's integrity. A
 `BACKUP FAILED` naming an integrity check means the copy is damaged; as the

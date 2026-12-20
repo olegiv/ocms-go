@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -109,7 +110,18 @@ func noLeftovers(t *testing.T, dir, when string) {
 }
 
 func TestCopyIsTheLiveDatabaseWhileWritesGoOn(t *testing.T) {
-	dir := shortDir(t)
+	t.Run("short", func(t *testing.T) { copyDuringWrites(t, shortDir(t)) })
+	t.Run("long", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), strings.Repeat("w", 110))
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		copyDuringWrites(t, dir)
+	})
+}
+
+func copyDuringWrites(t *testing.T, dir string) {
+	t.Helper()
 	db, path := liveDB(t, dir, 500)
 	serve(t, db, path)
 
@@ -217,7 +229,7 @@ func TestServeReplacesAStaleSocketOnly(t *testing.T) {
 	}
 }
 
-func TestServeRemovesLeftoversAndRefusesALongPath(t *testing.T) {
+func TestServeRemovesLeftovers(t *testing.T) {
 	dir := shortDir(t)
 	db, path := liveDB(t, dir, 1)
 	left := filepath.Join(Dir(path), copyPrefix+"crashed")
@@ -231,18 +243,118 @@ func TestServeRemovesLeftoversAndRefusesALongPath(t *testing.T) {
 	if _, err := os.Stat(left); !os.IsNotExist(err) {
 		t.Fatalf("leftover still there: %v", err)
 	}
+}
 
-	long := filepath.Join(dir, strings.Repeat("d", 120), "ocms.db")
-	if s, err := Serve(db, long); err == nil || !strings.Contains(err.Error(), "too long") {
-		if s != nil {
-			_ = s.Close()
-		}
-		t.Fatalf("long socket path: %v, want a refusal", err)
+func TestSocketPathLengths(t *testing.T) {
+	// Keep the fixture root short even when macOS supplies a long TMPDIR.
+	t.Setenv("TMPDIR", "/tmp")
+	root := shortDir(t)
+	for _, size := range []int{103, 104, 133} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			// The limit counts bytes, including those in a multibyte name.
+			padding := size - len(SocketPath(filepath.Join(root, "é", "ocms.db")))
+			dir := filepath.Join(root, "é"+strings.Repeat("a", padding))
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			db, path := liveDB(t, dir, 3)
+			socket := SocketPath(path)
+			if len(socket) != size {
+				t.Fatalf("socket path has %d bytes, want %d", len(socket), size)
+			}
+			if err := Copy(t.Context(), path, io.Discard); !errors.Is(err, ErrNotServing) || HasServed(path) {
+				t.Fatalf("before serving: %v, want ErrNotServing and no marker", err)
+			}
+			s := serve(t, db, path)
+			addr := s.ln.Addr().String()
+			if len(addr) > maxSocketPath || (addr == socket) != (size <= maxSocketPath) {
+				t.Fatalf("unexpected address %q for a %d-byte socket", addr, size)
+			}
+			if addr != socket {
+				if _, err := os.Lstat(filepath.Dir(addr)); !os.IsNotExist(err) {
+					t.Fatalf("temporary link after bind: %v, want it removed", err)
+				}
+			}
+			if !HasServed(path) {
+				t.Fatal("missing service marker")
+			}
+			for name, mode := range map[string]os.FileMode{Dir(path): os.ModeDir | 0o700, socket: os.ModeSocket | 0o600} {
+				info, err := os.Lstat(name)
+				if err != nil || info.Mode() != mode {
+					t.Fatalf("%s: got %v, %v, want %v", name, info, err, mode)
+				}
+			}
+			var buf bytes.Buffer
+			if err := Copy(t.Context(), path, &buf); err != nil {
+				t.Fatal(err)
+			}
+			if got := rowsIn(t, buf.Bytes()); got != 3 {
+				t.Fatalf("copy has %d rows, want 3", got)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(Dir(path)); !os.IsNotExist(err) {
+				t.Fatalf("after shutdown: %v, want no socket or directory", err)
+			}
+		})
 	}
-	// No server can listen there, so a client finds none, rather than
-	// failing on the path.
-	if err := Copy(context.Background(), long, io.Discard); !errors.Is(err, ErrNotServing) {
-		t.Fatalf("Copy at a long socket path: %v, want ErrNotServing", err)
+}
+
+func TestLongPathStaleSocket(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), strings.Repeat("s", 110))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, path := liveDB(t, dir, 4)
+	if err := os.Mkdir(Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Leave a real socket behind, independent of how Serve shortens its address.
+	t.Chdir(dir)
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: SocketPath("ocms.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.SetUnlinkOnClose(false)
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Copy(t.Context(), path, io.Discard); !errors.Is(err, ErrNotServing) || !HasServed(path) {
+		t.Fatalf("stale socket: %v, want ErrNotServing with the marker intact", err)
+	}
+	serve(t, db, "ocms.db")
+	if err := Copy(t.Context(), path, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLongPathsKeepDatabasesSeparate(t *testing.T) {
+	root := filepath.Join(t.TempDir(), strings.Repeat("d", 110))
+	for _, name := range []string{"one", "two"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, first := liveDB(t, filepath.Join(root, "one"), 1)
+	b, second := liveDB(t, filepath.Join(root, "two"), 2)
+	serve(t, a, first)
+	serve(t, b, second)
+	if other, err := Serve(a, first); err == nil {
+		_ = other.Close()
+		t.Fatal("replaced a live socket")
+	}
+	for path, want := range map[string]int{first: 1, second: 2} {
+		t.Run(filepath.Base(filepath.Dir(path)), func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			if err := Copy(t.Context(), path, &buf); err != nil {
+				t.Fatal(err)
+			}
+			if got := rowsIn(t, buf.Bytes()); got != want {
+				t.Fatalf("got %d rows, want %d", got, want)
+			}
+		})
 	}
 }
 

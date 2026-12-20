@@ -42,8 +42,8 @@ const (
 	request = "copy 1"
 	// maxLine bounds a request or a reply header.
 	maxLine = 4096
-	// maxSocketPath keeps the absolute socket path within the smallest
-	// sun_path in use (macOS: 104 bytes with the terminating NUL; Linux 108).
+	// maxSocketPath allows for the terminating NUL in the smallest sun_path
+	// in use (104 bytes on macOS, 108 on Linux).
 	maxSocketPath = 103
 	// requestTimeout bounds the wait for a client's request line.
 	requestTimeout = 10 * time.Second
@@ -71,20 +71,34 @@ func HasServed(dbPath string) bool {
 	return info.IsDir()
 }
 
-// SocketPath is the socket the server of the database at dbPath listens on.
+// SocketPath is the socket's location on disk. Use Copy to reach it even
+// when its absolute name is too long for a Unix socket address.
 func SocketPath(dbPath string) string { return filepath.Join(Dir(dbPath), socketName) }
 
-// socketPath is SocketPath made absolute, refused when no Unix socket can
-// have it: the server and its clients apply the same rule.
-func socketPath(dbPath string) (string, error) {
-	path, err := filepath.Abs(SocketPath(dbPath))
+// socketAddress gives bind or connect a short name for the same socket.
+// Each process can use its own private /tmp (including systemd PrivateTmp).
+// Only the link is temporary. The socket and service marker stay beside
+// the database, even when two sites use the same database filename.
+func socketAddress(path string) (string, func(), error) {
+	if len(path) <= maxSocketPath {
+		return path, func() {}, nil
+	}
+	// TMPDIR itself can exceed sun_path on macOS.
+	tmp, err := os.MkdirTemp("/tmp", "ocms-copy-")
 	if err != nil {
-		return "", err
+		return "", nil, fmt.Errorf("shorten socket path %s: create a private directory in /tmp: %w", path, err)
 	}
-	if len(path) > maxSocketPath {
-		return "", fmt.Errorf("socket path %s is too long for a Unix socket (%d bytes, at most %d)", path, len(path), maxSocketPath)
+	cleanup := func() {
+		if err := os.RemoveAll(tmp); err != nil {
+			slog.Warn("database copies: temporary link not removed", "dir", tmp, "error", err)
+		}
 	}
-	return path, nil
+	link := filepath.Join(tmp, "dir")
+	if err := os.Symlink(filepath.Dir(path), link); err != nil {
+		cleanup()
+		return "", nil, fmt.Errorf("shorten socket path %s: create a temporary directory link: %w", path, err)
+	}
+	return filepath.Join(link, socketName), cleanup, nil
 }
 
 // Server answers copy requests for one database until Close.
@@ -105,7 +119,7 @@ type Server struct {
 // directory must be this user's own; a socket another server still answers
 // at, or one that may not be stale, is refused, never removed.
 func Serve(db *sql.DB, dbPath string) (*Server, error) {
-	path, err := socketPath(dbPath)
+	path, err := filepath.Abs(SocketPath(dbPath))
 	if err != nil {
 		return nil, err
 	}
@@ -113,18 +127,25 @@ func Serve(db *sql.DB, dbPath string) (*Server, error) {
 	if err := ownDir(dir); err != nil {
 		return nil, err
 	}
-	if err := clearStaleSocket(path); err != nil {
+	addr, cleanup, err := socketAddress(path)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	if err := clearStaleSocket(path, addr); err != nil {
 		return nil, err
 	}
 	// The directory is the owner's alone, so nobody else can reach the
 	// socket even before the chmod.
-	ln, err := net.Listen("unix", path)
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: addr})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("listen for database copies at %s: %w", path, err)
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
 		return nil, errors.Join(err, ln.Close())
 	}
+	// The temporary address is gone by Close. Unlink by the real name.
+	ln.SetUnlinkOnClose(false)
 	// This server owns the socket now, so no other one is sending a copy.
 	removeLeftovers(dir)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -160,7 +181,11 @@ func (s *Server) Close() error {
 	var err error
 	s.once.Do(func() {
 		s.cancel()
-		err = s.ln.Close() // a listener from net.Listen removes its socket file
+		path := filepath.Join(s.dir, socketName)
+		if unlinkErr := syscall.Unlink(path); unlinkErr != nil && !errors.Is(unlinkErr, fs.ErrNotExist) {
+			err = fmt.Errorf("remove socket %s: %w", path, unlinkErr)
+		}
+		err = errors.Join(err, s.ln.Close())
 		s.wg.Wait()
 		removeLeftovers(s.dir)
 		if rmErr := os.Remove(s.dir); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
@@ -194,7 +219,7 @@ func removeLeftovers(dir string) {
 // clearStaleSocket removes a socket the kernel refuses connections to, as a
 // server that was killed leaves one. Anything else stays: a live server, or
 // a socket it cannot tell about.
-func clearStaleSocket(path string) error {
+func clearStaleSocket(path, addr string) error {
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -205,7 +230,7 @@ func clearStaleSocket(path string) error {
 	if info.Mode().Type() != fs.ModeSocket {
 		return fmt.Errorf("%s exists and is not a socket", path)
 	}
-	conn, err := net.DialTimeout("unix", path, time.Second)
+	conn, err := net.DialTimeout("unix", addr, time.Second)
 	if err == nil {
 		_ = conn.Close() // nothing was sent; the other server only logs a short read
 		return fmt.Errorf("another process already serves copies at %s", path)
@@ -341,14 +366,26 @@ func reply(conn net.Conn, err error) {
 // to w. An error wrapping ErrNotServing means nothing answered at its
 // socket. Cancelling ctx hangs up, which cancels the copy on the server.
 func Copy(ctx context.Context, dbPath string, w io.Writer) error {
-	path, err := socketPath(dbPath)
+	path, err := filepath.Abs(SocketPath(dbPath))
 	if err != nil {
-		// Serve refuses such a path too: no server listens there.
 		return fmt.Errorf("%w: %w", ErrNotServing, err)
 	}
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", path)
+	// A release without a copy service needs no temporary link. Preserve
+	// its read-only fallback even if the client cannot write to /tmp.
+	if len(path) > maxSocketPath {
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %w", ErrNotServing, err)
+		}
+	}
+	addr, cleanup, err := socketAddress(path)
 	if err != nil {
+		return err
+	}
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", addr)
+	cleanup()
+	if err != nil {
+		err = fmt.Errorf("connect to database copy socket %s: %w", path, err)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
 			return fmt.Errorf("%w (%w)", ErrNotServing, err)
 		}
