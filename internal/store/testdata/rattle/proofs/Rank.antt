@@ -1,0 +1,317 @@
+-- The rank law, at the level of the specification. No goal of the crate is cited here.
+--
+-- `bijection`: for distinct ids, every rank below n is the rank of exactly one position.
+-- `page_law`: with the checked clauses of `page` as premises, every position j of the result
+-- holds the id of a key of rank b + j, and exactly one position of the input has that rank.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.feed.specs use before, claims, hits, rank, repeats, same
+from Rattle.feed.types use Key
+from RattleIntegers.Integer use eqb_ℤ, ltb_ℤ, ℤ
+from RattleIntegers.Proofs.Integer use integers
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, lengths
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The order
+
+pub before-irrefl : (a : Key) → before a a ≡ false
+before-irrefl a = grind
+
+pub before-trans : (a b c : Key) → before a b ≡ true → before b c ≡ true → before a c ≡ true
+before-trans a b c p q = grind
+
+-- If z does not precede w but precedes x, then w precedes x.
+pub before-neg : (z w x : Key) → before z w ≡ false → before z x ≡ true → before w x ≡ true
+before-neg z w x p q = grind
+
+-- Two keys with different ids are comparable.
+pub before-total : (a b : Key) → eqb_ℤ b.id a.id ≡ false → before a b ≡ false → before b a ≡ true
+before-total a b p q = grind (integers)
+
+-- ---- Ties: keys that neither precede nor follow
+
+abbrev pub tie : Key → Key → Bool
+tie w z = cond (before w z) false (cond (before z w) false true)
+
+abbrev pub ties : List Key → Key → ℕ
+ties [] _ = 0
+ties (w ∷ rest) z = cond (tie w z) 1 0 + ties rest z
+
+-- The number of positions of the second sequence whose key ties with no key of the first.
+abbrev pub lone : List Key → List Key → ℕ
+lone _ [] = 0
+lone all (z ∷ rest) = cond (eqb (ties all z) 0) 1 0 + lone all rest
+
+pub rank-bound : (L : List Key) (z : Key) → rank L z ≤ length L
+rank-bound [] z = grind (lengths)
+rank-bound (w ∷ L) z = grind (lengths, rank-bound L z)
+
+-- Whatever precedes z or ties with it precedes x, if z precedes x.
+pub rank-mono : (L : List Key) (z x : Key) → before z x ≡ true → rank L z + ties L z ≤ rank L x
+rank-mono [] z x p = grind
+rank-mono (w ∷ L) z x p = grind (rank-mono L z x p, before-trans w z x, before-neg z w x)
+
+pub lone-grow : (w : Key) (L Z : List Key) → lone (w ∷ L) Z ≤ lone L Z
+lone-grow w L [] = grind
+lone-grow w L (z ∷ Z) = grind (lone-grow w L Z)
+
+-- Every key of a sequence ties with a key of that sequence, namely itself.
+pub lone-self : (L : List Key) → lone L L ≡ 0
+lone-self [] = grind
+lone-self (w ∷ L) = grind (lone-grow w L L, lone-self L, before-irrefl w)
+
+-- ---- Adding one key x to the sequence L moves the ranks at or after r(x) up by one.
+
+pub shift : (x : Key) (L Z : List Key) (r : ℕ) → same x Z ≡ 0 → lone L Z ≡ 0
+    → hits (x ∷ L) Z r
+      ≡ cond (ltb r (rank L x)) (hits L Z r) (cond (eqb r (rank L x)) 0 (hits L Z (r - 1)))
+shift x L [] r s l = grind
+shift x L (z ∷ Z) r s l =
+    let s2 : same x Z ≡ 0 = grind only s in
+    let l2 : lone L Z ≡ 0 = grind only l in
+    let differ : eqb_ℤ z.id x.id ≡ false = grind only s in
+    let tied : 1 ≤ ties L z = grind only l in
+    grind only (shift x L Z r s2 l2, differ, tied, rank-mono L x z, rank-mono L z x, before-total x z differ)
+
+-- ---- Ranks are a bijection from positions onto [0, n)
+
+pub bijection : (X : List Key) → repeats X ≡ 0 → (r : ℕ) → r < length X → hits X X r ≡ 1
+bijection [] d r lt = absurd (grind only (lengths, lt))
+bijection (x ∷ L) d r lt =
+    let s : same x L ≡ 0 = grind only d in
+    let d2 : repeats L ≡ 0 = grind only d in
+    let below : r < length L + 1 = grind only (lengths, lt) in
+    grind only (below, shift x L L r s (lone-self L), rank-bound L x, before-irrefl x,
+      bijection L d2 r, bijection L d2 (r - 1))
+
+-- ---- The law for the value that `page` guarantees
+--
+-- X is `keys`, Y is the result of `page`, b is `(p - 1) * k`.
+-- The premises after `repeats X ≡ 0` (distinct ids) are the conjuncts of the clause `exact`
+-- and the clause `ranked` of `page`, word for word.
+pub page_law : (X : List Key) (Y : List ℤ) (b k : ℕ)
+    → repeats X ≡ 0
+    → (length X ≤ b → length Y ≡ 0)
+    → (b + k ≤ length X → length Y ≡ k)
+    → (b ≤ length X → (length X ≤ b + k → length Y + b ≡ length X))
+    → ((j : ℕ) (id : ℤ) → get_elem? Y j ≡ some id → 0 < hits X X (b + j) → claims X X (b + j) id ≡ true)
+    → (j : ℕ) (id : ℤ) → get_elem? Y j ≡ some id
+    → (b + j < length X) × (hits X X (b + j) ≡ 1) × (claims X X (b + j) id ≡ true)
+page_law X Y b k d none full part slots j id e =
+    let inside : j < length Y = at_bound Y j e in
+    let lt : b + j < length X = grind only (inside, none, full, part) in
+    let one : hits X X (b + j) ≡ 1 = bijection X d (b + j) lt in
+    let some_hit : 0 < hits X X (b + j) = omega only one in
+    (lt, one, slots j id e some_hit)
+
+-- ---- From counts to positions
+
+-- A claim names a position: some i holds a key x of rank r with the claimed id.
+pub claims-index : (all Z : List Key) (r : ℕ) (id : ℤ) → claims all Z r id ≡ true
+    → (i : ℕ) × (x : Key) × (get_elem? Z i ≡ some x) × (rank all x ≡ r) × (x.id ≡ id)
+claims-index all [] r id c = absurd (grind only c)
+claims-index all (z ∷ Z) r id c =
+    let cases : ((rank all z ≡ r) × (z.id ≡ id)) ⊎ (claims all Z r id ≡ true) = grind only c in
+    elim cases [
+      inl here ↦ (zero, z, refl, here.0, here.1)
+    | inr later ↦
+        let found = claims-index all Z r id later in
+        (suc found.0, found.1, found.2, found.3, found.4) ]
+
+-- A position whose key has rank r is counted by `hits`.
+pub hits-index : (all Z : List Key) (r i : ℕ) (x : Key)
+    → get_elem? Z i ≡ some x → rank all x ≡ r → 1 ≤ hits all Z r
+hits-index all [] r i x e p = absurd (grind only e)
+hits-index all (z ∷ Z) r zero x e p = grind only (e, p)
+hits-index all (z ∷ Z) r (suc i) x e p = grind only (hits-index all Z r i x e p)
+
+-- If at most one position is counted, two positions of rank r are the same position.
+pub index-unique : (all Z : List Key) (r i j : ℕ) (x y : Key) → hits all Z r ≤ 1
+    → get_elem? Z i ≡ some x → rank all x ≡ r → get_elem? Z j ≡ some y → rank all y ≡ r → i ≡ j
+index-unique all [] r i j x y h e p f q = absurd (grind only e)
+index-unique all (z ∷ Z) r zero zero x y h e p f q = refl
+index-unique all (z ∷ Z) r zero (suc j) x y h e p f q =
+    absurd (grind only (h, e, p, hits-index all Z r j y f q))
+index-unique all (z ∷ Z) r (suc i) zero x y h e p f q =
+    absurd (grind only (h, f, q, hits-index all Z r i x e p))
+index-unique all (z ∷ Z) r (suc i) (suc j) x y h e p f q =
+    let rest : hits all Z r ≤ 1 = grind only h in
+    ap suc (index-unique all Z r i j x y rest e p f q)
+
+-- A claimed id is counted, and with at most one hit the claimed id is determined.
+pub claims-hit : (all Z : List Key) (r : ℕ) (id : ℤ) → claims all Z r id ≡ true → 1 ≤ hits all Z r
+claims-hit all [] r id c = absurd (grind only c)
+claims-hit all (z ∷ Z) r id c = grind only (c, claims-hit all Z r id)
+
+pub claims-unique : (all Z : List Key) (r : ℕ) (id other : ℤ) → hits all Z r ≤ 1
+    → claims all Z r id ≡ true → claims all Z r other ≡ true → id ≡ other
+claims-unique all [] r id other h c d = absurd (grind only c)
+claims-unique all (z ∷ Z) r id other h c d =
+    grind only (h, c, d, claims-unique all Z r id other, claims-hit all Z r id, claims-hit all Z r other)
+
+-- ---- The rank law in the words of CONTRACT.md
+--
+-- Same premises as `page_law`. For every position j of the result Y, with Y[j] = id, there is a
+-- position i of X with r(X[i]) = b + j and X[i].id = Y[j], and i is the only position of X whose
+-- key has rank b + j. `get_elem? X i ≡ some x` includes i < n.
+pub page_rank_law : (X : List Key) (Y : List ℤ) (b k : ℕ)
+    → repeats X ≡ 0
+    → (length X ≤ b → length Y ≡ 0)
+    → (b + k ≤ length X → length Y ≡ k)
+    → (b ≤ length X → (length X ≤ b + k → length Y + b ≡ length X))
+    → ((j : ℕ) (id : ℤ) → get_elem? Y j ≡ some id → 0 < hits X X (b + j) → claims X X (b + j) id ≡ true)
+    → (j : ℕ) (id : ℤ) → get_elem? Y j ≡ some id
+    → (i : ℕ) × (x : Key) × (get_elem? X i ≡ some x) × (rank X x ≡ b + j) × (x.id ≡ id)
+        × ((other : ℕ) (y : Key) → get_elem? X other ≡ some y → rank X y ≡ b + j → other ≡ i)
+page_rank_law X Y b k d none full part slots j id e =
+    let law = page_law X Y b k d none full part slots j id e in
+    let found = claims-index X X (b + j) id law.2 in
+    let once : hits X X (b + j) ≤ 1 = omega only (law.1) in
+    (found.0, found.1, found.2, found.3, found.4,
+      λ other y at_other ranked. index-unique X X (b + j) other found.0 y found.1 once at_other ranked found.2 found.3)
+
+-- ---- One slot, with every argument read off the goal. Used to answer the clause `law` of `page`.
+--
+-- No page size and no length clause: the slot only has to lie below n and to be claimed if hit.
+pub slot_law : {X : List Key} {r : ℕ} {id : ℤ}
+    → repeats X ≡ 0 → r < length X
+    → (0 < hits X X r → claims X X r id ≡ true)
+    → (i : ℕ) × (x : Key) × (get_elem? X i ≡ some x) × (rank X x ≡ r) × (x.id ≡ id)
+        × ((other : ℕ) (y : Key) → get_elem? X other ≡ some y → rank X y ≡ r → other ≡ i)
+slot_law {X} {r} {id} d lt slot =
+    let one : hits X X r ≡ 1 = bijection X d r lt in
+    let some_hit : 0 < hits X X r = omega only one in
+    let once : hits X X r ≤ 1 = omega only one in
+    let found = claims-index X X r id (slot some_hit) in
+    (found.0, found.1, found.2, found.3, found.4,
+      λ other y at_other ranked. index-unique X X r other found.0 y found.1 once at_other ranked found.2 found.3)
+
+-- ---- Facts on positions
+
+-- A key of the sequence has a rank below n: it does not precede itself.
+pub rank-member : (L : List Key) (i : ℕ) (x : Key) → get_elem? L i ≡ some x → rank L x < length L
+rank-member [] i x e = absurd (grind only e)
+rank-member (w ∷ L) zero x e = grind only (lengths, e, rank-bound L x, before-irrefl x)
+rank-member (w ∷ L) (suc i) x e = grind only (lengths, rank-member L i x e)
+
+-- A position below the length holds an id.
+pub elem-at : (Y : List ℤ) (j : ℕ) → j < length Y → (id : ℤ) × (get_elem? Y j ≡ some id)
+elem-at [] j lt = absurd (grind only (lengths, lt))
+elem-at (y ∷ Y) zero lt = (y, refl)
+elem-at (y ∷ Y) (suc j) lt =
+    let below : j < length Y = grind only (lengths, lt) in
+    let found = elem-at Y j below in
+    (found.0, found.1)
+
+-- A key at a position is counted by `same` when the ids agree.
+pub same-index : (x : Key) (L : List Key) (i : ℕ) (y : Key)
+    → get_elem? L i ≡ some y → y.id ≡ x.id → 1 ≤ same x L
+same-index x [] i y e p = absurd (grind only e)
+same-index x (w ∷ L) zero y e p = grind only (e, p, integers)
+same-index x (w ∷ L) (suc i) y e p = grind only (same-index x L i y e p)
+
+-- With distinct ids, two positions holding the same id are the same position.
+pub id-unique : (L : List Key) (i j : ℕ) (x y : Key) → repeats L ≡ 0
+    → get_elem? L i ≡ some x → get_elem? L j ≡ some y → x.id ≡ y.id → i ≡ j
+id-unique [] i j x y d e f p = absurd (grind only e)
+id-unique (w ∷ L) zero zero x y d e f p = refl
+id-unique (w ∷ L) zero (suc j) x y d e f p =
+    absurd (grind only (d, e, p, same-index w L j y f))
+id-unique (w ∷ L) (suc i) zero x y d e f p =
+    absurd (grind only (d, f, p, same-index w L i x e))
+id-unique (w ∷ L) (suc i) (suc j) x y d e f p =
+    let rest : repeats L ≡ 0 = grind only d in
+    ap suc (id-unique L i j x y rest e f p)
+
+-- ---- Coverage, for every offset b and page size k at once
+--
+-- Y is any result that meets the clauses of `page` for X and b. A key x of X whose rank lies in
+-- the window of the page, rank X x = b + j with j < k, is at slot j of that page.
+pub page_covers : (X : List Key) (Y : List ℤ) (b k : ℕ)
+    → repeats X ≡ 0
+    → (b + k ≤ length X → length Y ≡ k)
+    → (b ≤ length X → (length X ≤ b + k → length Y + b ≡ length X))
+    → ((j : ℕ) (id : ℤ) → get_elem? Y j ≡ some id → 0 < hits X X (b + j) → claims X X (b + j) id ≡ true)
+    → (i : ℕ) (x : Key) → get_elem? X i ≡ some x
+    → (j : ℕ) → rank X x ≡ b + j → j < k
+    → get_elem? Y j ≡ some x.id
+page_covers X Y b k d full part slots i x e j at_rank jk =
+    let member : rank X x < length X = rank-member X i x e in
+    let lt : b + j < length X = omega only (member, at_rank) in
+    let inside : j < length Y = grind only (lt, jk, full, part) in
+    let held = elem-at Y j inside in
+    let one : hits X X (b + j) ≡ 1 = bijection X d (b + j) lt in
+    let some_hit : 0 < hits X X (b + j) = omega only one in
+    let once : hits X X (b + j) ≤ 1 = omega only one in
+    let found = claims-index X X (b + j) held.0 (slots j held.0 held.1 some_hit) in
+    let here : i ≡ found.0 = index-unique X X (b + j) i found.0 x found.1 once e at_rank found.2 found.3 in
+    grind only (here, e, found.2, found.4, held.1)
+
+-- Conversely, a slot that holds the id of a key x of X is the slot of the rank of x.
+-- So x is at slot j of the page with offset b exactly when rank X x = b + j: once over all pages.
+pub page_only : (X : List Key) (Y : List ℤ) (b k : ℕ)
+    → repeats X ≡ 0
+    → (length X ≤ b → length Y ≡ 0)
+    → (b + k ≤ length X → length Y ≡ k)
+    → (b ≤ length X → (length X ≤ b + k → length Y + b ≡ length X))
+    → ((j : ℕ) (id : ℤ) → get_elem? Y j ≡ some id → 0 < hits X X (b + j) → claims X X (b + j) id ≡ true)
+    → (i : ℕ) (x : Key) → get_elem? X i ≡ some x
+    → (j : ℕ) → get_elem? Y j ≡ some x.id
+    → rank X x ≡ b + j
+page_only X Y b k d none full part slots i x e j held =
+    let law = page_rank_law X Y b k d none full part slots j x.id held in
+    let here : law.0 ≡ i = id-unique X law.0 i law.1 x d law.2 e law.4 in
+    grind only (here, e, law.2, law.3)
+
+-- ---- Independence of the order of the input
+--
+-- X2 is another arrangement of the keys of X: every key of X is at some position of X2, and
+-- ranks among X and among X2 agree (see `rank-swap` for one exchange of neighbours).
+-- Then results for X and for X2 hold the same id at every common position.
+pub page_independent : (X X2 : List Key) (Y Y2 : List ℤ) (b k : ℕ)
+    → repeats X ≡ 0 → repeats X2 ≡ 0
+    → ((i : ℕ) (x : Key) → get_elem? X i ≡ some x → (i2 : ℕ) × (get_elem? X2 i2 ≡ some x))
+    → ((x : Key) → rank X x ≡ rank X2 x)
+    → (length X ≤ b → length Y ≡ 0)
+    → (b + k ≤ length X → length Y ≡ k)
+    → (b ≤ length X → (length X ≤ b + k → length Y + b ≡ length X))
+    → ((j : ℕ) (id : ℤ) → get_elem? Y j ≡ some id → 0 < hits X X (b + j) → claims X X (b + j) id ≡ true)
+    → (length X2 ≤ b → length Y2 ≡ 0)
+    → (b + k ≤ length X2 → length Y2 ≡ k)
+    → (b ≤ length X2 → (length X2 ≤ b + k → length Y2 + b ≡ length X2))
+    → ((j : ℕ) (id : ℤ) → get_elem? Y2 j ≡ some id → 0 < hits X2 X2 (b + j) → claims X2 X2 (b + j) id ≡ true)
+    → (j : ℕ) (id other : ℤ) → get_elem? Y j ≡ some id → get_elem? Y2 j ≡ some other → id ≡ other
+page_independent X X2 Y Y2 b k d d2 moved ranks none full part slots none2 full2 part2 slots2 j id other e e2 =
+    let law = page_rank_law X Y b k d none full part slots j id e in
+    let law2 = page_rank_law X2 Y2 b k d2 none2 full2 part2 slots2 j other e2 in
+    let there = moved law.0 law.1 law.2 in
+    let ranked2 : rank X2 law.1 ≡ b + j = grind only (ranks law.1, law.3) in
+    let here : there.0 ≡ law2.0 = law2.5 there.0 law.1 there.1 ranked2 in
+    grind only (here, there.1, law2.2, law.4, law2.4)
+
+-- One exchange of two neighbours anywhere in the sequence changes no rank.
+pub rank-swap : (A B : List Key) (u v x : Key) → rank (A ++ (u ∷ v ∷ B)) x ≡ rank (A ++ (v ∷ u ∷ B)) x
+rank-swap [] B u v x = grind
+rank-swap (a ∷ A) B u v x = grind (rank-swap A B u v x)
+
+-- Two results that meet the clauses of `page` for the same X and b agree at every position:
+-- the id at position j is determined by X and b + j alone.
+pub page_determined : (X : List Key) (Y Y2 : List ℤ) (b k : ℕ)
+    → repeats X ≡ 0
+    → (length X ≤ b → length Y ≡ 0)
+    → (b + k ≤ length X → length Y ≡ k)
+    → (b ≤ length X → (length X ≤ b + k → length Y + b ≡ length X))
+    → ((j : ℕ) (id : ℤ) → get_elem? Y j ≡ some id → 0 < hits X X (b + j) → claims X X (b + j) id ≡ true)
+    → ((j : ℕ) (id : ℤ) → get_elem? Y2 j ≡ some id → 0 < hits X X (b + j) → claims X X (b + j) id ≡ true)
+    → (j : ℕ) (id other : ℤ) → get_elem? Y j ≡ some id → get_elem? Y2 j ≡ some other → id ≡ other
+page_determined X Y Y2 b k d none full part slots slots2 j id other e e2 =
+    let law = page_law X Y b k d none full part slots j id e in
+    let once : hits X X (b + j) ≤ 1 = omega only (law.1) in
+    let some_hit : 0 < hits X X (b + j) = omega only (law.1) in
+    claims-unique X X (b + j) id other once law.2 (slots2 j other e2 some_hit)

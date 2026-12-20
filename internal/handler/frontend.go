@@ -1409,67 +1409,23 @@ func (h *FrontendHandler) Blog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Pagination
 	page := h.getPageNum(r)
-	offset := (page - 1) * defaultPerPage
-
-	// Get base template data first to access LangPrefix
+	asOf := time.Now()
 	base := h.getBaseTemplateData(r, "", "")
-
-	// Get published posts (not pages) filtered by language
-	var pages []store.Page
-	var total int64
-	var err error
-
-	if languageCode != "" {
-		pages, err = h.queries.ListPublishedPostsByLanguage(ctx, store.ListPublishedPostsByLanguageParams{
-			LanguageCode: languageCode,
-			Limit:        int64(defaultPerPage),
-			Offset:       int64(offset),
-		})
-		if err != nil {
-			h.logger.Error("failed to get blog posts", "error", err)
-			h.renderInternalError(w)
-			return
-		}
-
-		total, err = h.queries.CountPublishedPostsByLanguage(ctx, languageCode)
-		if err != nil {
-			h.logger.Error("failed to count blog posts", "error", err)
-			total = 0
-		}
-	} else {
-		pages, err = h.queries.ListPublishedPosts(ctx, store.ListPublishedPostsParams{
-			Limit:  int64(defaultPerPage),
-			Offset: int64(offset),
-		})
-		if err != nil {
-			h.logger.Error("failed to get blog posts", "error", err)
-			h.renderInternalError(w)
-			return
-		}
-
-		total, err = h.queries.CountPublishedPosts(ctx)
-		if err != nil {
-			h.logger.Error("failed to count blog posts", "error", err)
-			total = 0
-		}
+	listing, err := store.ReadBlogPage(ctx, h.db, languageCode, asOf, int64(page), defaultPerPage)
+	if err != nil {
+		h.logger.Error("failed to read blog listing", "error", err)
+		h.renderInternalError(w)
+		return
 	}
-
-	// Convert to PageViews
-	pageViews := make([]PageView, 0, len(pages))
-	for _, p := range pages {
-		pageViews = append(pageViews, h.pageToView(ctx, p, base.LangCode, base.LangPrefix))
-	}
+	pageViews := h.postViews(ctx, listing.Posts, base.LangCode, base.LangPrefix)
 	base.BodyClass = "archive blog"
 	base.setBreadcrumbs(breadcrumbTranslation(base.LangCode, "frontend.blog", "Blog"), base.LangPrefix+"/blog", false)
 	base.JSONLD = base.breadcrumbSchema()
 
-	// Build pagination with language prefix
-	pagination := h.buildPagination(page, int(total), base.LangPrefix+"/blog")
-
-	// Fetch sidebar data for themes that show sidebar on list pages
-	sidebarCategories, sidebarTags, sidebarRecent := h.getSidebarData(ctx, languageCode, base.LangPrefix)
+	pagination := h.buildPagination(page, int(listing.Total), base.LangPrefix+"/blog")
+	sidebarCategories, sidebarTags := h.getSidebarTaxonomies(ctx, languageCode, base.LangPrefix)
+	sidebarRecent := h.postViews(ctx, listing.Recent, languageCode, base.LangPrefix)
 
 	data := ListData{
 		BaseTemplateData: base,
@@ -2133,9 +2089,35 @@ func (h *FrontendHandler) generateExcerpt(htmlContent string, maxLen int) string
 // languageCode: if non-empty, filters by language; if empty, shows all languages.
 // langPrefix: URL prefix for current language (used in PageView for template context).
 func (h *FrontendHandler) getSidebarData(ctx context.Context, languageCode, langPrefix string) ([]CategoryView, []TagView, []PageView) {
+	categories, tags := h.getSidebarTaxonomies(ctx, languageCode, langPrefix)
+	var recent []store.Page
+	var err error
+	if languageCode != "" {
+		recent, err = h.queries.ListPublishedPostsByLanguage(ctx, store.ListPublishedPostsByLanguageParams{
+			LanguageCode: languageCode,
+			Limit:        5,
+		})
+	} else {
+		recent, err = h.queries.ListPublishedPosts(ctx, store.ListPublishedPostsParams{Limit: 5})
+	}
+	if err != nil {
+		h.logger.Error("failed to get sidebar recent posts", "error", err)
+	}
+	return categories, tags, h.postViews(ctx, recent, languageCode, langPrefix)
+}
+
+func (h *FrontendHandler) postViews(ctx context.Context, posts []store.Page, languageCode, langPrefix string) []PageView {
+	views := make([]PageView, 0, len(posts))
+	for _, p := range posts {
+		views = append(views, h.pageToView(ctx, p, languageCode, langPrefix))
+	}
+	return views
+}
+
+// The blog already has its recent posts from the listing's read transaction.
+func (h *FrontendHandler) getSidebarTaxonomies(ctx context.Context, languageCode, langPrefix string) ([]CategoryView, []TagView) {
 	var categoryViews []CategoryView
 	var tagViews []TagView
-	var recentPageViews []PageView
 
 	if languageCode != "" {
 		taxonomyPrefixes := map[string]string{languageCode: langPrefix}
@@ -2184,20 +2166,6 @@ func (h *FrontendHandler) getSidebarData(ctx context.Context, languageCode, lang
 				PageCount: t.UsageCount,
 			})
 		}
-
-		// Get recent posts (not pages) filtered by language
-		recentPages, err := h.queries.ListPublishedPostsByLanguage(ctx, store.ListPublishedPostsByLanguageParams{
-			LanguageCode: languageCode,
-			Limit:        5,
-			Offset:       0,
-		})
-		if err != nil {
-			h.logger.Error("failed to get sidebar recent posts", "error", err)
-		}
-		recentPageViews = make([]PageView, 0, len(recentPages))
-		for _, p := range recentPages {
-			recentPageViews = append(recentPageViews, h.pageToView(ctx, p, languageCode, langPrefix))
-		}
 	} else {
 		// Fallback to all languages (for single-language sites)
 		categoriesWithCount, err := h.queries.GetCategoryUsageCounts(ctx)
@@ -2233,21 +2201,8 @@ func (h *FrontendHandler) getSidebarData(ctx context.Context, languageCode, lang
 				PageCount: t.UsageCount,
 			})
 		}
-
-		recentPages, err := h.queries.ListPublishedPosts(ctx, store.ListPublishedPostsParams{
-			Limit:  5,
-			Offset: 0,
-		})
-		if err != nil {
-			h.logger.Error("failed to get sidebar recent posts", "error", err)
-		}
-		recentPageViews = make([]PageView, 0, len(recentPages))
-		for _, p := range recentPages {
-			recentPageViews = append(recentPageViews, h.pageToView(ctx, p, languageCode, langPrefix))
-		}
 	}
-
-	return categoryViews, tagViews, recentPageViews
+	return categoryViews, tagViews
 }
 
 // languagePrefixedURL applies the already-validated request language prefix to

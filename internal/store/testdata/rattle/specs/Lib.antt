@@ -1,0 +1,49 @@
+-- The vocabulary of the contracts in src/candidate.rt and of the theorems in proofs/Rank.antt.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.feed.types use Key
+from RattleIntegers.Integer use eqb_ℤ, ltb_ℤ, ℤ
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- `before a b` is the order of CONTRACT.md, a ≻ b: strict lexicographic descending on
+-- (dated, seconds if dated else 0, nanos if dated else 0, signed id), where true > false.
+-- The time fields of an undated key are never read, which is the same as reading them as zero.
+abbrev pub before : Key → Key → Bool
+before a b =
+    cond a.dated
+      (cond b.dated
+        (cond (ltb_ℤ b.seconds a.seconds) true
+          (cond (ltb_ℤ a.seconds b.seconds) false
+            (cond (ltb b.nanos a.nanos) true
+              (cond (ltb a.nanos b.nanos) false (ltb_ℤ b.id a.id)))))
+        true)
+      (cond b.dated false (ltb_ℤ b.id a.id))
+
+-- r(x) of CONTRACT.md: the number of keys of the sequence that strictly precede `x`.
+abbrev pub rank : List Key → Key → ℕ
+rank [] _ = 0
+rank (y ∷ rest) x = cond (before y x) 1 0 + rank rest x
+
+-- The number of positions of `some_keys` whose key has rank `r` in `all`.
+-- `hits X X r ≡ 1` says that exactly one position i of X has r(X[i]) = r.
+abbrev pub hits : List Key → List Key → ℕ → ℕ
+hits _ [] _ = 0
+hits all (z ∷ rest) r = cond (eqb (rank all z) r) 1 0 + hits all rest r
+
+-- Whether some position of `some_keys` holds a key of rank `r` in `all` whose id is `id`.
+abbrev pub claims : List Key → List Key → ℕ → ℤ → Bool
+claims _ [] _ _ = false
+claims all (z ∷ rest) r id =
+    cond (eqb (rank all z) r) (cond (eqb_ℤ z.id id) true (claims all rest r id)) (claims all rest r id)
+
+-- The number of positions of the sequence whose id equals that of `x`.
+abbrev pub same : Key → List Key → ℕ
+same _ [] = 0
+same x (y ∷ rest) = cond (eqb_ℤ y.id x.id) 1 0 + same x rest
+
+-- The number of pairs of positions i < j with equal ids. The ids are distinct exactly when it is 0.
+abbrev pub repeats : List Key → ℕ
+repeats [] = 0
+repeats (x ∷ rest) = same x rest + repeats rest

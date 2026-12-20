@@ -1,0 +1,12 @@
+-- Every goal that has no handwritten answer is tried by the default tactic below: the library's
+-- rule set for code that reads lists by index, with two of the library's lemmas on indices.
+-- No axioms, no holes, no skipped modules.
+
+pub mod Rank
+pub mod Law
+pub mod Cover
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front
+
+pub ruleset default_tactic = (with_elements, at_bound, at_front)

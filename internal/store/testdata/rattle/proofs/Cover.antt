@@ -1,0 +1,146 @@
+-- The two steps that were on paper after request 7.
+--
+-- R3: `page_once`. Division with remainder gives the one page q ≥ 1 and slot j < k of every key.
+-- R4: `page_permuted`. An arbitrary permutation of the input (the library's `Permᴰ`) meets the
+-- premises of `page_independent`: membership, equal ranks and distinct ids are derived from it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.feed.crate.proofs.Rank use page_covers, page_independent, page_only
+from Rattle.feed.specs use before, claims, hits, rank, repeats, same
+from Rattle.feed.types use Key
+from RattleIntegers.Integer use eqb_ℤ, ltb_ℤ, ℤ
+from RattleIntegers.Proofs.Integer use integers
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, lengths
+from native.Nat use div-add-mod, mod-lt, mul_comm
+from std.Bool use Bool, cond, false, true
+from std.List use List, Permᴰ, [], ◌++◌, ◌∷◌
+use std.List.Permᴰ
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Division with remainder
+
+-- A number is q * k + j for at most one q and one j < k.
+pub unique : (k q q2 j j2 : ℕ) → j < k → j2 < k → q * k + j ≡ q2 * k + j2 → (q ≡ q2) × (j ≡ j2)
+unique k zero zero j j2 a b e = (refl, omega only e)
+unique k zero (suc q2) j j2 a b e = absurd (omega only (a, e))
+unique k (suc q) zero j j2 a b e = absurd (omega only (b, e))
+unique k (suc q) (suc q2) j j2 a b e =
+    let less : q * k + j ≡ q2 * k + j2 = omega only e in
+    let rest = unique k q q2 j j2 a b less in
+    (ap suc rest.0, rest.1)
+
+pub pred : (q : ℕ) → suc q - 1 ≡ q
+pred q = omega
+
+-- The same for page numbers from one: (q - 1) * k + j.
+pub unique-page : (k q q2 j j2 : ℕ) → 1 ≤ q → 1 ≤ q2 → j < k → j2 < k
+    → (q - 1) * k + j ≡ (q2 - 1) * k + j2 → (q ≡ q2) × (j ≡ j2)
+unique-page k zero q2 j j2 o o2 a b e = absurd (omega only o)
+unique-page k (suc q) zero j j2 o o2 a b e = absurd (omega only o2)
+unique-page k (suc q) (suc q2) j j2 o o2 a b e =
+    let less : q * k + j ≡ q2 * k + j2 =
+      sym (ap (λ t. t * k + j) (pred q)) ∙ e ∙ ap (λ t. t * k + j2) (pred q2) in
+    let rest = unique k q q2 j j2 a b less in
+    (ap suc rest.0, rest.1)
+
+-- Every r is (q - 1) * k + j for a page q ≥ 1 and a slot j < k, when k ≥ 1.
+pub exists-page : (k r : ℕ) → 1 ≤ k
+    → (q : ℕ) × (j : ℕ) × (1 ≤ q) × (j < k) × ((q - 1) * k + j ≡ r)
+exists-page k r pos =
+    let positive : 0 < k = omega only pos in
+    let below : r % k < k = mod-lt r positive in
+    let flat : r / k * k + r % k ≡ r = omega (div-add-mod r k, mul_comm k (r / k)) in
+    let whole : (suc (r / k) - 1) * k + r % k ≡ r = ap (λ t. t * k + r % k) (pred (r / k)) ∙ flat in
+    (suc (r / k), r % k, omega, below, whole)
+
+-- ---- R3: every key of the input is on exactly one page, at exactly one slot
+--
+-- `pages q` is any result that meets the clauses of `page` for X, page number q and page size k
+-- (`exact` and `ranked`, with b = (q - 1) * k). Then every position i of X has one page q ≥ 1 and
+-- one slot j < k that hold its id, and no other page or slot holds it.
+pub page_once : (X : List Key) (k : ℕ) (pages : ℕ → List ℤ)
+    → 1 ≤ k → repeats X ≡ 0
+    → ((q : ℕ) → 1 ≤ q → length (pages q) ≤ k)
+    → ((q : ℕ) → 1 ≤ q → length X ≤ (q - 1) * k → length (pages q) ≡ 0)
+    → ((q : ℕ) → 1 ≤ q → (q - 1) * k + k ≤ length X → length (pages q) ≡ k)
+    → ((q : ℕ) → 1 ≤ q → (q - 1) * k ≤ length X
+        → (length X ≤ (q - 1) * k + k → length (pages q) + (q - 1) * k ≡ length X))
+    → ((q : ℕ) → 1 ≤ q → (j : ℕ) (id : ℤ) → get_elem? (pages q) j ≡ some id
+        → 0 < hits X X ((q - 1) * k + j) → claims X X ((q - 1) * k + j) id ≡ true)
+    → (i : ℕ) (x : Key) → get_elem? X i ≡ some x
+    → (q : ℕ) × (j : ℕ) × (1 ≤ q) × (j < k) × (get_elem? (pages q) j ≡ some x.id)
+        × ((q2 j2 : ℕ) → 1 ≤ q2 → get_elem? (pages q2) j2 ≡ some x.id → (q2 ≡ q) × (j2 ≡ j))
+page_once X k pages pos d short none full part slots i x e =
+    let spot = exists-page k (rank X x) pos in
+    let held : get_elem? (pages spot.0) spot.1 ≡ some x.id =
+      page_covers X (pages spot.0) ((spot.0 - 1) * k) k d (full spot.0 spot.2) (part spot.0 spot.2)
+        (slots spot.0 spot.2) i x e spot.1 (sym spot.4) spot.3 in
+    (spot.0, spot.1, spot.2, spot.3, held,
+      λ q2 j2 one2 held2.
+        let ranked2 : rank X x ≡ (q2 - 1) * k + j2 =
+          page_only X (pages q2) ((q2 - 1) * k) k d (none q2 one2) (full q2 one2) (part q2 one2)
+            (slots q2 one2) i x e j2 held2 in
+        let inside : j2 < length (pages q2) = at_bound (pages q2) j2 held2 in
+        let jk : j2 < k = omega only (inside, short q2 one2) in
+        unique-page k q2 spot.0 j2 spot.1 one2 spot.2 jk spot.3 (sym ranked2 ∙ sym spot.4))
+
+-- ---- R4: what an arbitrary permutation keeps
+
+-- Ranks are the same among any permutation of the sequence.
+pub perm-rank : {old new : List Key} → Permᴰ old new → (x : Key) → rank old x ≡ rank new x
+perm-rank Permᴰ.nil x = refl
+perm-rank (Permᴰ.cons heads tails) x = grind (heads, perm-rank tails x)
+perm-rank (Permᴰ.swap down up) x = grind (down, up)
+perm-rank (Permᴰ.trans first second) x = perm-rank first x ∙ perm-rank second x
+
+-- Every key at a position of the sequence is at a position of any permutation of it.
+pub perm-at : {old new : List Key} → Permᴰ old new → (i : ℕ) (x : Key)
+    → get_elem? old i ≡ some x → (i2 : ℕ) × (get_elem? new i2 ≡ some x)
+perm-at Permᴰ.nil i x e = absurd (grind only e)
+perm-at (Permᴰ.cons heads tails) zero x e = (zero, grind only (e, heads))
+perm-at (Permᴰ.cons heads tails) (suc i) x e =
+    let found = perm-at tails i x e in
+    (suc found.0, found.1)
+perm-at (Permᴰ.swap down up) zero x e = (suc zero, grind only (e, down))
+perm-at (Permᴰ.swap down up) (suc zero) x e = (zero, grind only (e, up))
+perm-at (Permᴰ.swap down up) (suc (suc i)) x e = (suc (suc i), e)
+perm-at (Permᴰ.trans first second) i x e =
+    let mid = perm-at first i x e in
+    perm-at second mid.0 x mid.1
+
+-- Distinct ids are kept by any permutation.
+pub perm-same : {old new : List Key} → Permᴰ old new → (x : Key) → same x old ≡ same x new
+perm-same Permᴰ.nil x = refl
+perm-same (Permᴰ.cons heads tails) x = grind (heads, perm-same tails x)
+perm-same (Permᴰ.swap down up) x = grind (down, up)
+perm-same (Permᴰ.trans first second) x = perm-same first x ∙ perm-same second x
+
+pub perm-repeats : {old new : List Key} → Permᴰ old new → repeats old ≡ repeats new
+perm-repeats Permᴰ.nil = refl
+perm-repeats (Permᴰ.cons heads tails) = grind (heads, perm-same tails, perm-repeats tails)
+perm-repeats (Permᴰ.swap down up) = grind (down, up, integers)
+perm-repeats (Permᴰ.trans first second) = perm-repeats first ∙ perm-repeats second
+
+-- ---- R4: the result does not depend on the order of the input
+--
+-- X2 is any permutation of X. Y meets the clauses of `page` for X, Y2 for X2, same b and k.
+-- Then Y and Y2 hold the same id at every common position. Only X needs distinct ids as a premise.
+pub page_permuted : (X X2 : List Key) (Y Y2 : List ℤ) (b k : ℕ)
+    → Permᴰ X X2
+    → repeats X ≡ 0
+    → (length X ≤ b → length Y ≡ 0)
+    → (b + k ≤ length X → length Y ≡ k)
+    → (b ≤ length X → (length X ≤ b + k → length Y + b ≡ length X))
+    → ((j : ℕ) (id : ℤ) → get_elem? Y j ≡ some id → 0 < hits X X (b + j) → claims X X (b + j) id ≡ true)
+    → (length X2 ≤ b → length Y2 ≡ 0)
+    → (b + k ≤ length X2 → length Y2 ≡ k)
+    → (b ≤ length X2 → (length X2 ≤ b + k → length Y2 + b ≡ length X2))
+    → ((j : ℕ) (id : ℤ) → get_elem? Y2 j ≡ some id → 0 < hits X2 X2 (b + j) → claims X2 X2 (b + j) id ≡ true)
+    → (j : ℕ) (id other : ℤ) → get_elem? Y j ≡ some id → get_elem? Y2 j ≡ some other → id ≡ other
+page_permuted X X2 Y Y2 b k moves d none full part slots none2 full2 part2 slots2 j id other e e2 =
+    let d2 : repeats X2 ≡ 0 = sym (perm-repeats moves) ∙ d in
+    page_independent X X2 Y Y2 b k d d2 (λ i x at_i. perm-at moves i x at_i) (λ x. perm-rank moves x)
+      none full part slots none2 full2 part2 slots2 j id other e e2

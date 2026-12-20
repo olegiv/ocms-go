@@ -1,0 +1,20 @@
+-- The answer to the one goal of the crate that the default tactic does not prove:
+-- the clause `law` of `page`, the rank law of CONTRACT.md for the value that `page` returns.
+-- The witness comes from `slot_law` of proofs/Rank.antt. Its two side conditions, that the slot
+-- lies below n and that the id of the slot is claimed, are left to the tactic with the facts of
+-- the body of `page` (`known`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Law ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front
+from Rattle.feed.crate.needs use candidate-page-returns-clause-law-goal
+from Rattle.feed.crate.proofs.Rank use slot_law
+from native.List use lengths
+
+pub candidate-page-returns-clause-law {𝓁} : candidate-page-returns-clause-law-goal {𝓁}
+candidate-page-returns-clause-law known = λ one small d j id e.
+    slot_law d
+      (grind (with_elements, at_bound, at_front, lengths))
+      (grind (with_elements, at_bound, at_front, lengths))
