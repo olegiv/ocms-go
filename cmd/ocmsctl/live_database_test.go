@@ -19,6 +19,7 @@ import (
 
 	"github.com/olegiv/ocms-go/internal/dbsnapshot"
 	"github.com/olegiv/ocms-go/internal/sitectl"
+	"github.com/olegiv/ocms-go/internal/testutil/sockettest"
 )
 
 // TestOcmsctlAsksRunningSitesForCopies: the App ocmsctl builds gives sitectl
@@ -66,11 +67,7 @@ func TestOcmsctlAsksRunningSitesForCopies(t *testing.T) {
 // fails the copy instead of falling back to a read-only one.
 func TestCopyRunningFallsBackOnlyForAReleaseWithoutCopies(t *testing.T) {
 	ctx := context.Background()
-	dir, err := os.MkdirTemp("", "occ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := sockettest.TempDir(t, dbsnapshot.SocketPath("app.db"))
 	db := filepath.Join(dir, "app.db")
 
 	if err := copyRunning(ctx, db, io.Discard); !errors.Is(err, sitectl.ErrNoOwnCopy) {
@@ -80,7 +77,7 @@ func TestCopyRunningFallsBackOnlyForAReleaseWithoutCopies(t *testing.T) {
 	if err := os.Mkdir(dbsnapshot.Dir(db), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	err = copyRunning(ctx, db, io.Discard)
+	err := copyRunning(ctx, db, io.Discard)
 	if !errors.Is(err, sitectl.ErrCopyServiceDown) || errors.Is(err, sitectl.ErrNoOwnCopy) {
 		t.Errorf("served before, nothing answers: %v, want sitectl.ErrCopyServiceDown", err)
 	}

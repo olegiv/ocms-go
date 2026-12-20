@@ -498,14 +498,14 @@ func (a *App) cronRuns(line string) string {
 	if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
 		return ""
 	}
-	user := 5
+	userIndex := 5
 	if strings.HasPrefix(fields[0], "@") {
-		user = 1
+		userIndex = 1
 	}
-	if len(fields) < user+3 || fields[user] != "root" || strings.Trim(fields[user+1], `"'`) != a.ctl() {
+	if len(fields) < userIndex+3 || fields[userIndex] != "root" || strings.Trim(fields[userIndex+1], `"'`) != a.ctl() {
 		return ""
 	}
-	return fields[user+2]
+	return fields[userIndex+2]
 }
 
 // writeLogrotate regenerates the logrotate configuration from the registry.

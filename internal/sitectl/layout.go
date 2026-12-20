@@ -171,7 +171,7 @@ func (a *App) markUnready(ctx context.Context, p *layoutPlan) {
 // goes onto, or stays on, the shared file.
 func (a *App) checkSiteReady(ctx context.Context, site Site) error {
 	if err := a.Probe(ctx, site, a.ReadyPath); err != nil {
-		return fmt.Errorf("%s does not answer %s (%v): it goes onto the shared file once it is ready; see %s logs %s",
+		return fmt.Errorf("%s does not answer %s (%w): it goes onto the shared file once it is ready; see %s logs %s",
 			site.ID, a.ReadyPath, err, filepath.Base(a.ctl()), site.ID)
 	}
 	return nil

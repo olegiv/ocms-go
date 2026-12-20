@@ -232,21 +232,6 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 	}
 	fs.DurationVar(&app.HealthTimeout, "health-timeout", app.HealthTimeout, "how long a restarted site gets to answer")
 
-	// sites resolves the remaining arguments to registry entries; with
-	// defaultAll, no arguments means every site.
-	sites := func(rest []string, defaultAll bool) ([]sitectl.Site, error) {
-		if len(rest) == 0 && !*all && !defaultAll {
-			return nil, errors.New("name at least one site, or use --all")
-		}
-		return app.Pick(rest, *all || len(rest) == 0)
-	}
-	one := func(rest []string) (sitectl.Site, error) {
-		if len(rest) != 1 {
-			return sitectl.Site{}, fmt.Errorf("%s takes exactly one site", command)
-		}
-		return app.Site(rest[0])
-	}
-
 	switch command {
 	case "version":
 		_, err := fmt.Fprintln(app.Stdout, versionLine())
@@ -302,7 +287,7 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 		if err != nil {
 			return err
 		}
-		picked, err := sites(rest, true)
+		picked, err := app.Pick(rest, *all || len(rest) == 0)
 		if err != nil {
 			return err
 		}
@@ -317,7 +302,7 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 			return errors.Join(err, errors.New("usage: ocmsctl releases [site]"))
 		}
 		if len(rest) == 1 {
-			site, err := one(rest)
+			site, err := app.Site(rest[0])
 			if err != nil {
 				return err
 			}
@@ -326,66 +311,10 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 		return app.PrintReleases()
 
 	case "health", "logs", "themes", "snapshot":
-		follow := fs.Bool("f", false, "follow the log")
-		fs.BoolVar(follow, "follow", false, "follow the log")
-		errorsOnly := fs.Bool("errors", false, "show the error log")
-		rest, err := parse(fs, args[1:])
-		if err != nil {
-			return err
-		}
-		if command == "themes" {
-			// Selected under the lock, like a lifecycle command's sites.
-			return app.WithDeployLock(func() error {
-				site, err := one(rest)
-				if err != nil {
-					return err
-				}
-				return app.InstallThemes(ctx, site, stdin)
-			})
-		}
-		site, err := one(rest)
-		if err != nil {
-			return err
-		}
-		switch command {
-		case "health":
-			return app.Health(ctx, site)
-		case "logs":
-			return app.Logs(ctx, site, 100, *follow, *errorsOnly)
-		default:
-			return app.Snapshot(ctx, site)
-		}
+		return runSingleSite(ctx, app, fs, args[1:], stdin)
 
 	case "backup", "check":
-		rest, err := parse(fs, args[1:])
-		if err != nil {
-			return err
-		}
-		if command == "check" {
-			if err := needRoot(); err != nil {
-				return err
-			}
-		}
-		// Every site (cron's --all) is selected inside, so that a broken
-		// registry reaches the alert hook. A wrong site name is the
-		// caller's mistake and fails here.
-		var picked []sitectl.Site
-		if len(rest) > 0 {
-			picked, err = sites(rest, false)
-			if err != nil {
-				return err
-			}
-		}
-		pick := func() ([]sitectl.Site, error) {
-			if picked != nil {
-				return picked, nil
-			}
-			return sites(rest, true)
-		}
-		if command == "backup" {
-			return app.Backup(ctx, pick)
-		}
-		return app.Check(ctx, pick)
+		return runBackupOrCheck(ctx, app, fs, all, args[1:])
 
 	case sitectl.SiteOpCommand:
 		// Internal: one site operation, run as the site user by a root
@@ -407,6 +336,66 @@ func run(ctx context.Context, app *sitectl.App, args []string, stdin io.Reader) 
 		return app.Send(ctx, site, args[2:], stdin)
 	}
 	return fmt.Errorf("unknown command %q (see ocmsctl help)", command)
+}
+
+func runSingleSite(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, args []string, stdin io.Reader) error {
+	follow := fs.Bool("f", false, "follow the log")
+	fs.BoolVar(follow, "follow", false, "follow the log")
+	errorsOnly := fs.Bool("errors", false, "show the error log")
+	rest, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	selectAndRun := func() error {
+		if len(rest) != 1 {
+			return fmt.Errorf("%s takes exactly one site", fs.Name())
+		}
+		site, err := app.Site(rest[0])
+		if err != nil {
+			return err
+		}
+		switch fs.Name() {
+		case "health":
+			return app.Health(ctx, site)
+		case "logs":
+			return app.Logs(ctx, site, 100, *follow, *errorsOnly)
+		case "themes":
+			return app.InstallThemes(ctx, site, stdin)
+		default:
+			return app.Snapshot(ctx, site)
+		}
+	}
+	if fs.Name() == "themes" {
+		// Select the site under the same lock as the theme installation.
+		return app.WithDeployLock(selectAndRun)
+	}
+	return selectAndRun()
+}
+
+func runBackupOrCheck(ctx context.Context, app *sitectl.App, fs *flag.FlagSet, all *bool, args []string) error {
+	rest, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if fs.Name() == "check" {
+		if err := needRoot(); err != nil {
+			return err
+		}
+	}
+	// Select all sites inside the operation so a broken registry reaches
+	// the alert hook. A wrong site name is the caller's mistake and fails here.
+	pick := func() ([]sitectl.Site, error) { return app.Pick(nil, true) }
+	if len(rest) > 0 {
+		picked, err := app.Pick(rest, *all)
+		if err != nil {
+			return err
+		}
+		pick = func() ([]sitectl.Site, error) { return picked, nil }
+	}
+	if fs.Name() == "backup" {
+		return app.Backup(ctx, pick)
+	}
+	return app.Check(ctx, pick)
 }
 
 // runMigrate runs migrate on this server, or with a host, installs this
