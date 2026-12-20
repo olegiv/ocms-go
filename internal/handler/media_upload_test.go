@@ -367,8 +367,8 @@ func TestMediaPickerListsOnlyRecordedVariants(t *testing.T) {
 	}
 	uploaded := make([]map[string]any, len(images))
 	stored := make([]store.Medium, len(images))
-	for i, image := range images {
-		uploaded[i], stored[i] = upload(image.name, image.width, image.height)
+	for i, img := range images {
+		uploaded[i], stored[i] = upload(img.name, img.width, img.height)
 	}
 
 	listed := httptest.NewRecorder()
@@ -387,26 +387,26 @@ func TestMediaPickerListsOnlyRecordedVariants(t *testing.T) {
 		}
 	}
 
-	for i, image := range images {
+	for i, img := range images {
 		m := stored[i]
 		listedItem := listedByID[float64(m.ID)]
 		if listedItem == nil {
-			t.Fatalf("list lacks %s: %s", image.name, listed.Body.String())
+			t.Fatalf("list lacks %s: %s", img.name, listed.Body.String())
 		}
-		for variant, wantListed := range image.want {
+		for variant, wantListed := range img.want {
 			file := filepath.Join(h.uploadDir, variant, m.Uuid, m.Filename)
 			_, statErr := os.Stat(file)
 			if wantListed && statErr != nil {
-				t.Fatalf("%s %s variant is missing: %v", image.name, variant, statErr)
+				t.Fatalf("%s %s variant is missing: %v", img.name, variant, statErr)
 			}
 			if !wantListed && !errors.Is(statErr, os.ErrNotExist) {
-				t.Fatalf("%s unexpectedly has a %s file (%v); pick another fixture size", image.name, variant, statErr)
+				t.Fatalf("%s unexpectedly has a %s file (%v); pick another fixture size", img.name, variant, statErr)
 			}
 			want := model.MediaURL(variant, m.Uuid, m.Filename)
 			for source, item := range map[string]map[string]any{"upload": uploaded[i], "list": listedItem} {
 				got, has := item[variant]
 				if has != wantListed || (wantListed && got != want) || item["thumbnail"] == nil || item["filepath"] == nil {
-					t.Fatalf("%s %s: %v, want %s listed: %v", image.name, source, item, variant, wantListed)
+					t.Fatalf("%s %s: %v, want %s listed: %v", img.name, source, item, variant, wantListed)
 				}
 			}
 		}

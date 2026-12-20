@@ -4,6 +4,7 @@
 package snippets
 
 import (
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -65,7 +66,8 @@ func TestSnippetExamples(t *testing.T) {
 			}
 			// Use the actual save validator for both placements and their shared budget.
 			if validationErr := values.validate(Values{}, Values{}); validationErr != nil {
-				if fields, ok := validationErr.(*fieldErrors); ok {
+				var fields *fieldErrors
+				if errors.As(validationErr, &fields) {
 					t.Fatalf("save-time validation: head.html: %v; footer.html: %v", fields.head, fields.footer)
 				}
 				t.Fatal(validationErr)

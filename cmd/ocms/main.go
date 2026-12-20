@@ -116,6 +116,103 @@ func registerSettingsRoutes(r chi.Router, route string, get, update http.Handler
 	r.Post(route, update) // HTML forms can't send PUT
 }
 
+func registerSessionTestRoutes(r chi.Router, sessionManager *scs.SessionManager) {
+	r.Get("/session/set", func(w http.ResponseWriter, r *http.Request) {
+		value := r.URL.Query().Get("value")
+		if value == "" {
+			value = "test-value"
+		}
+		sessionManager.Put(r.Context(), "test_key", value)
+		w.Header().Set(handler.HeaderContentType, "text/plain; charset=utf-8")
+		_, _ = fmt.Fprintf(w, "Session value set: %s\n", value)
+	})
+
+	r.Get("/session/get", func(w http.ResponseWriter, r *http.Request) {
+		value := sessionManager.GetString(r.Context(), "test_key")
+		w.Header().Set(handler.HeaderContentType, "text/plain; charset=utf-8")
+		if value == "" {
+			_, _ = fmt.Fprintln(w, "No session value found")
+		} else {
+			_, _ = fmt.Fprintf(w, "Session value: %s\n", value)
+		}
+	})
+}
+
+func configureFrontend404(r chi.Router, frontendHandler *handler.FrontendHandler, moduleRegistry *module.Registry) {
+	// Chi gives this fallback to mounted routers that have no 404 handler.
+	// Look up aliases on module mounts and keep the default plain 404 for misses.
+	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+		if module.IsPublicRouteRequest(req) && frontendHandler.RedirectRequestedPageAlias(w, req) {
+			return
+		}
+		http.NotFound(w, req)
+	})
+	frontendHandler.SetNonPage404Namespace(func(segment string) bool {
+		if public, classified := frontend404Segments[segment]; classified {
+			return !public
+		}
+		return moduleRegistry.HasPublicRouteSegment(segment)
+	})
+}
+
+func isAPIv2Write(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+// limitAPIv2RequestBody caps writes before huma parses them. Only multipart
+// uploads get the larger budget so the JSON decoder never sees oversized input.
+func limitAPIv2RequestBody(next http.Handler) http.Handler {
+	const (
+		maxV2MultipartBodyBytes int64 = 100 << 20 // 100 MiB
+		maxV2JSONBodyBytes      int64 = 1 << 20   // 1 MiB
+	)
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if isAPIv2Write(req.Method) {
+			limit := maxV2JSONBodyBytes
+			if strings.HasPrefix(req.Header.Get("Content-Type"), "multipart/") {
+				limit = maxV2MultipartBodyBytes
+			}
+			req.Body = http.MaxBytesReader(w, req.Body, limit)
+		}
+		next.ServeHTTP(w, req)
+	})
+}
+
+func useAPIv2Middleware(r chi.Router, db *sql.DB) {
+	apiV2RateLimiter := middleware.NewGlobalRateLimiter(100, 200)
+	r.Use(apiV2RateLimiter.Middleware())
+	r.Use(limitAPIv2RequestBody)
+	// Auth is required for write methods and for the authenticated-only
+	// /auth meta endpoint; other GETs accept unauthenticated calls and
+	// apply published-only visibility instead. Using ConditionalAPIKeyAuth
+	// preserves the specific rejection reasons (expired, IP policy, slot
+	// saturation, etc.) that OptionalAPIKeyAuth swallowed, while still
+	// allowing public reads of /api/v2/{status,pages,media,tags,categories}.
+	r.Use(middleware.ConditionalAPIKeyAuth(db, func(req *http.Request) bool {
+		return isAPIv2Write(req.Method) || req.URL.Path == "/api/v2/auth"
+	}))
+	// Per-API-key throttle on mutation routes only. v1 applied this limiter
+	// to the protected write group; applying it to reads (GET /pages, etc.)
+	// would break legitimate authenticated bulk-read flows that key-holders
+	// rely on. The global IP limiter above still caps unauthenticated and
+	// read-side abuse.
+	writeThrottle := middleware.APIRateLimit(10, 20)
+	r.Use(func(next http.Handler) http.Handler {
+		throttled := writeThrottle(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if isAPIv2Write(req.Method) {
+				throttled.ServeHTTP(w, req)
+			} else {
+				next.ServeHTTP(w, req)
+			}
+		})
+	})
+}
+
 // oauthEndpoints are the OAuth authorization server handlers.
 type oauthEndpoints interface {
 	Discovery(http.ResponseWriter, *http.Request)
@@ -2404,25 +2501,7 @@ func run(openBrowser bool, inspectRouter func(chi.Router) error) (runErr error) 
 
 	// Session test routes (development only)
 	if cfg.IsDevelopment() {
-		r.Get("/session/set", func(w http.ResponseWriter, r *http.Request) {
-			value := r.URL.Query().Get("value")
-			if value == "" {
-				value = "test-value"
-			}
-			sessionManager.Put(r.Context(), "test_key", value)
-			w.Header().Set(handler.HeaderContentType, "text/plain; charset=utf-8")
-			_, _ = fmt.Fprintf(w, "Session value set: %s\n", value)
-		})
-
-		r.Get("/session/get", func(w http.ResponseWriter, r *http.Request) {
-			value := sessionManager.GetString(r.Context(), "test_key")
-			w.Header().Set(handler.HeaderContentType, "text/plain; charset=utf-8")
-			if value == "" {
-				_, _ = fmt.Fprintln(w, "No session value found")
-			} else {
-				_, _ = fmt.Fprintf(w, "Session value: %s\n", value)
-			}
-		})
+		registerSessionTestRoutes(r, sessionManager)
 	}
 
 	// Admin routes (protected with CSRF)
@@ -2650,61 +2729,7 @@ func run(openBrowser bool, inspectRouter func(chi.Router) error) (runErr error) 
 
 	// REST API v2 — huma-generated OpenAPI 3.1 at /api/v2.
 	r.Route("/api/v2", func(r chi.Router) {
-		apiV2RateLimiter := middleware.NewGlobalRateLimiter(100, 200)
-		r.Use(apiV2RateLimiter.Middleware())
-		// Hard request-body cap applied to write methods, BEFORE huma's
-		// multipart/JSON parser touches the body. Two tiers matching v1:
-		//   - multipart/form-data: 100 MiB (file uploads)
-		//   - everything else (JSON, form-urlencoded): 1 MiB
-		// Keeping a blanket 100 MiB on JSON endpoints would let a caller
-		// push large objects into the decoder before rejection, a CPU/memory
-		// DoS vector on authenticated writes. GET/HEAD skip the wrap.
-		const (
-			maxV2MultipartBodyBytes int64 = 100 << 20 // 100 MiB
-			maxV2JSONBodyBytes      int64 = 1 << 20   // 1 MiB
-		)
-		r.Use(func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				switch req.Method {
-				case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-					limit := maxV2JSONBodyBytes
-					if strings.HasPrefix(req.Header.Get("Content-Type"), "multipart/") {
-						limit = maxV2MultipartBodyBytes
-					}
-					req.Body = http.MaxBytesReader(w, req.Body, limit)
-				}
-				next.ServeHTTP(w, req)
-			})
-		})
-		// Auth is required for write methods and for the authenticated-only
-		// /auth meta endpoint; other GETs accept unauthenticated calls and
-		// apply published-only visibility instead. Using ConditionalAPIKeyAuth
-		// preserves the specific rejection reasons (expired, IP policy, slot
-		// saturation, etc.) that OptionalAPIKeyAuth swallowed, while still
-		// allowing public reads of /api/v2/{status,pages,media,tags,categories}.
-		r.Use(middleware.ConditionalAPIKeyAuth(db, func(req *http.Request) bool {
-			switch req.Method {
-			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-				return true
-			}
-			return req.URL.Path == "/api/v2/auth"
-		}))
-		// Per-API-key throttle on mutation routes only. v1 applied this limiter
-		// to the protected write group; applying it to reads (GET /pages, etc.)
-		// would break legitimate authenticated bulk-read flows that key-holders
-		// rely on. The global IP limiter above still caps unauthenticated and
-		// read-side abuse.
-		writeThrottle := middleware.APIRateLimit(10, 20)
-		r.Use(func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				switch req.Method {
-				case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-					writeThrottle(next).ServeHTTP(w, req)
-				default:
-					next.ServeHTTP(w, req)
-				}
-			})
-		})
+		useAPIv2Middleware(r, db)
 
 		v2Queries := store.New(db)
 		v2Events := service.NewEventService(db)
@@ -2771,20 +2796,7 @@ func run(openBrowser bool, inspectRouter func(chi.Router) error) (runErr error) 
 
 	// Register module public routes
 	moduleRegistry.RouteAll(r)
-	// Chi gives this fallback to mounted routers that have no 404 handler.
-	// Look up aliases on module mounts and keep the default plain 404 for misses.
-	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
-		if module.IsPublicRouteRequest(req) && frontendHandler.RedirectRequestedPageAlias(w, req) {
-			return
-		}
-		http.NotFound(w, req)
-	})
-	frontendHandler.SetNonPage404Namespace(func(segment string) bool {
-		if public, classified := frontend404Segments[segment]; classified {
-			return !public
-		}
-		return moduleRegistry.HasPublicRouteSegment(segment)
-	})
+	configureFrontend404(r, frontendHandler, moduleRegistry)
 
 	// Create server with appropriate timeouts
 	srv := &http.Server{

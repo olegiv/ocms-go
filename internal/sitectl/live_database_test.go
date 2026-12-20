@@ -25,6 +25,7 @@ import (
 
 	"github.com/olegiv/ocms-go/internal/dbfile"
 	"github.com/olegiv/ocms-go/internal/dbsnapshot"
+	"github.com/olegiv/ocms-go/internal/testutil/sockettest"
 )
 
 // TestLiveDatabaseCopiesGoThroughSnapshotDB: a site's live database is read
@@ -101,18 +102,6 @@ func callName(call *ast.CallExpr) string {
 	return ""
 }
 
-// shortSiteDir is a temporary directory short enough for the copy socket
-// (t.TempDir can exceed sun_path on macOS).
-func shortSiteDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "ldb")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
-
 // liveSiteDB writes a WAL database with rows rows at dir/app.db.
 func liveSiteDB(t *testing.T, dir string, rows int) string {
 	t.Helper()
@@ -173,9 +162,9 @@ func (h *heldUntilCopied) Close() error {
 
 func TestSnapshotDBNeverWritesToARunningSitesDatabase(t *testing.T) {
 	ctx := context.Background()
-	dir := shortSiteDir(t)
+	dir := sockettest.TempDir(t, dbsnapshot.SocketPath("app.db"))
 	src := liveSiteDB(t, dir, 7)
-	marker := liveSiteDB(t, shortSiteDir(t), 3) // what a running site's own copy holds here
+	marker := liveSiteDB(t, t.TempDir(), 3) // what a running site's own copy holds here
 	var stdout, stderr bytes.Buffer
 	app := &App{Stdout: &stdout, Stderr: &stderr}
 	dst := func(name string) string { return filepath.Join(t.TempDir(), name) }
@@ -285,7 +274,7 @@ func TestSnapshotDBNeverWritesToARunningSitesDatabase(t *testing.T) {
 	})
 
 	t.Run("a maintenance command holds it alone: nothing copied", func(t *testing.T) {
-		maintenance := liveSiteDB(t, shortSiteDir(t), 1)
+		maintenance := liveSiteDB(t, t.TempDir(), 1)
 		alone, err := dbfile.Lock(maintenance, true) // ocms migrate, say
 		if err != nil {
 			t.Fatal(err)
@@ -526,7 +515,7 @@ const liveShmMap = "7f1c2a000000-7f1c2a008000 rw-s 00000000 103:01 46006304     
 // neither file; a read-write copy would checkpoint and remove the WAL.
 func TestSnapshotDBNeverWritesTheDatabase(t *testing.T) {
 	ctx := context.Background()
-	live := shortSiteDir(t)
+	live := t.TempDir()
 	db, err := sql.Open("sqlite", filepath.Join(live, "app.db")+"?_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(0)")
 	if err != nil {
 		t.Fatal(err)
@@ -540,7 +529,7 @@ func TestSnapshotDBNeverWritesTheDatabase(t *testing.T) {
 		}
 	}
 	// The files as a killed process leaves them: copied while still open.
-	crashed := shortSiteDir(t)
+	crashed := t.TempDir()
 	for _, name := range []string{"app.db", "app.db-wal"} {
 		data, err := os.ReadFile(filepath.Join(live, name))
 		if err != nil {
@@ -602,7 +591,7 @@ func TestMonitorStillReportsFailedRestartsAfterARefusal(t *testing.T) {
 
 func TestSnapshotsOfADamagedDatabaseFail(t *testing.T) {
 	ctx := context.Background()
-	dir := shortSiteDir(t)
+	dir := t.TempDir()
 	src := filepath.Join(dir, "app.db")
 	// Damage that VACUUM INTO copies as it is and only the integrity check
 	// finds: a NULL in a column the schema now declares NOT NULL.
@@ -638,7 +627,7 @@ func TestACopyServiceThatDoesNotAnswerIsRetriedThenFails(t *testing.T) {
 	ctx := context.Background()
 	defer func(d time.Duration) { copyServiceRetry = d }(copyServiceRetry)
 	copyServiceRetry = 0
-	src := liveSiteDB(t, shortSiteDir(t), 4)
+	src := liveSiteDB(t, t.TempDir(), 4)
 	running, err := dbfile.Lock(src, false)
 	if err != nil {
 		t.Fatal(err)

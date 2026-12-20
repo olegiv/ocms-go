@@ -10,7 +10,6 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"image"
 	"image/jpeg"
 	"os"
 	"path/filepath"
@@ -129,7 +128,7 @@ func seedDemoPhoto(ctx context.Context, q *Queries, userID int64, langCode, uplo
 	}
 
 	for name, variant := range model.ImageVariants {
-		var resized image.Image = src
+		resized := src
 		switch {
 		case variant.Crop:
 			resized = imaging.Fill(src, variant.Width, variant.Height, imaging.Center, imaging.Lanczos)

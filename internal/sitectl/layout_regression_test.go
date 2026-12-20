@@ -60,6 +60,17 @@ func TestLayoutRetryRequiresReadiness(t *testing.T) {
 	requirePoliciesHold(t, env, sites)
 }
 
+func TestCheckSiteReadyPreservesProbeError(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	app := &App{Name: "ocms", ReadyPath: "/health/ready"}
+	err := app.checkSiteReady(ctx, Site{ID: "demo", Port: 8080})
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "demo does not answer /health/ready") ||
+		!strings.Contains(err.Error(), "see ocmsctl logs demo") {
+		t.Fatalf("expected probe cause and site log hint, got %v", err)
+	}
+}
+
 // TestShareRequiresReadiness: a deploy onto a site's own track that fails
 // its readiness check leaves the site running the new bytes; site share
 // must not put it on the shared file until it is ready.

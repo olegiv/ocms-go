@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"strings"
 	"testing"
 	"time"
@@ -33,8 +34,7 @@ func topLevelUpdateFrom(stmt string) bool {
 		case ')':
 			depth--
 		case 'f', 'F':
-			boundary := i == 0 || !(stmt[i-1] == '_' || stmt[i-1] >= '0' && stmt[i-1] <= '9' ||
-				stmt[i-1] >= 'a' && stmt[i-1] <= 'z' || stmt[i-1] >= 'A' && stmt[i-1] <= 'Z')
+			boundary := i == 0 || !syntax.IsWordChar(rune(stmt[i-1]))
 			if depth == 0 && boundary && sqlFromWord.MatchString(stmt[i:]) {
 				return true
 			}
@@ -79,7 +79,8 @@ func TestTopLevelUpdateFrom(t *testing.T) {
 		"UPDATE a SET v = (SELECT id FROM b WHERE b.x = a.x)":   false,
 		"UPDATE a SET v = 1 WHERE EXISTS (SELECT 1 FROM b)":     false,
 		"UPDATE a SET from_id = 1, v_from = 2":                  false,
-		"SELECT 1 FROM b":                                       false,
+		"UPDATE a SET sentFrom = 1, v2from = 2, XFROM = 3":      false,
+		"SELECT 1 FROM b": false,
 	} {
 		if got := topLevelUpdateFrom(stmt); got != want {
 			t.Errorf("topLevelUpdateFrom(%q) = %v, want %v", stmt, got, want)

@@ -46,12 +46,12 @@ func (v Values) Fields(lang string, sanitize bool, current *Values, validationEr
 }
 
 func fieldError(lang string, err error) string {
-	switch err {
-	case ErrTooLarge:
+	switch {
+	case errors.Is(err, ErrTooLarge):
 		return i18n.T(lang, "snippets.too_large", maxFieldBytes/1024)
-	case errFragment:
+	case errors.Is(err, errFragment):
 		return i18n.T(lang, "snippets.invalid_fragment")
-	case errStylesheetOrigins:
+	case errors.Is(err, errStylesheetOrigins):
 		return i18n.T(lang, "snippets.too_many_origins", maxStylesheetOrigins, maxStylesheetBytes)
 	default:
 		return ""

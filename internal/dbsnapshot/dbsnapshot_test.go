@@ -20,18 +20,13 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/olegiv/ocms-go/internal/testutil/sockettest"
 )
 
-// shortDir is a temporary directory short enough for a Unix socket path
-// (t.TempDir can exceed sun_path on macOS).
 func shortDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "dbs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	return sockettest.TempDir(t, SocketPath("ocms.db"))
 }
 
 // liveDB opens a WAL database at dir/ocms.db as the server does, with rows.
@@ -246,9 +241,7 @@ func TestServeRemovesLeftovers(t *testing.T) {
 }
 
 func TestSocketPathLengths(t *testing.T) {
-	// Keep the fixture root short even when macOS supplies a long TMPDIR.
-	t.Setenv("TMPDIR", "/tmp")
-	root := shortDir(t)
+	root := sockettest.TempDir(t, SocketPath(filepath.Join("é", "ocms.db")))
 	for _, size := range []int{103, 104, 133} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
 			// The limit counts bytes, including those in a multibyte name.
