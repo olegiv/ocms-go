@@ -734,6 +734,28 @@ OCMS_SESSION_SECRET=test-secret-key-32-bytes-long!!! go test -v ./internal/middl
 OCMS_SESSION_SECRET=test-secret-key-32-bytes-long!!! go test -v ./internal/api/v2/...
 ```
 
+### Blog pagination and Recent Posts
+
+Run `go test -count=1 -run '^(TestBlog|TestSidebar)' ./internal/store ./internal/handler`
+when changing blog selection, ordering or the sidebar. Production and
+ordinary tests need only Go and SQLite for this feature.
+
+- **Wrong order or missing ID.** Compare `ReadBlogPage` and `ListRecentBlogPosts`
+  with `TestBlogRattleReference`. The 302 recorded requests cover 52 sets of
+  eligible articles. Order dated posts newest first, put undated posts last
+  and break ties by descending ID.
+- **A post appears early.** Check the language and visibility filters and
+  the inclusive publication cutoff in `TestBlogEligibility`,
+  `TestBlogPublicationAndPagination` and `TestSidebarPublication`.
+  Rattle sees only eligible articles. Go tests also check the read snapshot.
+- **A reference mismatch.** Preserve `internal/store/testdata/blog_rattle.json`
+  while diagnosing the failure. Never copy SQLite results into the fixture.
+  The [reference instructions](internal/store/testdata/rattle/README.md)
+  describe the pinned source, proofs and optional live check. Set
+  `OCMS_RATTLE_FEED` only to a trusted compiled reference for that test.
+  If the ordering rule changes, review the specification and proofs before
+  recording new answers from the verified reference.
+
 ## Documentation
 
 Additional documentation is available in the `docs/` directory:

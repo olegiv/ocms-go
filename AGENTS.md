@@ -90,6 +90,19 @@ action. Approving a larger task (for example "cut the release") is not that
 - Add tests for new handlers, middleware, store queries, and module behavior.
 - Prefer deterministic unit tests; cover edge cases and permission/security paths.
 
+### Blog pagination and Recent Posts
+
+- For changes to blog selection, ordering, pagination or Recent Posts, run
+  `go test -count=1 -run '^(TestBlog|TestSidebar)' ./internal/store ./internal/handler`.
+- Check visibility, language and publication times in Go. A post becomes
+  eligible at its publication time. The Rattle proof starts with eligible
+  IDs and dates and covers ordering and page selection only.
+- Keep `internal/store/testdata/blog_rattle.json` independent of SQLite.
+  Investigate mismatches against the [Rattle reference](internal/store/testdata/rattle/README.md)
+  before changing the query or expected IDs. Never generate answers from the
+  query under test. Use `OCMS_RATTLE_FEED` only for an optional comparison
+  with a trusted build of the checked reference.
+
 ## Development MFA for Coding Agents
 
 - Codex and Claude Code share `bin/ocms-dev-auth`; build it with

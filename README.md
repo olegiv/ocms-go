@@ -24,6 +24,7 @@ Most modern CMSs are PHP monoliths (WordPress, Drupal), Node-heavy with build st
 - **One binary.** `scp` it to a server, run it. No PHP-FPM, no Node toolchain, no Docker required.
 - **Admin UI included.** HTMX + Alpine.js, server-rendered. No SPA, no build pipeline, no JS framework lock-in.
 - **REST API for headless use.** Bearer-token auth, per-key permissions, rate limiting, source-CIDR allowlists.
+- **Predictable blog pagination.** Even when posts share a timestamp, each post has a stable place in an unchanged listing. [Go tests check SQLite against a formally verified Rattle reference](#blog-pagination-and-rattle).
 - **Security defaults that aren't opt-in.** Argon2id, two-factor authentication required in production, CSP with nonces, CSRF, hCaptcha on forms, signed embed-proxy tokens, HMAC-signed webhooks.
 - **Production-tested.** Powers [ocms.tech](https://ocms.tech), [it-digest.info](https://it-digest.info) and [opossum.su](https://opossum.su).
 
@@ -1078,6 +1079,25 @@ Check for vulnerabilities:
 ```bash
 govulncheck ./...
 ```
+
+### Blog pagination and Rattle
+
+If three posts share a publication time, which two belong on the first
+page? oCMS puts the higher IDs first. The [Rattle reference](internal/store/testdata/rattle/README.md)
+proves which eligible ID belongs in each position. Go and SQLite serve
+the blog. Running oCMS and its ordinary tests requires no Rattle installation.
+
+The [Go regression test](internal/store/blog_rattle_test.go) checks SQLite
+against 302 recorded answers and checks Recent Posts where the first page
+covers the sidebar. Separate tests check publication times, language and
+the rendered pages. Run both sets from the repository root.
+
+```bash
+go test -count=1 -run '^(TestBlog|TestSidebar)' ./internal/store ./internal/handler
+```
+
+See [Formal Verification with Rattle](https://github.com/olegiv/ocms-go/wiki/Formal-Verification-with-Rattle)
+for a worked example, the proof's scope and the integration measurements.
 
 ## Wiki
 
