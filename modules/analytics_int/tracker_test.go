@@ -4,11 +4,20 @@
 package analytics_int
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/olegiv/ocms-go/internal/middleware"
+	"github.com/olegiv/ocms-go/internal/store"
+	"github.com/olegiv/ocms-go/internal/testutil"
 )
 
 // runStringExtractTests runs table-driven tests for string extraction functions.
@@ -303,6 +312,222 @@ func TestResponseWriter(t *testing.T) {
 
 		if rw.status != http.StatusCreated {
 			t.Errorf("status = %d, want %d (first call)", rw.status, http.StatusCreated)
+		}
+	})
+}
+
+// Use Core's file-backed WAL database with a competing writer. Only shorten
+// the busy wait for the tracking connection so the tests don't take 5s each.
+func TestPageViewWriterContention(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		release bool
+	}{
+		{"released during retry", true},
+		{"sustained", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, cleanup := testutil.TestDB(t)
+			defer cleanup()
+			m := testModule(t, db)
+			defer func() { _ = m.Shutdown() }()
+			var logs bytes.Buffer
+			m.ctx.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))
+
+			db.SetMaxOpenConns(2)
+			writer, err := db.Begin() // Core uses BEGIN IMMEDIATE.
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = writer.Rollback() }()
+			if _, err := db.Exec("PRAGMA busy_timeout = 100"); err != nil {
+				t.Fatal(err)
+			}
+
+			view := &PageView{
+				Path: "/private-path", VisitorHash: "private-visitor", SessionHash: "private-session",
+				CreatedAt: time.Now().Add(-90 * time.Minute),
+			}
+			done := make(chan error, 1)
+			m.bgWG.Go(func() { done <- m.insertPageView(view) })
+			if tc.release {
+				// Observe a failed first attempt before unlocking. Releasing
+				// during SQLite's initial busy wait would mask a missing retry.
+				for len(m.viewRetries) == 0 {
+					select {
+					case err := <-done:
+						t.Fatalf("insert finished before retry: %v", err)
+					case <-time.After(time.Millisecond):
+					}
+				}
+				if err := writer.Rollback(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err = <-done
+			if len(m.viewRetries) != 0 {
+				t.Fatal("retry slot leaked")
+			}
+			var total, matching int
+			if scanErr := db.QueryRow(`
+				SELECT COUNT(*), COUNT(*) FILTER (WHERE path=? AND visitor_hash=? AND session_hash=? AND created_at=?)
+				FROM page_analytics_views`, view.Path, view.VisitorHash, view.SessionHash,
+				view.CreatedAt.Format(datetimeFormat)).Scan(&total, &matching); scanErr != nil {
+				t.Fatal(scanErr)
+			}
+			if !tc.release {
+				if !store.IsSQLiteBusy(err) || total != 0 {
+					t.Fatalf("err=%v rows=%d", err, total)
+				}
+				log := logs.String()
+				if strings.Count(log, "\n") != 1 || !strings.Contains(log, "attempts=3") ||
+					!strings.Contains(log, "SQLite writer contention") || strings.Contains(log, "private-") {
+					t.Fatalf("want one anonymized diagnostic, got %q", log)
+				}
+				return
+			}
+			if err != nil || total != 1 || matching != 1 || logs.Len() != 0 {
+				t.Fatalf("err=%v rows=%d matching=%d log=%q", err, total, matching, logs.String())
+			}
+			if err := m.aggregateHourly(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var views, visitors int
+			if err := db.QueryRow("SELECT views, unique_visitors FROM page_analytics_hourly WHERE path=?", view.Path).
+				Scan(&views, &visitors); err != nil || views != 1 || visitors != 1 {
+				t.Fatalf("hourly views=%d visitors=%d err=%v", views, visitors, err)
+			}
+		})
+	}
+}
+
+func TestPageViewPermanentFailure(t *testing.T) {
+	db, cleanup := testutil.TestDB(t)
+	defer cleanup()
+	m := testModule(t, db)
+	defer func() { _ = m.Shutdown() }()
+	var logs bytes.Buffer
+	m.ctx.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))
+	// A lock-like message with a constraint result code must not be retried
+	// or copied into the log.
+	if _, err := db.Exec(`CREATE TRIGGER reject_view BEFORE INSERT ON page_analytics_views
+		BEGIN SELECT RAISE(ABORT, 'database is locked (SQLITE_BUSY) private-id'); END`); err != nil {
+		t.Fatal(err)
+	}
+	err := m.insertPageView(&PageView{Path: "/private-id", CreatedAt: time.Now()})
+	if err == nil || !strings.Contains(err.Error(), "private-id") {
+		t.Fatalf("trigger error = %v", err)
+	}
+	log := logs.String()
+	if strings.Count(log, "\n") != 1 || !strings.Contains(log, "attempts=1") ||
+		!strings.Contains(log, "SQLite error") || strings.Contains(log, "private-id") {
+		t.Fatalf("unexpected diagnostic %q", log)
+	}
+}
+
+func TestPageViewShutdownDuringLock(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		saltAge  time.Duration
+		maxConns int
+	}{
+		{"insert", 0, 2},
+		{"salt rotation", 48 * time.Hour, 2},
+		{"waiting for a connection", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, cleanup := testutil.TestDB(t)
+			defer cleanup()
+			m := testModule(t, db)
+			settings := m.settingsSnapshot()
+			settings.Enabled = true
+			settings.SaltCreatedAt = time.Now().Add(-tc.saltAge)
+			db.SetMaxOpenConns(tc.maxConns)
+			m.storeSettings(&settings)
+			var logs bytes.Buffer
+			m.ctx.Logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelError}))
+			writer, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = writer.Rollback() }()
+
+			handler := m.TrackingMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte("delivered"))
+			}))
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/private-page", nil)
+			r.Header.Set("User-Agent", "Mozilla/5.0")
+			handler.ServeHTTP(w, r)
+			if w.Code != http.StatusOK || w.Body.String() != "delivered" {
+				t.Errorf("response = %d %q", w.Code, w.Body.String())
+			}
+			if err := m.Shutdown(); err != nil {
+				t.Fatal(err)
+			}
+			log := logs.String()
+			if tc.maxConns == 1 {
+				if log != "" {
+					t.Fatalf("tracking should stop during the IP exclusion check: %q", log)
+				}
+				return
+			}
+			if !strings.Contains(log, "attempts=1") || !strings.Contains(log, "module shutdown") || strings.Contains(log, "private-page") {
+				t.Fatalf("expected cancellation of the blocked insert, got %q", log)
+			}
+		})
+	}
+}
+
+type viewBusyError struct{}
+
+func (viewBusyError) Error() string { return "busy" }
+func (viewBusyError) Code() int     { return 5 } // SQLITE_BUSY
+
+// Simulate a busy handler consuming most of the budget. The same deadline
+// must interrupt a second blocked insert.
+func TestPageViewRetryBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &Module{trackingCtx: t.Context(), bgCtx: t.Context(), viewRetries: make(chan struct{}, 1)}
+		start := time.Now()
+		calls := 0
+		n, err := m.writePageView(func(ctx context.Context) error {
+			calls++
+			if calls == 1 {
+				time.Sleep(5 * time.Second)
+				return viewBusyError{}
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		if n != 2 || calls != n || !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != viewWriteBudget {
+			t.Fatalf("attempts=%d calls=%d err=%v elapsed=%s", n, calls, err, time.Since(start))
+		}
+	})
+}
+
+func TestPageViewRetryLimitAndShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &Module{trackingCtx: t.Context(), viewRetries: make(chan struct{}, 1)}
+		m.bgCtx, m.bgCancel = context.WithCancel(t.Context())
+		busy := func(context.Context) error { return viewBusyError{} }
+		m.bgWG.Go(func() {
+			if n, err := m.writePageView(busy); n != 1 || !errors.Is(err, context.Canceled) {
+				t.Errorf("shutdown during backoff: attempts=%d err=%v", n, err)
+			}
+		})
+		synctest.Wait() // one view in backoff, holding the only retry slot
+		start := time.Now()
+		for range 100 {
+			if n, err := m.writePageView(busy); n != 1 || !store.IsSQLiteBusy(err) {
+				t.Fatalf("saturated: attempts=%d err=%v", n, err)
+			}
+		}
+		if err := m.Shutdown(); err != nil {
+			t.Fatal(err)
+		}
+		if len(m.viewRetries) != 0 || time.Since(start) != 0 {
+			t.Fatalf("retries still active or queued: slots=%d elapsed=%s", len(m.viewRetries), time.Since(start))
 		}
 	})
 }

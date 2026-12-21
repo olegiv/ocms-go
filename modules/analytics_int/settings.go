@@ -139,7 +139,7 @@ func (m *Module) saveSettings(settings *Settings) error {
 
 // saveSalt saves only the salt (called during rotation).
 func (m *Module) saveSalt(newSalt string) error {
-	_, err := m.ctx.DB.Exec(`
+	_, err := m.ctx.DB.ExecContext(m.trackingCtx, `
 		UPDATE page_analytics_settings
 		SET current_salt = ?, salt_created_at = CURRENT_TIMESTAMP
 		WHERE id = 1

@@ -64,6 +64,13 @@ type Module struct {
 	bgWG     sync.WaitGroup
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
+
+	// Accepted views get a short grace period for tracking lookups,
+	// salt rotation and their first insert.
+	// Retries use bgCtx and stop immediately on shutdown.
+	trackingCtx    context.Context
+	cancelTracking context.CancelFunc
+	viewRetries    chan struct{}
 }
 
 // bgShutdownWait is how long Shutdown waits for the module's background work
@@ -87,6 +94,8 @@ func New() *Module {
 // Init initializes the module.
 func (m *Module) Init(ctx *module.Context) error {
 	m.ctx = ctx
+	m.trackingCtx, m.cancelTracking = context.WithCancel(context.Background())
+	m.viewRetries = make(chan struct{}, 4)
 
 	// Load settings. If they cannot be read, run with tracking off and write
 	// nothing: the defaults would switch tracking on, and saving them with the
@@ -155,6 +164,13 @@ func (m *Module) Init(ctx *module.Context) error {
 func (m *Module) Shutdown() error {
 	if m.bgCancel != nil {
 		m.bgCancel()
+	}
+	if m.cancelTracking != nil {
+		// Drain healthy writes, but interrupt SQLite's five-second busy
+		// handler well before the two-second shutdown limit.
+		timer := time.AfterFunc(250*time.Millisecond, m.cancelTracking)
+		defer timer.Stop()
+		defer m.cancelTracking()
 	}
 	if m.cron != nil {
 		// Stop returns at once; its context ends when the running jobs do.
@@ -629,7 +645,7 @@ func (m *Module) getSiteDomain() string {
 	}
 
 	var siteURL string
-	err := m.ctx.DB.QueryRow(`SELECT value FROM config WHERE key = 'site_url'`).Scan(&siteURL)
+	err := m.ctx.DB.QueryRowContext(m.trackingCtx, `SELECT value FROM config WHERE key = 'site_url'`).Scan(&siteURL)
 	if err != nil || siteURL == "" {
 		return ""
 	}
@@ -667,7 +683,7 @@ func (m *Module) getExcludedIPs() []string {
 	}
 
 	var value string
-	err := m.ctx.DB.QueryRow(`SELECT value FROM config WHERE key = 'excluded_ips'`).Scan(&value)
+	err := m.ctx.DB.QueryRowContext(m.trackingCtx, `SELECT value FROM config WHERE key = 'excluded_ips'`).Scan(&value)
 	if err != nil || value == "" {
 		return nil
 	}

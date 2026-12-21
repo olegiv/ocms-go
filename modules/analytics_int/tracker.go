@@ -4,12 +4,16 @@
 package analytics_int
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/olegiv/ocms-go/internal/middleware"
+	"github.com/olegiv/ocms-go/internal/store"
 	"github.com/olegiv/ocms-go/internal/util"
 )
 
@@ -150,7 +154,9 @@ type requestIdentity struct {
 func (m *Module) extractIdentity(r *http.Request) *requestIdentity {
 	ip := getRealIP(r)
 
-	if excludedIPs := m.getExcludedIPs(); len(excludedIPs) > 0 && util.MatchesIPList(ip, excludedIPs) {
+	// A canceled exclusion lookup is not permission to track this request.
+	excludedIPs := m.getExcludedIPs()
+	if m.trackingCtx.Err() != nil || (len(excludedIPs) > 0 && util.MatchesIPList(ip, excludedIPs)) {
 		return nil
 	}
 
@@ -203,25 +209,89 @@ func (m *Module) trackPageView(r *http.Request) {
 		CreatedAt:      timeNow(),
 	}
 
-	// Insert into database
-	if err := m.insertPageView(view); err != nil {
-		m.ctx.Logger.Error("failed to insert page view", "error", err, "path", util.BoundedLogField(view.Path))
-	}
+	_ = m.insertPageView(view) // Logs a single failure after the last attempt.
 }
 
-// insertPageView inserts a page view record into the database.
+// insertPageView retries only this standalone INSERT. A SQLite lock error
+// leaves it unapplied. Other errors may have an ambiguous outcome.
 func (m *Module) insertPageView(view *PageView) error {
-	// Format time in SQLite-compatible format (ISO8601 without timezone)
-	createdAtStr := view.CreatedAt.Format("2006-01-02 15:04:05")
-	_, err := m.ctx.DB.Exec(`
+	const query = `
 		INSERT INTO page_analytics_views (
 			visitor_hash, path, page_id, referrer_domain, country_code,
 			browser, os, device_type, language, session_hash, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, view.VisitorHash, view.Path, view.PageID, view.ReferrerDomain,
+	`
+	args := []any{view.VisitorHash, view.Path, view.PageID, view.ReferrerDomain,
 		view.CountryCode, view.Browser, view.OS, view.DeviceType,
-		view.Language, view.SessionHash, createdAtStr)
+		view.Language, view.SessionHash, view.CreatedAt.Format(datetimeFormat)}
+	attempts, err := m.writePageView(func(ctx context.Context) error {
+		_, err := m.ctx.DB.ExecContext(ctx, query, args...)
+		return err
+	})
+	if err != nil {
+		// Neither the URL nor the driver's error text is safe to log.
+		m.ctx.Logger.Error("failed to insert page view", "attempts", attempts, "reason", viewWriteReason(err, attempts))
+	}
 	return err
+}
+
+// The budget includes connection acquisition and SQLite's 5s busy handler.
+// A retry gets only the remaining time, never another full busy timeout.
+const viewWriteBudget = 6 * time.Second
+
+func (m *Module) writePageView(insert func(context.Context) error) (int, error) {
+	deadline := time.Now().Add(viewWriteBudget)
+	first, cancel := context.WithDeadline(m.trackingCtx, deadline)
+	err := insert(first)
+	cancel()
+	if !store.IsSQLiteBusy(err) {
+		return 1, err
+	}
+
+	// Bound additional work across requests. Never queue behind another
+	// retry or launch another goroutine while the writer is blocked.
+	select {
+	case m.viewRetries <- struct{}{}:
+		defer func() { <-m.viewRetries }()
+	default:
+		return 1, err
+	}
+	ctx, stop := context.WithDeadline(m.bgCtx, deadline)
+	defer stop()
+	attempts := 1
+	for _, delay := range [...]time.Duration{25 * time.Millisecond, 50 * time.Millisecond} {
+		select {
+		case <-ctx.Done():
+			return attempts, ctx.Err()
+		case <-time.After(delay):
+		}
+		attempts++
+		err = insert(ctx)
+		if !store.IsSQLiteBusy(err) {
+			break
+		}
+	}
+	return attempts, err
+}
+
+func viewWriteReason(err error, attempts int) string {
+	var sqliteErr interface{ Code() int }
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "module shutdown"
+	case errors.Is(err, context.DeadlineExceeded) && attempts > 1:
+		return "write timed out after SQLite contention"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "page view write timed out"
+	case store.IsSQLiteBusy(err) && attempts == 1:
+		return "SQLite contention, retry slots full"
+	case store.IsSQLiteBusy(err):
+		return "SQLite writer contention"
+	case errors.As(err, &sqliteErr):
+		return fmt.Sprintf("SQLite error %d", sqliteErr.Code())
+	default:
+		return "database write error"
+	}
 }
 
 // getRealIP extracts the client IP using shared trusted-proxy-aware logic.
