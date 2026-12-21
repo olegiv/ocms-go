@@ -785,13 +785,16 @@ func (h *FormsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = h.queries.DeleteForm(r.Context(), id)
+	err = h.deleteForm(r.Context(), id)
 	if err != nil {
 		slog.Error("failed to delete form", "error", err, "form_id", id)
 		http.Error(w, "Error deleting form", http.StatusInternalServerError)
 		return
 	}
 
+	if h.cacheManager != nil {
+		h.cacheManager.Translation.InvalidateType(model.EntityTypeForm)
+	}
 	slog.Info("form deleted", "form_id", id, "deleted_by", middleware.GetUserID(r))
 
 	if r.Header.Get("HX-Request") == "true" {
@@ -800,6 +803,24 @@ func (h *FormsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	flashSuccess(w, r, h.renderer, redirectAdminForms, "Form deleted successfully")
+}
+
+func (h *FormsHandler) deleteForm(ctx context.Context, id int64) error {
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := h.queries.WithTx(tx)
+	if err := q.DeleteTranslationsRelatedToEntity(ctx, store.DeleteTranslationsRelatedToEntityParams{
+		EntityType: model.EntityTypeForm, EntityID: id, TranslationID: id,
+	}); err != nil {
+		return err
+	}
+	if err := q.DeleteForm(ctx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // AddFieldRequest represents the JSON request for adding a form field.
@@ -1932,46 +1953,6 @@ func (h *FormsHandler) loadFormLanguageInfo(ctx context.Context, form store.Form
 	)
 }
 
-// setupFormTranslation validates langCode, gets target language, and generates unique slug.
-// Returns nil, false if validation failed (flash message sent).
-func (h *FormsHandler) setupFormTranslation(
-	w http.ResponseWriter,
-	r *http.Request,
-	entityID int64,
-	sourceSlug string,
-	redirectURL string,
-) (*translationSetupResult, bool) {
-	langCode := chi.URLParam(r, "langCode")
-	if langCode == "" {
-		flashError(w, r, h.renderer, redirectURL, "Language code is required")
-		return nil, false
-	}
-
-	// Validate language and check for existing translation
-	tc, ok := getTargetLanguageForTranslation(w, r, h.queries, h.renderer, langCode, redirectURL, model.EntityTypeForm, entityID)
-	if !ok {
-		return nil, false
-	}
-
-	// Generate a unique slug within the target language's public form route.
-	translatedSlug, err := generateUniqueSlug(sourceSlug, langCode, func(slug string) (int64, error) {
-		return h.queries.FormSlugExistsForLanguage(r.Context(), store.FormSlugExistsForLanguageParams{
-			Slug: slug, LanguageCode: langCode,
-		})
-	})
-	if err != nil {
-		slog.Error("database error checking slug", "error", err)
-		flashError(w, r, h.renderer, redirectURL, "Error creating translation")
-		return nil, false
-	}
-
-	return &translationSetupResult{
-		TargetContext:  tc,
-		TranslatedSlug: translatedSlug,
-		Now:            time.Now(),
-	}, true
-}
-
 // TranslateForm handles POST /admin/forms/{id}/translate/{langCode} - creates a translation.
 func (h *FormsHandler) TranslateForm(w http.ResponseWriter, r *http.Request) {
 	if demoGuard(w, r, h.renderer, middleware.RestrictionContentReadOnly, redirectAdminForms) {
@@ -1983,87 +1964,86 @@ func (h *FormsHandler) TranslateForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectURL := fmt.Sprintf(redirectAdminFormsID, id)
-	sourceForm := h.fetchFormByID(w, r, id)
-	if sourceForm == nil {
+	target, targetID, err := writeTranslation(r.Context(), h.db, model.EntityTypeForm, id, chi.URLParam(r, "langCode"),
+		(*store.Queries).GetFormByID, createTranslatedForm)
+	if !translationReady(w, r, h.renderer, model.EntityTypeForm, fmt.Sprintf(redirectAdminFormsID, id), target, err) {
 		return
 	}
-
-	// Validate language, check for existing translation, and generate unique slug
-	setup, ok := h.setupFormTranslation(w, r, id, sourceForm.Slug, redirectURL)
-	if !ok {
-		return
-	}
-
-	// Create the translated form with same properties
-	translatedForm, err := h.queries.CreateForm(r.Context(), store.CreateFormParams{
-		Name:           sourceForm.Name, // Keep same name (user will translate)
-		Slug:           setup.TranslatedSlug,
-		Title:          sourceForm.Title,
-		Description:    sourceForm.Description,
-		SuccessMessage: sourceForm.SuccessMessage,
-		EmailTo:        sourceForm.EmailTo,
-		IsActive:       false, // Start as inactive until translated
-		LanguageCode:   setup.TargetContext.TargetLang.Code,
-		CreatedAt:      setup.Now,
-		UpdatedAt:      setup.Now,
-	})
-	if err != nil {
-		slog.Error("failed to create translated form", "error", err)
-		flashError(w, r, h.renderer, redirectURL, "Error creating translation")
-		return
-	}
-
-	// Copy all form fields to the translated form
-	sourceFields, err := h.queries.GetFormFields(r.Context(), id)
-	if err != nil {
-		slog.Error("failed to get source form fields", "error", err, "form_id", id)
-	} else {
-		for _, field := range sourceFields {
-			_, err := h.queries.CreateFormField(r.Context(), store.CreateFormFieldParams{
-				FormID:       translatedForm.ID,
-				Type:         field.Type,
-				Name:         field.Name,
-				Label:        field.Label,
-				Placeholder:  field.Placeholder,
-				HelpText:     field.HelpText,
-				Options:      field.Options,
-				Validation:   field.Validation,
-				IsRequired:   field.IsRequired,
-				Position:     field.Position,
-				LanguageCode: setup.TargetContext.TargetLang.Code,
-				CreatedAt:    setup.Now,
-				UpdatedAt:    setup.Now,
-			})
-			if err != nil {
-				slog.Error("failed to copy form field", "error", err, "field_id", field.ID)
-			}
-		}
-	}
-
-	// Create translation link from source to translated form
-	_, err = h.queries.CreateTranslation(r.Context(), store.CreateTranslationParams{
-		EntityType:    model.EntityTypeForm,
-		EntityID:      id,
-		LanguageID:    setup.TargetContext.TargetLang.ID,
-		TranslationID: translatedForm.ID,
-		CreatedAt:     setup.Now,
-	})
-	if err != nil {
-		slog.Error("failed to create translation link", "error", err)
-		// Form was created, so we should still redirect to it
-	} else if h.cacheManager != nil {
+	if h.cacheManager != nil {
 		h.cacheManager.Translation.InvalidateType(model.EntityTypeForm)
 	}
 
 	slog.Info("form translation created",
 		"source_form_id", id,
-		"translated_form_id", translatedForm.ID,
-		"language", setup.TargetContext.TargetLang.Code,
+		"translated_form_id", targetID,
+		"language", target.TargetLang.Code,
 		"created_by", middleware.GetUserID(r))
 
-	flashSuccess(w, r, h.renderer, fmt.Sprintf(redirectAdminFormsID, translatedForm.ID),
-		fmt.Sprintf("Translation created for %s. Please translate the form content.", setup.TargetContext.TargetLang.Name))
+	flashSuccess(w, r, h.renderer, fmt.Sprintf(redirectAdminFormsID, targetID),
+		fmt.Sprintf("Translation created for %s. Please translate the form content.", target.TargetLang.Name))
+}
+
+func createTranslatedForm(ctx context.Context, q *store.Queries, source store.Form, lang store.Language) (int64, error) {
+	slug, err := generateUniqueSlug(source.Slug, lang.Code, func(slug string) (int64, error) {
+		return q.FormSlugExistsForLanguage(ctx, store.FormSlugExistsForLanguageParams{Slug: slug, LanguageCode: lang.Code})
+	})
+	if err != nil {
+		return 0, fmt.Errorf("generate form slug: %w", err)
+	}
+	now := time.Now()
+	translatedForm, err := q.CreateForm(ctx, store.CreateFormParams{
+		Name:           source.Name,
+		Slug:           slug,
+		Title:          source.Title,
+		Description:    source.Description,
+		SuccessMessage: source.SuccessMessage,
+		EmailTo:        source.EmailTo,
+		IsActive:       false, // Start as inactive until translated
+		LanguageCode:   lang.Code,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("create translated form: %w", err)
+	}
+
+	// Copy all form fields to the translated form
+	sourceFields, err := q.GetFormFields(ctx, source.ID)
+	if err != nil {
+		return 0, fmt.Errorf("read form fields: %w", err)
+	}
+	for _, field := range sourceFields {
+		_, err := q.CreateFormField(ctx, store.CreateFormFieldParams{
+			FormID:       translatedForm.ID,
+			Type:         field.Type,
+			Name:         field.Name,
+			Label:        field.Label,
+			Placeholder:  field.Placeholder,
+			HelpText:     field.HelpText,
+			Options:      field.Options,
+			Validation:   field.Validation,
+			IsRequired:   field.IsRequired,
+			Position:     field.Position,
+			LanguageCode: lang.Code,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		})
+		if err != nil {
+			return 0, fmt.Errorf("copy form field: %w", err)
+		}
+	}
+
+	_, err = q.CreateTranslation(ctx, store.CreateTranslationParams{
+		EntityType:    model.EntityTypeForm,
+		EntityID:      source.ID,
+		LanguageID:    lang.ID,
+		TranslationID: translatedForm.ID,
+		CreatedAt:     now,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("link form translation: %w", err)
+	}
+	return translatedForm.ID, nil
 }
 
 // FormTemplateData holds data for form template rendering.

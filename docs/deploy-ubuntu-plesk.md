@@ -683,6 +683,18 @@ as root, so a directory a site user swapped for a symlink cannot redirect a root
 write; an uploads or custom directory that is itself a symlink is archived
 from its target, and one that holds `backups/` fails the backup.
 
+For backups, pulls and pre-release snapshots, ocmsctl checks the completed
+copy read-only. Structural damage fails the operation. On standard error,
+`foreign_keys` counts broken references by relationship and `affected_rows`
+counts distinct rows. For a `WITHOUT ROWID` table with multiple failing
+relationships, SQLite cannot distinguish overlapping rows and the count
+is `unknown`. `missing_translation_links` counts page, form, tag and category
+links with either or both endpoints missing, once per link.
+
+Review warnings and any `unavailable` checks before accepting a release.
+Logical findings leave the recovery copy intact. No records are repaired
+or removed. The snapshot stream contains only the compressed database.
+
 No second process writes to a running site's database. The site writes the
 snapshot itself, asked over a socket in a private directory beside its
 database (`data/ocms.db.ocms-copy/`, the site user's alone), and sends it to

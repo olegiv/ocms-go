@@ -53,8 +53,13 @@ func TestSnapshotUsesConfiguredSiteDB(t *testing.T) {
 	if err := os.WriteFile(envPath, data, 0600); err != nil {
 		t.Fatal(err)
 	}
+	var diagnostics bytes.Buffer
+	w.server.Stderr = &diagnostics
 	if err := run(context.Background(), w.server, []string{"snapshot", "example_com"}, nil); err != nil {
 		t.Fatalf("snapshot ignored configured OCMS_DB_PATH: %v", err)
+	}
+	if !strings.Contains(diagnostics.String(), "foreign_keys=0 affected_rows=0 missing_translation_links=0") {
+		t.Error("snapshot did not report integrity diagnostics")
 	}
 }
 

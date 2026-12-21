@@ -269,7 +269,7 @@ func (s writerScan) nonQueryEntryPoint(selector *ast.SelectorExpr) bool {
 
 func nonPageTranslation(call *ast.CallExpr) bool {
 	selected, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || selected.Sel.Name != "CreateTranslation" {
+	if !ok || (selected.Sel.Name != "CreateTranslation" && selected.Sel.Name != "DeleteTranslationsRelatedToEntity") {
 		return false
 	}
 	params, ok := call.Args[1].(*ast.CompositeLit)
@@ -294,6 +294,18 @@ func nonPageTranslation(call *ast.CallExpr) bool {
 		}
 	}
 	return false
+}
+
+func TestTranslationDeletionTrackingScope(t *testing.T) {
+	for _, kind := range []string{"model.EntityTypeForm", "model.EntityTypePage", `"page"`, "kind"} {
+		expr, err := parser.ParseExpr("q.DeleteTranslationsRelatedToEntity(ctx, params{EntityType: " + kind + "})")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nonPageTranslation(expr.(*ast.CallExpr)) != (kind == "model.EntityTypeForm") {
+			t.Errorf("unexpected page tracking exemption for %s", kind)
+		}
+	}
 }
 
 func manualPageTransaction(body *ast.BlockStmt) bool {

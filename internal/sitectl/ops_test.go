@@ -147,7 +147,7 @@ func TestBackupWritesPrivateVerifiedCopiesAndExpiresOldOnes(t *testing.T) {
 	if err := gunzipFile(filepath.Join(backups, want[0]), restored); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkIntegrity(context.Background(), restored); err != nil {
+	if err := env.checkIntegrity(context.Background(), restored); err != nil {
 		t.Error(err)
 	}
 	if got := queryInt(t, restored, "SELECT count(*) FROM pages"); got != 1 {

@@ -198,21 +198,34 @@ func TestTaxonomyWritesRefreshSitemap(t *testing.T) {
 					if !manager.Sitemap.IsCached() {
 						t.Error("refused create invalidated the sitemap")
 					}
-				} else {
-					// Category creation still commits if the translation link fails.
-					if term.kind == "category" {
-						if _, triggerErr := db.ExecContext(ctx, `CREATE TRIGGER refuse_category_translation BEFORE INSERT ON translations
+				} else if term.kind == "category" {
+					// A failed link must leave both the sitemap and its cache intact.
+					if _, triggerErr := db.ExecContext(ctx, `CREATE TRIGGER refuse_category_translation BEFORE INSERT ON translations
 							WHEN NEW.entity_type = 'category' BEGIN SELECT RAISE(ABORT, 'fixture link failure'); END`); triggerErr != nil {
-							t.Fatal(triggerErr)
-						}
+						t.Fatal(triggerErr)
 					}
 					request(http.MethodPost, resource+"/translate/fr", "", http.StatusSeeOther)
-					checkURL("/fr"+newURL+"-fr", true)
+					if !manager.Sitemap.IsCached() {
+						t.Error("failed translation invalidated the sitemap")
+					}
+					manager.InvalidateSitemap()
+					checkURL("/fr"+newURL+"-fr", false)
+					if _, err := db.ExecContext(ctx, "DROP TRIGGER refuse_category_translation"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				request(http.MethodPost, "/admin"+term.collection+fmt.Sprintf("/%d/translate/fr", id), "", http.StatusSeeOther)
+				checkURL("/fr"+newURL+"-fr", true)
+				if _, found, err := manager.Translation.GetForLanguage(ctx, term.kind, id, "fr"); err != nil || !found {
+					t.Fatalf("translation missing before deletion: %v", err)
 				}
 				manager.InvalidateSitemap()
 				checkURL(newURL, true)
 				request(http.MethodDelete, resource, "", transport.deleted)
 				checkURL(newURL, false)
+				if _, found, err := manager.Translation.GetForLanguage(ctx, term.kind, id, "fr"); err != nil || found {
+					t.Fatalf("stale translation after deletion: found=%t, err=%v", found, err)
+				}
 				if manager.Page.Stats().Items != 1 {
 					t.Error("unrelated page was evicted from the page cache")
 				}

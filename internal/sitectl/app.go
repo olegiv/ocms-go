@@ -18,6 +18,7 @@ package sitectl
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -76,6 +77,9 @@ type App struct {
 	// an error wrapping syscall.EWOULDBLOCK, and it never returns (nil, nil).
 	// Copies of a site database need it (snapshotDB refuses without one).
 	LockDatabase func(path string, exclusive bool) (io.Closer, error)
+	// SnapshotDiagnostics optionally reports logical inconsistencies on the
+	// read-only copy after structural validation. Findings do not veto a backup.
+	SnapshotDiagnostics func(ctx context.Context, db *sql.DB, stderr io.Writer)
 	// CopyRunning has the application process that runs on the database at
 	// db write a copy of it to w, so ocmsctl need not open a live database.
 	// An error wrapping ErrNoOwnCopy means none answered and none ever served

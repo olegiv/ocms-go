@@ -1036,6 +1036,11 @@ func (m *Module) deleteAllGeneratedItems(ctx context.Context) error {
 		return nil
 	}
 
+	// Each removal commits independently, even if a later step fails.
+	if m.ctx.Cache != nil {
+		defer m.ctx.Cache.InvalidateTranslations()
+	}
+
 	// Delete in order: menu_items, translations, pages, media, categories, tags
 
 	// Simple deletions

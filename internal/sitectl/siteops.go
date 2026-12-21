@@ -333,7 +333,7 @@ func (a *App) backupDB(ctx context.Context, db, dst string) error {
 	if err := a.snapshotDB(ctx, db, snapshot); err != nil {
 		return err
 	}
-	if err := checkIntegrity(ctx, snapshot); err != nil {
+	if err := a.checkIntegrity(ctx, snapshot); err != nil {
 		// Kept uncompressed for inspection; retention never matches it.
 		return errors.Join(err, os.Rename(snapshot, strings.TrimSuffix(dst, ".gz")+".failed"))
 	}
@@ -428,7 +428,7 @@ func (a *App) snapshotSite(ctx context.Context, dir, db string, w io.Writer) err
 	if err := a.snapshotDB(ctx, db, snapshot); err != nil {
 		return err
 	}
-	if err := checkIntegrity(ctx, snapshot); err != nil {
+	if err := a.checkIntegrity(ctx, snapshot); err != nil {
 		return err
 	}
 	src, err := os.Open(snapshot) // #nosec G304 -- file this function just created
@@ -557,7 +557,7 @@ func vacuumInto(ctx context.Context, src, dst string) error {
 	return os.Chmod(dst, 0o600)
 }
 
-func checkIntegrity(ctx context.Context, path string) error {
+func (a *App) checkIntegrity(ctx context.Context, path string) error {
 	db, err := openDB(path, "ro")
 	if err != nil {
 		return err
@@ -570,7 +570,10 @@ func checkIntegrity(ctx context.Context, path string) error {
 	if result != "ok" {
 		return fmt.Errorf("integrity check of %s: %s", path, result)
 	}
-	return nil
+	if a.SnapshotDiagnostics != nil && a.Stderr != nil {
+		a.SnapshotDiagnostics(ctx, db, a.Stderr)
+	}
+	return ctx.Err()
 }
 
 // hasFiles reports whether dir holds a regular file or a symlink that can be

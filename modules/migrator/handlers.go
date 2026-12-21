@@ -638,6 +638,7 @@ func (m *Module) invalidateCaches(opts ImportOptions) {
 	if m.ctx.Cache != nil {
 		// InvalidateContent covers both the page cache and the sitemap.
 		m.ctx.Cache.InvalidateContent()
+		m.ctx.Cache.InvalidateTranslations()
 		if opts.ImportMenus {
 			m.ctx.Cache.InvalidateMenus()
 		}
