@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-21 - Reliable translations and SQLite snapshot diagnostics
+
+### Upgrade notes
+
+- Upgrading from v0.38.0 requires no new database migrations or environment
+  variables.
+- Update both `ocms` and `ocmsctl` to benefit from the translation fixes
+  and new database snapshot diagnostics.
+- Existing database inconsistencies are reported during snapshot verification.
+  No historical records are automatically modified or removed.
+
+### Fixed
+
+- **Translation cleanup.** Deleting a form, tag or category now removes its
+  incoming and outgoing translation links in the same database transaction.
+  Surviving objects and unrelated translations remain intact. Deleted
+  translations no longer leave stale links that prevent retranslation or
+  removal of an otherwise unused language.
+  [#268](https://github.com/olegiv/ocms-go/issues/268),
+  [#271](https://github.com/olegiv/ocms-go/pull/271)
+- **Atomic translation creation.** Creating a translated form, tag or category
+  now saves the new object, copied form fields and translation link together.
+  If any required operation fails, the entire transaction rolls back and the
+  administrator receives an error. Existing translations are detected before
+  creating another copy.
+  [#269](https://github.com/olegiv/ocms-go/issues/269),
+  [#271](https://github.com/olegiv/ocms-go/pull/271)
+- **Translation cache consistency.** Translation caches are refreshed after
+  successful changes, including taxonomy deletion through the REST API,
+  content imports, rollbacks and removal of generated development content.
+  [#271](https://github.com/olegiv/ocms-go/pull/271)
+
+### Added
+
+- **SQLite snapshot diagnostics.** `ocmsctl` now checks completed database
+  copies during backups, pulls and pre-release snapshots. The new diagnostics
+  report foreign key violations grouped by relationship, the number of
+  distinct affected rows and translation links with missing page, form, tag
+  or category endpoints.
+  [#270](https://github.com/olegiv/ocms-go/issues/270),
+  [#271](https://github.com/olegiv/ocms-go/pull/271)
+
+Diagnostics are written to standard error, keeping compressed database
+streams intact. Logical inconsistencies produce warnings while preserving
+usable recovery copies. Structural integrity failures continue to fail the
+operation.
+
+The checks run against read-only snapshots and report aggregate results
+without exposing individual database records.
+
+### Documentation
+
+- **Formal verification with Rattle.** The README and
+  [GitHub Wiki](https://github.com/olegiv/ocms-go/wiki/Formal-Verification-with-Rattle)
+  now explain how oCMS verifies blog pagination against a formally verified
+  Rattle reference. The documentation covers the proof boundaries, regression
+  testing workflow and synthetic origin of the 302 recorded reference cases.
+  Running oCMS and its standard test suite requires no Rattle installation.
+  [#265](https://github.com/olegiv/ocms-go/issues/265),
+  [#266](https://github.com/olegiv/ocms-go/pull/266)
+- **Deployment and recovery.** Updated the
+  [deployment guide](https://github.com/olegiv/ocms-go/blob/614c87105313338e5c2fc76e9726b98df1554c4e/docs/deploy-ubuntu-plesk.md#backups)
+  to explain snapshot diagnostics, warning interpretation and recovery-copy
+  retention.
+
 ## [0.38.0] - 2026-12-20 - Reliable blog pagination and database copies
 
 ### Upgrade notes
@@ -2571,7 +2636,8 @@ structural dependency.
 - **Import/Export**: JSON/ZIP with conflict resolution
 - **Caching**: In-memory + Redis support
 
-[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.38.0...HEAD
+[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.39.0...HEAD
+[0.39.0]: https://github.com/olegiv/ocms-go/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/olegiv/ocms-go/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/olegiv/ocms-go/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/olegiv/ocms-go/compare/v0.35.0...v0.36.0
