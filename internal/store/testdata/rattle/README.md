@@ -6,6 +6,8 @@
 
 From the oCMS root, run `go test -count=1 -run '^TestBlog' ./internal/store ./internal/handler`. The store test reads [blog_rattle.json](../blog_rattle.json). Its 302 recorded replies came from the confirmed A9 CLI, covering 39 fixed requests and 263 generated requests. Duplicate input sets share a single entry. The Go test loads each snapshot into a migrated SQLite database and compares the resulting count and ordered page IDs. No external executable is required.
 
+All test data is synthetic. No production database, real article content or user information was used to generate these fixtures.
+
 Each key contains the signed ID, a 0 or 1 date flag, Unix seconds and nanoseconds. The CLI accepts the repetition count, one-based page, page size, key count and flattened keys, then prints one ID per line. Preserve integer precision when reading the JSON. Two extreme Unix seconds exceed SQLite's calendar domain. The test substitutes years 1000 and 9000 only on the database side, preserving rank and fractional seconds. All other keys use their original instants.
 
 The core ranks already eligible keys. Separate tests check visibility, time boundaries, totals, the read snapshot, language selection and the rendered blog.
