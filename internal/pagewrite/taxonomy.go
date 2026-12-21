@@ -39,6 +39,14 @@ func (t *Tx) DeleteTerm(ctx context.Context, kind string, id int64) error {
 			return err
 		}
 	}
+	if err := t.RequireTrackedEntity(kind, id); err != nil {
+		return err
+	}
+	if err := t.Q.DeleteTranslationsRelatedToEntity(ctx, store.DeleteTranslationsRelatedToEntityParams{
+		EntityType: kind, EntityID: id, TranslationID: id,
+	}); err != nil {
+		return err
+	}
 	if kind == "tag" {
 		return t.Q.DeleteTag(ctx, id)
 	}

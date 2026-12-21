@@ -576,6 +576,7 @@ func (s *Service) deleteTerm(ctx context.Context, a v2.Actor, kind string, id in
 		return err
 	}
 	if s.cache != nil {
+		s.cache.Translation.InvalidateType(kind)
 		// InvalidatePage also clears the sitemap. An unused term still has
 		// a sitemap entry even when there are no affected pages.
 		if len(work.Pages) == 0 {

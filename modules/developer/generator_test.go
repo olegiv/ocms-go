@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/olegiv/ocms-go/internal/cache"
 	"github.com/olegiv/ocms-go/internal/config"
 	"github.com/olegiv/ocms-go/internal/module"
 	"github.com/olegiv/ocms-go/internal/store"
@@ -797,9 +798,22 @@ func TestDeleteAllGeneratedItems(t *testing.T) {
 		t.Fatal("no content was generated")
 	}
 
+	m.ctx.Cache = cache.NewManager(q)
+	t.Cleanup(m.ctx.Cache.Stop)
+	if len(tagIDs) == 0 {
+		t.Fatal("no tags generated")
+	}
+	if _, err := m.ctx.Cache.Translation.Get(ctx, "tag", tagIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+
 	// Delete all generated items
 	if err := m.deleteAllGeneratedItems(ctx); err != nil {
 		t.Fatalf("deleteAllGeneratedItems: %v", err)
+	}
+
+	if m.ctx.Cache.Translation.Stats().Items != 0 {
+		t.Fatal("generated tag translations still cached")
 	}
 
 	// Verify tracking table is empty

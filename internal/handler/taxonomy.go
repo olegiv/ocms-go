@@ -495,57 +495,55 @@ func (h *TaxonomyHandler) TranslateTag(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	redirectURL := fmt.Sprintf(redirectAdminTagsID, id)
-	sourceTag, ok := h.requireTagWithRedirect(w, r, id)
-	if !ok {
+	target, targetID, err := writeTranslation(r.Context(), h.db, model.EntityTypeTag, id, chi.URLParam(r, "langCode"),
+		(*store.Queries).GetTagByID, createTranslatedTag)
+	if !translationReady(w, r, h.renderer, model.EntityTypeTag, fmt.Sprintf(redirectAdminTagsID, id), target, err) {
 		return
 	}
-
-	// Validate language, check for existing translation, and generate unique slug
-	setup, ok := h.setupTranslation(w, r, model.EntityTypeTag, id, sourceTag.Slug, redirectURL, func(slug string) (int64, error) {
-		return h.queries.TagSlugExists(r.Context(), slug)
-	})
-	if !ok {
-		return
-	}
-
-	// Create the translated tag with same name
-	translatedTag, err := h.queries.CreateTag(r.Context(), store.CreateTagParams{
-		Name:         sourceTag.Name, // Keep same name (user will translate)
-		Slug:         setup.TranslatedSlug,
-		LanguageCode: setup.TargetContext.TargetLang.Code,
-		CreatedAt:    setup.Now,
-		UpdatedAt:    setup.Now,
-	})
-	if err != nil {
-		slog.Error("failed to create translated tag", "error", err)
-		flashError(w, r, h.renderer, redirectURL, "Error creating translation")
-		return
-	}
-
-	// Create translation link from source to translated tag
-	_, err = h.queries.CreateTranslation(r.Context(), store.CreateTranslationParams{
-		EntityType:    model.EntityTypeTag,
-		EntityID:      id,
-		LanguageID:    setup.TargetContext.TargetLang.ID,
-		TranslationID: translatedTag.ID,
-		CreatedAt:     setup.Now,
-	})
-	if err != nil {
-		slog.Error("failed to create translation link", "error", err)
-		// Tag was created, so we should still redirect to it
-	} else if h.cacheManager != nil {
+	if h.cacheManager != nil {
 		h.cacheManager.Translation.InvalidateType(model.EntityTypeTag)
 	}
 	h.cacheManager.InvalidateSitemap()
 
 	slog.Info("tag translation created",
 		"source_tag_id", id,
-		"translated_tag_id", translatedTag.ID,
-		"language", setup.TargetContext.TargetLang.Code,
+		"translated_tag_id", targetID,
+		"language", target.TargetLang.Code,
 		"created_by", middleware.GetUserID(r))
 
-	flashSuccess(w, r, h.renderer, fmt.Sprintf(redirectAdminTagsID, translatedTag.ID), fmt.Sprintf("Translation created for %s. Please translate the name.", setup.TargetContext.TargetLang.Name))
+	flashSuccess(w, r, h.renderer, fmt.Sprintf(redirectAdminTagsID, targetID), fmt.Sprintf("Translation created for %s. Please translate the name.", target.TargetLang.Name))
+}
+
+func createTranslatedTag(ctx context.Context, q *store.Queries, source store.Tag, lang store.Language) (int64, error) {
+	slug, err := generateUniqueSlug(source.Slug, lang.Code, func(slug string) (int64, error) {
+		return q.TagSlugExists(ctx, slug)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("generate tag slug: %w", err)
+	}
+	now := time.Now()
+	translatedTag, err := q.CreateTag(ctx, store.CreateTagParams{
+		Name:         source.Name,
+		Slug:         slug,
+		LanguageCode: lang.Code,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("create translated tag: %w", err)
+	}
+
+	_, err = q.CreateTranslation(ctx, store.CreateTranslationParams{
+		EntityType:    model.EntityTypeTag,
+		EntityID:      source.ID,
+		LanguageID:    lang.ID,
+		TranslationID: translatedTag.ID,
+		CreatedAt:     now,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("link tag translation: %w", err)
+	}
+	return translatedTag.ID, nil
 }
 
 // =============================================================================
@@ -1064,60 +1062,58 @@ func (h *TaxonomyHandler) TranslateCategory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	redirectURL := fmt.Sprintf(redirectAdminCategoriesID, id)
-	sourceCategory, ok := h.requireCategoryWithRedirect(w, r, id)
-	if !ok {
+	target, targetID, err := writeTranslation(r.Context(), h.db, model.EntityTypeCategory, id, chi.URLParam(r, "langCode"),
+		(*store.Queries).GetCategoryByID, createTranslatedCategory)
+	if !translationReady(w, r, h.renderer, model.EntityTypeCategory, fmt.Sprintf(redirectAdminCategoriesID, id), target, err) {
 		return
 	}
-
-	// Validate language, check for existing translation, and generate unique slug
-	setup, ok := h.setupTranslation(w, r, model.EntityTypeCategory, id, sourceCategory.Slug, redirectURL, func(slug string) (int64, error) {
-		return h.queries.CategorySlugExists(r.Context(), slug)
-	})
-	if !ok {
-		return
-	}
-
-	// Create the translated category with same name
-	translatedCategory, err := h.queries.CreateCategory(r.Context(), store.CreateCategoryParams{
-		Name:         sourceCategory.Name, // Keep same name (user will translate)
-		Slug:         setup.TranslatedSlug,
-		Description:  sourceCategory.Description,
-		ParentID:     sql.NullInt64{}, // No parent by default for translations
-		Position:     0,
-		LanguageCode: setup.TargetContext.TargetLang.Code,
-		CreatedAt:    setup.Now,
-		UpdatedAt:    setup.Now,
-	})
-	if err != nil {
-		slog.Error("failed to create translated category", "error", err)
-		flashError(w, r, h.renderer, redirectURL, "Error creating translation")
-		return
-	}
-
-	// Create translation link from source to translated category
-	_, err = h.queries.CreateTranslation(r.Context(), store.CreateTranslationParams{
-		EntityType:    model.EntityTypeCategory,
-		EntityID:      id,
-		LanguageID:    setup.TargetContext.TargetLang.ID,
-		TranslationID: translatedCategory.ID,
-		CreatedAt:     setup.Now,
-	})
-	if err != nil {
-		slog.Error("failed to create translation link", "error", err)
-		// Category was created, so we should still redirect to it
-	} else if h.cacheManager != nil {
+	if h.cacheManager != nil {
 		h.cacheManager.Translation.InvalidateType(model.EntityTypeCategory)
 	}
 	h.cacheManager.InvalidateSitemap()
 
 	slog.Info("category translation created",
 		"source_category_id", id,
-		"translated_category_id", translatedCategory.ID,
-		"language", setup.TargetContext.TargetLang.Code,
+		"translated_category_id", targetID,
+		"language", target.TargetLang.Code,
 		"created_by", middleware.GetUserID(r))
 
-	flashSuccess(w, r, h.renderer, fmt.Sprintf(redirectAdminCategoriesID, translatedCategory.ID), fmt.Sprintf("Translation created for %s. Please translate the name.", setup.TargetContext.TargetLang.Name))
+	flashSuccess(w, r, h.renderer, fmt.Sprintf(redirectAdminCategoriesID, targetID), fmt.Sprintf("Translation created for %s. Please translate the name.", target.TargetLang.Name))
+}
+
+func createTranslatedCategory(ctx context.Context, q *store.Queries, source store.Category, lang store.Language) (int64, error) {
+	slug, err := generateUniqueSlug(source.Slug, lang.Code, func(slug string) (int64, error) {
+		return q.CategorySlugExists(ctx, slug)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("generate category slug: %w", err)
+	}
+	now := time.Now()
+	translatedCategory, err := q.CreateCategory(ctx, store.CreateCategoryParams{
+		Name:         source.Name,
+		Slug:         slug,
+		Description:  source.Description,
+		ParentID:     sql.NullInt64{}, // No parent by default for translations
+		Position:     0,
+		LanguageCode: lang.Code,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("create translated category: %w", err)
+	}
+
+	_, err = q.CreateTranslation(ctx, store.CreateTranslationParams{
+		EntityType:    model.EntityTypeCategory,
+		EntityID:      source.ID,
+		LanguageID:    lang.ID,
+		TranslationID: translatedCategory.ID,
+		CreatedAt:     now,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("link category translation: %w", err)
+	}
+	return translatedCategory.ID, nil
 }
 
 // =============================================================================
@@ -1235,54 +1231,59 @@ func generateUniqueSlug(baseSlug, langCode string, slugExists SlugExistsChecker)
 	}
 }
 
-// translationSetupResult holds the result of translation setup validation.
-type translationSetupResult struct {
-	TargetContext  *translationContext
-	TranslatedSlug string
-	Now            time.Time
-}
-
-// setupTranslation validates langCode, gets target language, and generates unique slug.
-// Returns nil, false if validation failed (flash message sent).
-func (h *TaxonomyHandler) setupTranslation(
-	w http.ResponseWriter,
-	r *http.Request,
-	entityType string,
-	entityID int64,
-	sourceSlug string,
-	redirectURL string,
-	slugChecker SlugExistsChecker,
-) (*translationSetupResult, bool) {
-	langCode := chi.URLParam(r, "langCode")
-	if langCode == "" {
-		flashError(w, r, h.renderer, redirectURL, "Language code is required")
-		return nil, false
-	}
-
-	// Validate language and check for existing translation
-	tc, ok := getTargetLanguageForTranslation(w, r, h.queries, h.renderer, langCode, redirectURL, entityType, entityID)
-	if !ok {
-		return nil, false
-	}
-
-	// Generate a unique slug
-	translatedSlug, err := generateUniqueSlug(sourceSlug, langCode, slugChecker)
+// The session middleware writes to SQLite when a redirect is sent. Return
+// after commit or rollback, including when a translation already exists.
+func writeTranslation[T any](
+	ctx context.Context, db *sql.DB, kind string, id int64, code string,
+	load func(*store.Queries, context.Context, int64) (T, error),
+	create func(context.Context, *store.Queries, T, store.Language) (int64, error),
+) (translationContext, int64, error) {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		slog.Error("database error checking slug", "error", err)
-		flashError(w, r, h.renderer, redirectURL, "Error creating translation")
-		return nil, false
+		return translationContext{}, 0, err
 	}
-
-	return &translationSetupResult{
-		TargetContext:  tc,
-		TranslatedSlug: translatedSlug,
-		Now:            time.Now(),
-	}, true
+	defer func() { _ = tx.Rollback() }()
+	q := store.New(tx)
+	source, err := load(q, ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return translationContext{}, 0, errTranslationSourceMissing
+	}
+	if err != nil {
+		return translationContext{}, 0, err
+	}
+	target, err := lookupTranslationTarget(ctx, q, code, kind, id)
+	if err != nil || target.existingID != 0 {
+		return target, 0, err
+	}
+	// A stale direct link still occupies the source/language pair even
+	// though the component lookup cannot find a live target.
+	_, err = q.GetTranslation(ctx, store.GetTranslationParams{
+		EntityType: kind, EntityID: id, LanguageID: target.TargetLang.ID,
+	})
+	if err == nil {
+		return target, 0, errTranslationLinkOccupied
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return target, 0, err
+	}
+	targetID, err := create(ctx, q, source, target.TargetLang)
+	if err != nil {
+		return target, 0, err
+	}
+	return target, targetID, tx.Commit()
 }
 
-// translationContext holds common data for translation operations.
+var (
+	errTranslationSourceMissing    = errors.New("translation source not found")
+	errTranslationLinkOccupied     = errors.New("translation link has no matching target")
+	errTranslationLanguageMissing  = errors.New("translation language not found")
+	errTranslationLanguageInactive = errors.New("translation language is not routable")
+	errTranslationCodeMissing      = errors.New("translation language code is required")
+)
+
 type translationContext struct {
 	TargetLang store.Language
+	existingID int64
 }
 
 func adminEntityPath(entityType string) string {
@@ -1295,7 +1296,7 @@ func adminEntityPath(entityType string) string {
 }
 
 // getTargetLanguageForTranslation validates and returns the target language for translation.
-// Returns nil, false if an error occurred (flash message sent).
+// A false result means the caller has already been redirected.
 func getTargetLanguageForTranslation(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -1304,41 +1305,63 @@ func getTargetLanguageForTranslation(
 	langCode, redirectURL string,
 	entityType string,
 	entityID int64,
-) (*translationContext, bool) {
-	targetLang, err := queries.GetLanguageByCode(r.Context(), langCode)
+) (translationContext, bool) {
+	target, err := lookupTranslationTarget(r.Context(), queries, langCode, entityType, entityID)
+	return target, translationReady(w, r, renderer, entityType, redirectURL, target, err)
+}
+
+func lookupTranslationTarget(ctx context.Context, q *store.Queries, code, kind string, id int64) (translationContext, error) {
+	if code == "" {
+		return translationContext{}, errTranslationCodeMissing
+	}
+	lang, err := q.GetLanguageByCode(ctx, code)
+	if errors.Is(err, sql.ErrNoRows) {
+		return translationContext{}, errTranslationLanguageMissing
+	}
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			flashError(w, r, renderer, redirectURL, "Language not found")
-		} else {
-			slog.Error("failed to get language", "error", err, "lang_code", langCode)
-			flashError(w, r, renderer, redirectURL, "Error loading language")
-		}
-		return nil, false
+		return translationContext{}, err
 	}
-	if !isRoutableContentLanguage(targetLang) {
-		flashError(w, r, renderer, redirectURL, "Language is not active and routable")
-		return nil, false
+	if !isRoutableContentLanguage(lang) {
+		return translationContext{}, errTranslationLanguageInactive
 	}
-
-	// Translation relationships form an undirected component. A target can be
-	// connected through a sibling rather than a direct outgoing edge from the
-	// current entity, so search the full component before creating anything.
-	existingEntityID, err := queries.GetTranslationComponentEntityByLanguage(r.Context(), store.GetTranslationComponentEntityByLanguageParams{
-		EntityType:   entityType,
-		LanguageCode: targetLang.Code,
-		EntityID:     entityID,
+	// The target may be connected through a sibling or an incoming link.
+	existing, err := q.GetTranslationComponentEntityByLanguage(ctx, store.GetTranslationComponentEntityByLanguageParams{
+		EntityType: kind, LanguageCode: lang.Code, EntityID: id,
 	})
-	if err == nil {
-		flashAndRedirect(w, r, renderer, fmt.Sprintf("/admin/%s/%d", adminEntityPath(entityType), existingEntityID), "Translation already exists", "info")
-		return nil, false
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return translationContext{}, err
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		slog.Error("failed to inspect translation component", "error", err, "entity_type", entityType, "entity_id", entityID, "lang_code", targetLang.Code)
-		flashError(w, r, renderer, redirectURL, "Error loading translations")
-		return nil, false
-	}
+	return translationContext{TargetLang: lang, existingID: existing}, nil
+}
 
-	return &translationContext{TargetLang: targetLang}, true
+func translationReady(w http.ResponseWriter, r *http.Request, renderer *render.Renderer, kind, redirect string, target translationContext, err error) bool {
+	list := "/admin/" + adminEntityPath(kind)
+	if err != nil {
+		var message string
+		switch {
+		case errors.Is(err, errTranslationSourceMissing):
+			redirect = list
+			message = "Translation source not found"
+		case errors.Is(err, errTranslationLanguageMissing):
+			message = "Language not found"
+		case errors.Is(err, errTranslationLanguageInactive):
+			message = "Language is not active and routable"
+		case errors.Is(err, errTranslationCodeMissing):
+			message = "Language code is required"
+		case errors.Is(err, errTranslationLinkOccupied):
+			message = "This language already has a translation link, but its target is unavailable"
+		default:
+			slog.Error("translation failed", "error", err, "entity_type", kind)
+			message = "Error creating translation"
+		}
+		flashError(w, r, renderer, redirect, message)
+		return false
+	}
+	if target.existingID != 0 {
+		flashAndRedirect(w, r, renderer, fmt.Sprintf("%s/%d", list, target.existingID), "Translation already exists", "info")
+		return false
+	}
+	return true
 }
 
 // tagLanguageInfo is an alias for entityLanguageInfo with TagTranslationInfo.
@@ -1407,6 +1430,7 @@ func (h *TaxonomyHandler) deleteTermAtomic(ctx context.Context, userID int64, ki
 		return err
 	}
 	if h.cacheManager != nil {
+		h.cacheManager.Translation.InvalidateType(kind)
 		if len(work.Pages) == 0 {
 			h.cacheManager.InvalidateSitemap()
 		}

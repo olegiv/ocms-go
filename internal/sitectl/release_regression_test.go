@@ -52,7 +52,7 @@ func TestFailedSnapshotRetainsPreviousValidBackup(t *testing.T) {
 	}
 	previous := filepath.Join(backups, env.Name+"_previous.db")
 	createDB(t, previous)
-	if err := checkIntegrity(context.Background(), previous); err != nil {
+	if err := env.checkIntegrity(context.Background(), previous); err != nil {
 		t.Fatalf("previous backup is invalid: %v", err)
 	}
 	if err := gzipFile(previous, previous+".gz"); err != nil {

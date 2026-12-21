@@ -145,6 +145,8 @@ func newApp() *sitectl.App {
 		ServerArch:     runtime.GOARCH,
 		VerifyModules:  verifyModules,
 		ListModules:    listModules,
+		// Check the completed copy without touching the running site.
+		SnapshotDiagnostics: dbsnapshot.ReportDiagnostics,
 		// Core's own custom modules, which every build carries
 		// (TestBuiltinModulesAreCoresOwn keeps this list in step).
 		BuiltinModules: []string{"bookmarks"},

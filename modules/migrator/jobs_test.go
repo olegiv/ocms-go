@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/olegiv/ocms-go/internal/cache"
 	"github.com/olegiv/ocms-go/internal/middleware"
 	"github.com/olegiv/ocms-go/internal/store"
 	adminviews "github.com/olegiv/ocms-go/internal/views/admin"
@@ -625,11 +626,19 @@ type countingRedirectInvalidator struct{ calls int }
 
 func (i *countingRedirectInvalidator) InvalidateCache() { i.calls++ }
 
-func TestInvalidateCachesIncludesRedirects(t *testing.T) {
+func TestInvalidateCachesIncludesTranslationsAndRedirects(t *testing.T) {
 	m := testModule(t)
+	m.ctx.Cache = cache.NewManager(store.New(m.ctx.DB))
+	t.Cleanup(m.ctx.Cache.Stop)
+	if _, err := m.ctx.Cache.Translation.Get(t.Context(), "category", 1); err != nil {
+		t.Fatal(err)
+	}
 	invalidator := &countingRedirectInvalidator{}
 	m.ctx.RedirectCacheInvalidator = invalidator
 	m.invalidateCaches(ImportOptions{})
+	if m.ctx.Cache.Translation.Stats().Items != 0 {
+		t.Fatal("import or rollback left cached translations")
+	}
 	if invalidator.calls != 1 {
 		t.Fatalf("redirect cache invalidations = %d, want 1", invalidator.calls)
 	}
