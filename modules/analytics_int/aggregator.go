@@ -293,24 +293,26 @@ func (m *Module) aggregateGeoStats(ctx context.Context, dateStr string) error {
 	return err
 }
 
-// calculateBounceRates calculates bounce rates for pages.
-// A bounce is when a visitor views only one page in their session.
-func (m *Module) calculateBounceRates(ctx context.Context, dateStr string) error {
-	// Count sessions with only one page view
-	_, err := m.ctx.DB.ExecContext(ctx, `
-		UPDATE page_analytics_daily
-		SET bounces = (
-			SELECT COUNT(*)
-			FROM (
-				SELECT session_hash
-				FROM page_analytics_views
-				WHERE DATE(created_at) = ? AND path = page_analytics_daily.path
-				GROUP BY session_hash
-				HAVING COUNT(*) = 1
-			)
+// Require the path index from migration 1. With stale statistics SQLite can
+// otherwise scan every session for each daily path while holding the write lock.
+const updateBouncesSQL = `
+	UPDATE page_analytics_daily
+	SET bounces = (
+		SELECT COUNT(*)
+		FROM (
+			SELECT session_hash
+			FROM page_analytics_views INDEXED BY idx_pav_path
+			WHERE DATE(created_at) = ? AND path = page_analytics_daily.path
+			GROUP BY session_hash
+			HAVING COUNT(*) = 1
 		)
-		WHERE date = ?
-	`, dateStr, dateStr)
+	)
+	WHERE date = ?
+`
+
+// calculateBounceRates counts sessions with exactly one view of each path on the given day.
+func (m *Module) calculateBounceRates(ctx context.Context, dateStr string) error {
+	_, err := m.ctx.DB.ExecContext(ctx, updateBouncesSQL, dateStr, dateStr)
 	return err
 }
 

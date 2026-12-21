@@ -5,11 +5,93 @@ package analytics_int
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/olegiv/ocms-go/internal/testutil"
 )
+
+func TestBounceUpdateUsesPathLookupWithStaleStats(t *testing.T) {
+	db, cleanup := testutil.TestDB(t)
+	defer cleanup()
+	m := testModule(t, db)
+	defer func() { _ = m.Shutdown() }()
+
+	// Keep the one-row estimates that caused a full scan per path. Checking
+	// the plan avoids a machine-dependent timing threshold in the test.
+	const day = "2026-12-14"
+	_, err := db.Exec(`
+		INSERT INTO page_analytics_views (path, visitor_hash, session_hash, created_at)
+		VALUES ('/first', 'v', 's', '2026-12-14');
+		INSERT INTO page_analytics_daily (date, path) VALUES ('2026-12-14', '/first');
+		ANALYZE page_analytics_views;
+		ANALYZE page_analytics_daily;
+		WITH RECURSIVE paths(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM paths WHERE n < 500)
+		INSERT INTO page_analytics_views (path, visitor_hash, session_hash, created_at)
+		SELECT '/' || n, 'v', 's', '2026-12-14' FROM paths;
+		INSERT INTO page_analytics_daily (date, path)
+		SELECT '2026-12-14', path FROM page_analytics_views WHERE path != '/first';`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+updateBouncesSQL, day, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(plan, "\n"), "SEARCH page_analytics_views USING INDEX idx_pav_path") {
+		t.Fatalf("expected a path lookup for each daily row, got %v", plan)
+	}
+}
+
+func TestBouncesPerPathAndDay(t *testing.T) {
+	db, cleanup := testutil.TestDB(t)
+	defer cleanup()
+	m := testModule(t, db)
+	defer func() { _ = m.Shutdown() }()
+
+	// The same session visits both paths and crosses midnight.
+	_, err := db.Exec(`
+		INSERT INTO page_analytics_views (path, visitor_hash, session_hash, created_at) VALUES
+			('/a', 'v1', 's1', '2026-12-14 23:59:59'),
+			('/b', 'v1', 's1', '2026-12-14 23:59:59'),
+			('/a', 'v2', 's2', '2026-12-14 12:00:00'),
+			('/a', 'v2', 's2', '2026-12-14 12:05:00'),
+			('/a', 'v3', 's3', '2026-12-14 12:10:00'),
+			('/a', 'v1', 's1', '2026-12-15 00:00:00');
+		INSERT INTO page_analytics_daily (date, path, bounces) VALUES
+			('2026-12-14', '/a', 9), ('2026-12-14', '/b', 9),
+			('2026-12-14', '/empty', 9), ('2026-12-15', '/a', 9);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := m.calculateBounceRates(t.Context(), "2026-12-14"); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := db.QueryRow("SELECT group_concat(bounces ORDER BY date, path) FROM page_analytics_daily").Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != "2,1,0,9" {
+			t.Fatalf("bounces for /a, /b, /empty and the next day = %s, want 2,1,0,9", got)
+		}
+	}
+}
 
 func TestRunFullAggregation_NoData(t *testing.T) {
 	db, cleanup := testutil.TestDB(t)
