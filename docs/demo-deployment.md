@@ -170,12 +170,7 @@ In demo mode the application resets itself: the `demo_reset` scheduler job runs 
 To reset the demo to its initial state by hand:
 
 ```bash
-# Option 1: Run reset script
-fly ssh console -C "/app/scripts/reset-demo.sh"
-fly machines restart -a ocms-demo
-
-# Option 2: Delete database and restart
-fly ssh console -C "rm /app/data/ocms.db*" -a ocms-demo
+fly ssh console -C "/app/scripts/reset-demo.sh" -a ocms-demo
 fly machines restart -a ocms-demo
 ```
 

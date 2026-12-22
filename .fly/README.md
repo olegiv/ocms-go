@@ -134,12 +134,7 @@ fly ssh console -C "ls -lh /app/data/ocms.db"
 To reset the demo to initial state (required after deploying new seeding features):
 
 ```bash
-# Option 1: Run reset script
-fly ssh console -C "/app/scripts/reset-demo.sh"
-fly machines restart -a ocms-demo
-
-# Option 2: Delete database and restart (database recreated on startup)
-fly ssh console -C "rm /app/data/ocms.db*" -a ocms-demo
+fly ssh console -C "/app/scripts/reset-demo.sh" -a ocms-demo
 fly machines restart -a ocms-demo
 ```
 
@@ -236,12 +231,28 @@ fly ssh console -C "your-command" -a ocms-demo
 # Check database exists
 fly ssh console -C "ls -la /app/data/"
 
-# Check database integrity
-fly ssh console -C "sqlite3 /app/data/ocms.db 'PRAGMA integrity_check;'"
-
 # View database size
 fly ssh console -C "du -h /app/data/ocms.db"
 ```
+
+To check the database's integrity, download a copy and check it on your own
+computer, which needs `sqlite3`. The image does not include it, and a running
+site's database must not be opened with it anyway. The `-wal` file holds
+recent changes, so download both files:
+
+```bash
+COPY_DIR=$(mktemp -d)
+fly ssh sftp get /app/data/ocms.db "$COPY_DIR/ocms.db" -a ocms-demo
+fly ssh sftp get /app/data/ocms.db-wal "$COPY_DIR/ocms.db-wal" -a ocms-demo
+sqlite3 "$COPY_DIR/ocms.db" "PRAGMA integrity_check;"
+
+# Delete the copy afterwards: it holds accounts and visitor data
+rm -rf -- "$COPY_DIR"
+```
+
+A healthy database prints `ok`. If the check reports errors, download a fresh
+copy and check again: the site may have written to the database between the two
+downloads.
 
 ### Volume issues
 
