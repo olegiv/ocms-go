@@ -957,6 +957,61 @@ func TestFrontendInternalErrorNoStore(t *testing.T) {
 	assertPublicHTMLNoStore(t, w)
 }
 
+func TestFrontendHandler_Page_CanceledLookup(t *testing.T) {
+	db, _ := testHandlerSetup(t)
+	admin := createTestAdminUser(t, db)
+	createTestLanguage(t, db, "fr", true)
+	createPublishedLanguagePage(t, db, "cached", "fr", admin.ID)
+	var logs strings.Builder
+	manager := cache.NewManager(store.New(db))
+	h := NewFrontendHandler(db, testThemeManager(), manager, slog.New(slog.NewTextHandler(&logs, nil)), nil, nil)
+	if _, err := h.publishedPageForRoute(t.Context(), cache.NewContext("fr", model.RoleAnonymous), "cached", "fr"); err != nil {
+		t.Fatal(err)
+	}
+
+	prefixed := func(slug string) *http.Request {
+		req := newFrontendPageRequest(slug)
+		ctx := context.WithValue(req.Context(), middleware.ContextKeyLangPrefix, "fr")
+		return req.WithContext(context.WithValue(ctx, middleware.ContextKeyLanguage, middleware.LanguageInfo{Code: "fr"}))
+	}
+	// A prefix skips the default lookup. A cache hit also skips the page
+	// query, so the first database read validates the canonical language.
+	requests := map[string]*http.Request{
+		"default": newFrontendPageRequest("interrupted"),
+		"page":    prefixed("interrupted"),
+		"cached":  prefixed("cached"),
+	}
+	for name, req := range requests {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(req.Context())
+			cancel()
+			expired, stop := context.WithDeadline(req.Context(), time.Now().Add(-time.Second))
+			defer stop()
+			for _, done := range []context.Context{ctx, expired} {
+				logs.Reset()
+				w := httptest.NewRecorder()
+				w.Code = 0
+				h.Page(w, req.WithContext(done))
+				if w.Code != 0 || w.Body.Len() != 0 || logs.Len() != 0 {
+					t.Errorf("%v: status=%d logs=%s", done.Err(), w.Code, logs.String())
+				}
+			}
+		})
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, req := range requests {
+		logs.Reset()
+		w := httptest.NewRecorder()
+		h.Page(w, req)
+		if w.Code != http.StatusInternalServerError || !strings.Contains(logs.String(), "level=ERROR") {
+			t.Errorf("%s with closed database: status=%d logs=%s", name, w.Code, logs.String())
+		}
+	}
+}
+
 func TestFrontendHandler_Page_PublishedPageWorksForAnonymous(t *testing.T) {
 	db, _ := testHandlerSetup(t)
 	admin := createTestAdminUser(t, db)

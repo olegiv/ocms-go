@@ -118,7 +118,14 @@ func (s *Scheduler) processScheduledPages() error {
 	// Successful replay payloads expire after seven days. Compact them while
 	// retaining the permanent key/hash/entity tombstone; retries never re-execute.
 	// Compaction is housekeeping: a failure must not hold back due pages.
-	if err := queries.CompactIdempotencyKeys(ctx, time.Now().UTC().Add(-idempotency.ReplayWindow)); err != nil {
+	// Even a zero-row UPDATE takes SQLite's writer lock. Use the partial
+	// index to skip idle runs, then recheck the cutoff in the UPDATE.
+	cutoff := time.Now().UTC().Add(-idempotency.ReplayWindow)
+	due, err := queries.HasExpiredReplayPayloads(ctx, cutoff)
+	if err == nil && due != 0 {
+		err = queries.CompactIdempotencyKeys(ctx, cutoff)
+	}
+	if err != nil {
 		s.logger.Error("failed to compact page write replays; publishing continues", "error", err)
 	}
 

@@ -5,10 +5,66 @@ package scheduler
 
 import (
 	"log/slog"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/olegiv/ocms-go/internal/testutil"
 )
+
+func TestReplayCompactionSkipsIdleWrites(t *testing.T) {
+	db, cleanup := testutil.TestDB(t)
+	defer cleanup()
+	var logs strings.Builder
+	s := New(db, slog.New(slog.NewTextHandler(&logs, nil)), nil)
+
+	// With the WAL writer occupied, only a real compaction should contend.
+	runWithWriter := func() string {
+		t.Helper()
+		writer, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = writer.Rollback() }()
+		if _, err := db.Exec("PRAGMA busy_timeout=0"); err != nil {
+			t.Fatal(err)
+		}
+		logs.Reset()
+		if err := s.processScheduledPages(); err != nil {
+			t.Fatal(err)
+		}
+		return logs.String()
+	}
+	if got := runWithWriter(); got != "" {
+		t.Fatalf("empty compaction contended with a writer: %s", got)
+	}
+
+	now := time.Now().UTC()
+	if _, err := db.Exec(`INSERT INTO idempotency_keys
+		(user_id, tool, request_id, request_hash, result_json, entity_type, entity_id, entity_revision, created_at)
+		VALUES (1,'publish','old','hash','{}','page',1,1,?), (1,'publish','new','hash','{}','page',2,1,?)`,
+		now.Add(-8*24*time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	if got := runWithWriter(); !strings.Contains(got, "failed to compact page write replays") {
+		t.Fatalf("expected a compaction failure for the expired replay: %s", got)
+	}
+	// The next run can compact the expired replay after the writer leaves.
+	if err := s.processScheduledPages(); err != nil {
+		t.Fatal(err)
+	}
+	var retained int
+	if err := db.QueryRow(`SELECT count(*) FROM idempotency_keys
+		WHERE (request_id='old' AND result_json IS NULL) OR (request_id='new' AND result_json='{}')`).Scan(&retained); err != nil {
+		t.Fatal(err)
+	}
+	if retained != 2 {
+		t.Fatalf("expected an expired tombstone and an intact recent replay, got %d matching rows", retained)
+	}
+	if got := runWithWriter(); got != "" {
+		t.Fatalf("tombstone or fresh replay caused a write: %s", got)
+	}
+}
 
 func TestNew(t *testing.T) {
 	logger := slog.Default()

@@ -344,6 +344,17 @@ func (q *Queries) GetPageVersionByRevision(ctx context.Context, arg GetPageVersi
 	return i, err
 }
 
+const hasExpiredReplayPayloads = `-- name: HasExpiredReplayPayloads :one
+SELECT EXISTS (SELECT 1 FROM idempotency_keys WHERE created_at <= ? AND result_json IS NOT NULL)
+`
+
+func (q *Queries) HasExpiredReplayPayloads(ctx context.Context, createdAt time.Time) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasExpiredReplayPayloads, createdAt)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listPageIDsByLanguage = `-- name: ListPageIDsByLanguage :many
 SELECT id FROM pages WHERE language_code = ? ORDER BY id
 `

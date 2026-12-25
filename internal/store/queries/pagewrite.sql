@@ -37,6 +37,9 @@ INSERT INTO idempotency_keys
  entity_revision, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 
+-- name: HasExpiredReplayPayloads :one
+SELECT EXISTS (SELECT 1 FROM idempotency_keys WHERE created_at <= ? AND result_json IS NOT NULL);
+
 -- name: CompactIdempotencyKeys :exec
 UPDATE idempotency_keys SET result_json = NULL WHERE created_at <= ? AND result_json IS NOT NULL;
 

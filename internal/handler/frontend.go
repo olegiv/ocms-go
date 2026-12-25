@@ -888,6 +888,15 @@ func (h *FrontendHandler) publishedPageForRoute(
 	return contentpath.PublishedPage(ctx, h.queries, slug, languageCode)
 }
 
+func (h *FrontendHandler) pageLookupError(ctx context.Context, w http.ResponseWriter, slug, message string, err error) {
+	// The timeout middleware owns the response after cancellation.
+	if errors.Is(err, ctx.Err()) {
+		return
+	}
+	h.logger.Error(message, "slug", util.BoundedLogField(slug), "error", err)
+	h.renderInternalError(w)
+}
+
 func (h *FrontendHandler) Page(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	slug := chi.URLParam(r, "slug")
@@ -911,8 +920,7 @@ func (h *FrontendHandler) Page(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			h.logger.Error("failed to resolve default page language", "slug", util.BoundedLogField(slug), "error", err)
-			h.renderInternalError(w)
+			h.pageLookupError(ctx, w, slug, "failed to resolve default page language", err)
 			return
 		}
 		routeLanguageCode = defaultLang.Code
@@ -946,12 +954,15 @@ func (h *FrontendHandler) Page(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			h.logger.Error("failed to get page", "slug", util.BoundedLogField(slug), "error", err)
-			h.renderInternalError(w)
+			h.pageLookupError(ctx, w, slug, "failed to get page", err)
 			return
 		}
 	}
-	canonicalLanguagePrefix, ok := h.canonicalPageLanguagePrefix(ctx, page)
+	canonicalLanguagePrefix, ok, err := contentpath.PageLanguagePrefix(ctx, h.queries, page)
+	if err != nil {
+		h.pageLookupError(ctx, w, slug, "failed to resolve canonical page language", err)
+		return
+	}
 	if !ok {
 		h.renderNotFound(w, r)
 		return
@@ -995,6 +1006,9 @@ func (h *FrontendHandler) Page(w http.ResponseWriter, r *http.Request) {
 
 		// Set language cookie to remember the preference
 		middleware.SetLanguageCookie(w, pageLang.Code)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		h.pageLookupError(ctx, w, slug, "failed to get page language", err)
+		return
 	} else {
 		h.renderNotFound(w, r)
 		return
