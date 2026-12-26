@@ -581,6 +581,72 @@ func TestAuditRequiredWebhookAllowedHostPolicyPosture_AllowsConfiguredAllowlist(
 	}
 }
 
+func TestProductionHostAllowlistWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		requireEmbed, requireWebhook bool
+		hosts                        string
+		warnEmbed, warnWebhook       bool
+	}{
+		{"both required", true, true, "", false, false},
+		{"only embed required", true, false, " ", false, true},
+		{"only webhook required", false, true, " ", true, false},
+		{"neither required", false, false, "", true, true},
+		{"configured but optional", false, false, "example.com", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureDefaultLog(t)
+			logProductionSecurityWarnings(&config.Config{
+				Env:                              "production",
+				RequireEmbedAllowedUpstreamHosts: tc.requireEmbed,
+				RequireWebhookAllowedHosts:       tc.requireWebhook,
+				EmbedAllowedUpstreamHosts:        tc.hosts,
+				WebhookAllowedHosts:              tc.hosts,
+			})
+			for msg, want := range map[string]bool{
+				"OCMS_EMBED_ALLOWED_UPSTREAM_HOSTS is not configured":   tc.warnEmbed,
+				"OCMS_WEBHOOK_ALLOWED_HOSTS is not configured":          tc.warnWebhook,
+				"OCMS_REQUIRE_EMBED_ALLOWED_UPSTREAM_HOSTS is disabled": !tc.requireEmbed,
+				"OCMS_REQUIRE_WEBHOOK_ALLOWED_HOSTS is disabled":        !tc.requireWebhook,
+			} {
+				if got := strings.Contains(logs.String(), msg); got != want {
+					t.Errorf("warning %q present = %t, want %t", msg, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestRequiredHostAllowlistsGateActiveFeatures(t *testing.T) {
+	db := newPolicyTestDB(t)
+	cfg := &config.Config{
+		Env:                              "production",
+		RequireEmbedAllowedUpstreamHosts: true,
+		RequireWebhookAllowedHosts:       true,
+	}
+	if _, err := db.Exec(`
+		INSERT INTO webhooks (url, is_active) VALUES ('https://hooks.example.com', 0);
+		INSERT INTO embed_settings (provider, is_enabled) VALUES ('dify', 0);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := runPreModulePostureAudits(t.Context(), cfg, db, false, nil, nil); err != nil {
+		t.Fatalf("inactive webhook: %v", err)
+	}
+	if err := runPostModulePostureAudits(t.Context(), cfg, db, nil, nil); err != nil {
+		t.Fatalf("inactive provider: %v", err)
+	}
+	if _, err := db.Exec("UPDATE webhooks SET is_active = 1; UPDATE embed_settings SET is_enabled = 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runPreModulePostureAudits(t.Context(), cfg, db, false, nil, nil); err == nil || !strings.Contains(err.Error(), "OCMS_WEBHOOK_ALLOWED_HOSTS") {
+		t.Errorf("expected startup to reject active webhook without allowlist, got %v", err)
+	}
+	if err := runPostModulePostureAudits(t.Context(), cfg, db, nil, nil); err == nil || !strings.Contains(err.Error(), "OCMS_EMBED_ALLOWED_UPSTREAM_HOSTS") {
+		t.Errorf("expected startup to reject active provider without allowlist, got %v", err)
+	}
+}
+
 func TestRunPreModulePostureAudits_RejectsDefaultAdminCredsInProduction(t *testing.T) {
 	db := newPolicyTestDB(t)
 	cfg := &config.Config{Env: "production"}

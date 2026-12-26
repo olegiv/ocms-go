@@ -1556,13 +1556,15 @@ func logProductionSecurityWarnings(cfg *config.Config) {
 	if strings.TrimSpace(cfg.EmbedAllowedOrigins) == "" {
 		slog.Warn("production security warning: OCMS_EMBED_ALLOWED_ORIGINS is not configured")
 	}
-	if strings.TrimSpace(cfg.EmbedAllowedUpstreamHosts) == "" {
-		slog.Warn("production security warning: OCMS_EMBED_ALLOWED_UPSTREAM_HOSTS is not configured")
-	}
 	if !cfg.RequireEmbedAllowedOrigins {
 		slog.Warn("production security warning: OCMS_REQUIRE_EMBED_ALLOWED_ORIGINS is disabled")
 	}
+	// The database audits reject missing mandatory host lists only when
+	// an embed provider or webhook is active. Until then empty lists are safe.
 	if !cfg.RequireEmbedAllowedUpstreamHosts {
+		if strings.TrimSpace(cfg.EmbedAllowedUpstreamHosts) == "" {
+			slog.Warn("production security warning: OCMS_EMBED_ALLOWED_UPSTREAM_HOSTS is not configured")
+		}
 		slog.Warn("production security warning: OCMS_REQUIRE_EMBED_ALLOWED_UPSTREAM_HOSTS is disabled")
 	}
 	if strings.TrimSpace(cfg.EmbedProxyToken) == "" {
@@ -1571,10 +1573,10 @@ func logProductionSecurityWarnings(cfg *config.Config) {
 	if !cfg.RequireHTTPSOutbound {
 		slog.Warn("production security warning: OCMS_REQUIRE_HTTPS_OUTBOUND is disabled")
 	}
-	if strings.TrimSpace(cfg.WebhookAllowedHosts) == "" {
-		slog.Warn("production security warning: OCMS_WEBHOOK_ALLOWED_HOSTS is not configured")
-	}
 	if !cfg.RequireWebhookAllowedHosts {
+		if strings.TrimSpace(cfg.WebhookAllowedHosts) == "" {
+			slog.Warn("production security warning: OCMS_WEBHOOK_ALLOWED_HOSTS is not configured")
+		}
 		slog.Warn("production security warning: OCMS_REQUIRE_WEBHOOK_ALLOWED_HOSTS is disabled")
 	}
 	if !cfg.SanitizePageHTML {
