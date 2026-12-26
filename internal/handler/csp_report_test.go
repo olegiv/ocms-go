@@ -118,3 +118,21 @@ func TestCSPReportDropsURLQueries(t *testing.T) {
 		}
 	}
 }
+
+func TestCSPReportDirectiveNameOnly(t *testing.T) {
+	logs := captureLogs(t)
+	postCSPReport(`{"csp-report":{"document-uri":"https://site.example/download","violated-directive":"script-src 'self' 'nonce-PRIVATE' https://private.example"}}`)
+	postCSPReport(`[{"type":"csp-violation","body":{"effectiveDirective":"style-src 'nonce-PRIVATE'"}}]`)
+	out := logs.String()
+	if strings.Contains(out, "PRIVATE") || strings.Contains(out, "private.example") || !strings.Contains(out, "directive=script-src ") || !strings.Contains(out, "directive=style-src ") {
+		t.Error("expected only directive names without policy values")
+	}
+}
+
+func TestCSPReportSparseLegacyFields(t *testing.T) {
+	logs := captureLogs(t)
+	const sparse = `{"csp-report":{"document-uri":"https://site.example/download?private","effective-directive":"","violated-directive":"script-src 'self'"}}`
+	if postCSPReport(sparse).Code != http.StatusNoContent || !strings.Contains(logs.String(), `document=https://site.example/download directive=script-src blocked="" source="" line="" disposition=""`) {
+		t.Error("expected legacy directive fallback and empty missing fields")
+	}
+}
