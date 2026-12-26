@@ -23,6 +23,7 @@ import (
 	"github.com/a-h/templ"
 	"github.com/alexedwards/scs/v2"
 	"github.com/go-chi/chi/v5"
+	chimw "github.com/go-chi/chi/v5/middleware"
 
 	"github.com/olegiv/ocms-go/internal/cache"
 	"github.com/olegiv/ocms-go/internal/contentpath"
@@ -55,6 +56,7 @@ type FormsHandler struct {
 	frontendHandler *FrontendHandler
 	requireCaptcha  bool
 	webhookDataMode string
+	submissionLog   *slog.Logger
 }
 
 const maxPublicFormBodyBytes int64 = 64 * 1024
@@ -97,7 +99,13 @@ func NewFormsHandler(db *sql.DB, renderer *render.Renderer, sm *scs.SessionManag
 		menuService:     ms,
 		frontendHandler: fh,
 		webhookDataMode: formWebhookDataModeRedacted,
+		submissionLog:   slog.Default(),
 	}
+}
+
+// SetSubmissionLogger sets the access log for public form outcomes.
+func (h *FormsHandler) SetSubmissionLogger(logger *slog.Logger) {
+	h.submissionLog = logger
 }
 
 // SetDispatcher sets the webhook dispatcher for event dispatching.
@@ -382,17 +390,18 @@ func hasCaptchaField(fields []store.FormField) bool {
 	return false
 }
 
-// verifyCaptcha verifies the captcha response using hooks.
-// Returns error message if verification fails, empty string on success.
-func (h *FormsHandler) verifyCaptcha(ctx context.Context, r *http.Request, lang string) string {
+// verifyCaptcha keeps the localized visitor message separate from the fixed
+// log reason. Hook errors, error codes and visitor input are not log reasons.
+func (h *FormsHandler) verifyCaptcha(ctx context.Context, r *http.Request, lang string) (message, reason string) {
+	const failed = "captcha_verification_failed"
 	if h.hookRegistry == nil {
-		return i18n.T(lang, "hcaptcha.error_verification")
+		return i18n.T(lang, "hcaptcha.error_verification"), failed
 	}
 
 	// Check if captcha hooks are registered (hCaptcha module is active)
 	if !h.hookRegistry.HasHandlers(hcaptcha.HookFormCaptchaVerify) {
 		slog.Warn("captcha field present but hCaptcha module not active")
-		return i18n.T(lang, "hcaptcha.error_verification")
+		return i18n.T(lang, "hcaptcha.error_verification"), failed
 	}
 
 	// Build verification request
@@ -405,21 +414,27 @@ func (h *FormsHandler) verifyCaptcha(ctx context.Context, r *http.Request, lang 
 	result, err := h.hookRegistry.Call(ctx, hcaptcha.HookFormCaptchaVerify, verifyReq)
 	if err != nil {
 		slog.Error("captcha verification hook error", "error", err)
-		return i18n.T(lang, "hcaptcha.error_verification")
+		return i18n.T(lang, "hcaptcha.error_verification"), failed
 	}
 
 	// Check result
 	if verifiedReq, ok := result.(*hcaptcha.VerifyRequest); ok {
 		if !verifiedReq.Verified {
-			// Use i18n message from ErrorCode if available
-			if verifiedReq.ErrorCode != "" {
-				return i18n.T(lang, verifiedReq.ErrorCode)
+			switch verifiedReq.ErrorCode {
+			case "hcaptcha.error_required":
+				reason = "captcha_missing"
+			case "hcaptcha.error_invalid":
+				reason = "captcha_invalid"
+			case "":
+				return verifiedReq.Error, failed
+			default:
+				reason = failed
 			}
-			return verifiedReq.Error
+			return i18n.T(lang, verifiedReq.ErrorCode), reason
 		}
 	}
 
-	return "" // Success
+	return "", "" // Success
 }
 
 // getActiveFormBySlug retrieves a form by slug and checks if it's active.
@@ -1151,12 +1166,18 @@ func (h *FormsHandler) Submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Both validation and success render HTTP 200. Correlate the decision
+	// with chi's access line without copying form values or client details.
+	requestID := util.BoundedLogField(chimw.GetReqID(r.Context()))
+	submissionLog := h.submissionLog.With("form_id", form.ID,
+		"form_slug", util.BoundedLogField(form.Slug), "request_id", requestID)
+
 	// Check honeypot field (spam protection)
 	honeypot := r.FormValue("_website")
 	if honeypot != "" {
 		clientIP := middleware.GetClientIP(r)
 		// Bot detected, silently pretend success
-		slog.Info("honeypot triggered", "form_slug", util.BoundedLogField(slug), "ip", clientIP)
+		submissionLog.Info("form submission rejected", "reason", "honeypot")
 		_ = h.eventService.LogAnonymousSecurityEvent(
 			r.Context(),
 			"Public form honeypot triggered",
@@ -1202,7 +1223,8 @@ func (h *FormsHandler) Submit(w http.ResponseWriter, r *http.Request) {
 
 	// Verify captcha if form has captcha field
 	if hasCaptchaField(fields) {
-		if errMsg := h.verifyCaptcha(r.Context(), r, form.LanguageCode); errMsg != "" {
+		if errMsg, reason := h.verifyCaptcha(r.Context(), r, form.LanguageCode); errMsg != "" {
+			submissionLog.Info("form submission rejected", "reason", reason)
 			validationErrors := map[string]string{"_captcha": errMsg}
 			h.renderFormWithErrors(w, r, *form, fields, validationErrors, r.Form)
 			return
@@ -1316,6 +1338,7 @@ func (h *FormsHandler) Submit(w http.ResponseWriter, r *http.Request) {
 
 	// If there are validation errors, re-render the form
 	if len(validationErrors) > 0 {
+		submissionLog.Info("form submission rejected", "reason", "validation_failed")
 		h.renderFormWithErrors(w, r, *form, fields, validationErrors, r.Form)
 		return
 	}
@@ -1358,12 +1381,19 @@ func (h *FormsHandler) Submit(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:    time.Now(),
 	})
 	if err != nil {
-		slog.Error("failed to save form submission", "error", err, "form_id", form.ID)
+		// SQLite trigger errors can include the entire submitted record.
+		var driverErr interface{ Code() int }
+		detail := slog.String("error_type", fmt.Sprintf("%T", err))
+		if errors.As(err, &driverErr) {
+			detail = slog.Int("sqlite_code", driverErr.Code())
+		}
+		slog.Error("failed to save form submission", detail, "form_id", form.ID,
+			"form_slug", util.BoundedLogField(form.Slug), "request_id", requestID)
 		h.renderFormWithErrors(w, r, *form, fields, map[string]string{"_form": "Failed to save submission. Please try again."}, r.Form)
 		return
 	}
 
-	slog.Info("form submission saved", "form_id", form.ID, "form_slug", util.BoundedLogField(slug))
+	submissionLog.Info("form submission saved")
 
 	// Dispatch form.submitted webhook event
 	h.dispatchFormEvent(r.Context(), *form, submission.ID, values)
