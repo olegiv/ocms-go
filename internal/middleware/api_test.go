@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -1349,6 +1350,45 @@ func TestIPRateLimitGroupsIPv6(t *testing.T) {
 				if w.Code != tc.status {
 					t.Errorf("%s: status %d, want %d", tc.remote, w.Code, tc.status)
 				}
+			}
+		})
+	}
+}
+
+func TestConditionalAPIKeyAuthAnonymousCIDRLogging(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	setAPIAllowedCIDRsForTest(t, "203.0.113.0/24")
+	key := insertTestAPIKey(t, db, "Public read", []string{"pages:read"}, true, nil)
+	auth := ConditionalAPIKeyAuth(db, func(r *http.Request) bool { return r.Method == http.MethodPost })
+	handler := auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if GetAPIKey(r) != nil {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	for _, tc := range []struct {
+		name, method, ip, auth string
+		status                 int
+		warn                   bool
+	}{
+		{"anonymous read", "GET", "198.51.100.1", "", 200, false},
+		{"blocked key reads anonymously", "GET", "198.51.100.1", "Bearer " + key, 200, true},
+		{"authenticated read", "GET", "203.0.113.1", "Bearer " + key, 204, false},
+		{"anonymous write", "POST", "203.0.113.1", "", 401, false},
+		{"blocked write", "POST", "198.51.100.1", "Bearer " + key, 401, true},
+		{"authenticated write", "POST", "203.0.113.1", "Bearer " + key, 204, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLog(t)
+			r := httptest.NewRequest(tc.method, "/api/v2/pages", nil)
+			r.RemoteAddr = tc.ip + ":1234"
+			if tc.auth != "" {
+				r.Header.Set("Authorization", tc.auth)
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != tc.status || strings.Contains(logs.String(), "global source CIDR") != tc.warn {
+				t.Errorf("status %d, want %d, expected CIDR warning=%v", w.Code, tc.status, tc.warn)
 			}
 		})
 	}

@@ -44,7 +44,7 @@ func CSPReport(w http.ResponseWriter, r *http.Request) {
 	for _, report := range cspReports(raw) {
 		slog.Warn("csp violation",
 			"document", cspReportURL(report, "document-uri", "documentURL"),
-			"directive", cspReportField(report, "effective-directive", "effectiveDirective", "violated-directive"),
+			"directive", cspDirectiveName(report),
 			"blocked", cspReportURL(report, "blocked-uri", "blockedURL"),
 			"source", cspReportURL(report, "source-file", "sourceFile"),
 			"line", cspReportField(report, "line-number", "lineNumber"),
@@ -82,6 +82,19 @@ func cspReports(raw json.RawMessage) []map[string]any {
 		}
 	}
 	return reports
+}
+
+// Legacy violated-directive may include the entire source list, including
+// nonces. Only the directive name belongs in the log.
+func cspDirectiveName(report map[string]any) string {
+	for _, key := range []string{"effective-directive", "effectiveDirective", "violated-directive"} {
+		value, _ := report[key].(string)
+		fields := strings.Fields(value)
+		if len(fields) > 0 {
+			return util.BoundedLogField(fields[0])
+		}
+	}
+	return ""
 }
 
 // cspReportURL is cspReportField for URL-valued fields, without the query

@@ -635,6 +635,12 @@ func WriteAPIError(w http.ResponseWriter, statusCode int, code, message string, 
 // If required is true and validation fails, writes an error response and returns (nil, true).
 // The second return value indicates if an error response was written.
 func validateAPIKey(w http.ResponseWriter, r *http.Request, queries *store.Queries, required bool) (*store.ApiKey, bool) {
+	// Public reads without credentials make no API key authentication attempt.
+	authHeader := r.Header.Get("Authorization")
+	if !required && authHeader == "" {
+		return nil, false
+	}
+
 	clientIP := GetClientIP(r)
 	if isAPIAllowedCIDRsRequired() && !hasAPIAllowedCIDRsConfigured() {
 		slog.Warn("API key auth blocked: global source CIDR policy required but not configured",
@@ -658,7 +664,6 @@ func validateAPIKey(w http.ResponseWriter, r *http.Request, queries *store.Queri
 		return nil, false
 	}
 
-	authHeader := r.Header.Get("Authorization")
 	if authHeader == "" {
 		if required {
 			WriteAPIError(w, http.StatusUnauthorized, "unauthorized", "Missing Authorization header", nil)
