@@ -2351,6 +2351,9 @@ func run(openBrowser bool, inspectRouter func(chi.Router) error) (runErr error) 
 		return mcpserver.ServerCardEndpoint()
 	})
 	formsHandler := handler.NewFormsHandler(db, renderer, sessionManager, hookRegistry, themeManager, cacheManager, renderer.GetMenuService(), frontendHandler)
+	// Like chi access lines, public form outcomes must remain visible at
+	// OCMS_LOG_LEVEL=warn without turning ordinary validation into warnings.
+	formsHandler.SetSubmissionLogger(slog.New(slog.NewTextHandler(os.Stdout, nil)))
 	formsHandler.SetRequireCaptcha(cfg.RequireFormCaptcha)
 	if cfg.RequireFormCaptcha {
 		slog.Info("public forms captcha policy enabled")
