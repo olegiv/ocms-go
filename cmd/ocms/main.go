@@ -796,7 +796,28 @@ func isMissingEmbedSettingsTable(err error) bool {
 	return strings.Contains(msg, "no such table") && strings.Contains(msg, "embed_settings")
 }
 
+var errEmbedDNSUnavailable = errors.New("refusing to start in production: DNS lookup failed during embed HTTPS validation")
+
 func auditRequiredEmbedHTTPSPosture(ctx context.Context, db *sql.DB) error {
+	// DNS can lag behind network-online.target at boot. Close the query
+	// before waiting, then repeat the complete check. Three 5s lookups
+	// plus 4s and 8s waits fit inside the 30s deployment health window.
+	for attempt := 0; ; attempt++ {
+		err := auditEmbedHTTPSOnce(ctx, db)
+		if !errors.Is(err, errEmbedDNSUnavailable) || attempt == 2 {
+			return err
+		}
+		delay := 4 * time.Second << attempt
+		slog.WarnContext(ctx, "DNS unavailable during embed HTTPS validation, retrying", "delay", delay)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+func auditEmbedHTTPSOnce(ctx context.Context, db *sql.DB) error {
 	rows, err := db.QueryContext(ctx, `SELECT provider, settings FROM embed_settings WHERE is_enabled = 1`)
 	if err != nil {
 		if isMissingEmbedSettingsTable(err) {
@@ -832,7 +853,21 @@ func auditRequiredEmbedHTTPSPosture(ctx context.Context, db *sql.DB) error {
 			invalidCount++
 			continue
 		}
-		if err := util.ValidateWebhookURL(apiEndpoint); err != nil {
+		if err := util.ValidateWebhookURLContext(ctx, apiEndpoint); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// Resolver errors can contain the endpoint and DNS server.
+			// Keep both out of startup logs. A missing name is definitive.
+			if dns, ok := errors.AsType[*net.DNSError](err); ok {
+				if dns.IsNotFound {
+					return errors.New("refusing to start in production: embed provider hostname not found in DNS")
+				}
+				return errEmbedDNSUnavailable
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return errEmbedDNSUnavailable
+			}
 			invalidCount++
 		}
 	}
