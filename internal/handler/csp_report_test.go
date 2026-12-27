@@ -5,6 +5,7 @@ package handler
 
 import (
 	"bytes"
+	"encoding/json"
 	"log"
 	"log/slog"
 	"net/http"
@@ -126,6 +127,53 @@ func TestCSPReportDirectiveNameOnly(t *testing.T) {
 	out := logs.String()
 	if strings.Contains(out, "PRIVATE") || strings.Contains(out, "private.example") || !strings.Contains(out, "directive=script-src ") || !strings.Contains(out, "directive=style-src ") {
 		t.Error("expected only directive names without policy values")
+	}
+	if got := strings.Count(out, "directive_had_nonce=true"); got != 2 {
+		t.Errorf("nonce flagged in %d reports, want both formats", got)
+	}
+}
+
+func TestCSPReportDirectiveHadNonce(t *testing.T) {
+	logs := captureLogs(t)
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, nil)))
+	const batch = `[
+		{"type":"csp-violation","body":{"effectiveDirective":"script-src 'self' 'Nonce-PRIVATE+g/=='"}},
+		{"type":"csp-violation","body":{"effectiveDirective":"style-src","originalPolicy":"style-src 'nonce-PRIVATE'"}},
+		{"type":"csp-violation","body":{"effectiveDirective":"img-src https://example.org/nonce-PRIVATE 'nonce-' 'nonce-PRIVATE'junk"}},
+		{"type":"csp-violation","body":{"effectiveDirective":"default-src 'self'; script-src 'nonce-PRIVATE'"}},
+		{"type":"csp-violation","body":{"effectiveDirective":"'nonce-PRIVATE'"}},
+		{"type":"csp-violation","body":{}}
+	]`
+	postCSPReport(batch)
+	postCSPReport(`{"csp-report":{"effective-directive":"script-src-elem","violated-directive":"script-src 'nonce-PRIVATE'"}}`)
+	postCSPReport(`{"csp-report":{"effective-directive":" ","violated-directive":"script-src 'nonce-PRIVATE_-A';"}}`)
+	postCSPReport(`{"csp-report":{"effective-directive":"style-src 'nonce-PRIVATEa'","violated-directive":"script-src"}}`)
+	if strings.Contains(logs.String(), "PRIVATE") {
+		t.Fatal("directive source reached the log")
+	}
+
+	decoder := json.NewDecoder(logs)
+	for i, want := range []struct {
+		directive string
+		hadNonce  bool
+	}{
+		{"script-src", true},
+		{"style-src", false},
+		{"img-src", false},
+		{"default-src", false},
+		{"", false},
+		{"", false},
+		{"script-src-elem", false},
+		{"script-src", true},
+		{"style-src", true},
+	} {
+		var entry map[string]any
+		if err := decoder.Decode(&entry); err != nil {
+			t.Fatalf("report %d: %v", i, err)
+		}
+		if entry["directive"] != want.directive || entry["directive_had_nonce"] != want.hadNonce {
+			t.Errorf("report %d: want directive %q and boolean directive_had_nonce=%t", i, want.directive, want.hadNonce)
+		}
 	}
 }
 
