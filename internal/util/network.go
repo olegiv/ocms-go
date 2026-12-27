@@ -152,6 +152,12 @@ func IsPrivateIP(ip net.IP) bool {
 // It checks the URL scheme, resolves the hostname via DNS, and verifies
 // that none of the resolved IPs are in private/reserved ranges.
 func ValidateWebhookURL(rawURL string) error {
+	return ValidateWebhookURLContext(context.Background(), rawURL)
+}
+
+// ValidateWebhookURLContext lets the caller stop DNS resolution before the
+// usual five-second lookup timeout. All URL and address checks still apply.
+func ValidateWebhookURLContext(ctx context.Context, rawURL string) error {
 	if len(rawURL) > MaxWebhookURLLength {
 		return fmt.Errorf("URL exceeds maximum length of %d characters", MaxWebhookURLLength)
 	}
@@ -189,7 +195,7 @@ func ValidateWebhookURL(rawURL string) error {
 	}
 
 	// Resolve hostname and check all IPs
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
 	ips, err := LookupIPAddr(ctx, hostname)
