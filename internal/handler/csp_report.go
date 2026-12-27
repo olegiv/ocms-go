@@ -8,6 +8,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,13 +44,15 @@ func CSPReport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	for _, report := range cspReports(raw) {
+		directive, hadNonce := cspReportDirective(report)
 		slog.Warn("csp violation",
 			"document", cspReportURL(report, "document-uri", "documentURL"),
-			"directive", cspDirectiveName(report),
+			"directive", directive,
 			"blocked", cspReportURL(report, "blocked-uri", "blockedURL"),
 			"source", cspReportURL(report, "source-file", "sourceFile"),
 			"line", cspReportField(report, "line-number", "lineNumber"),
 			"disposition", cspReportField(report, "disposition"),
+			"directive_had_nonce", hadNonce,
 		)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -84,17 +88,28 @@ func cspReports(raw json.RawMessage) []map[string]any {
 	return reports
 }
 
-// Legacy violated-directive may include the entire source list, including
-// nonces. Only the directive name belongs in the log.
-func cspDirectiveName(report map[string]any) string {
+var (
+	cspDirectiveName = regexp.MustCompile(`^[a-zA-Z0-9-]+$`)
+	cspNonceSource   = regexp.MustCompile(`^'(?i:nonce-)[a-zA-Z0-9+/_-]+={0,2}'$`)
+)
+
+// cspReportDirective logs only the name and whether its discarded source
+// list contained a nonce. A nonce in another directive or policy doesn't count.
+func cspReportDirective(report map[string]any) (name string, hadNonce bool) {
 	for _, key := range []string{"effective-directive", "effectiveDirective", "violated-directive"} {
 		value, _ := report[key].(string)
-		fields := strings.Fields(value)
-		if len(fields) > 0 {
-			return util.BoundedLogField(fields[0])
+		directive, _, _ := strings.Cut(value, ";")
+		fields := strings.Fields(directive)
+		if len(fields) == 0 {
+			continue
 		}
+		// A malformed report can put a quoted source in the name position.
+		if !cspDirectiveName.MatchString(fields[0]) {
+			return "", false
+		}
+		return util.BoundedLogField(fields[0]), slices.ContainsFunc(fields[1:], cspNonceSource.MatchString)
 	}
-	return ""
+	return "", false
 }
 
 // cspReportURL is cspReportField for URL-valued fields, without the query
