@@ -493,18 +493,18 @@ func TestGetClientIP(t *testing.T) {
 }
 
 func TestIsTrustedProxyAddress(t *testing.T) {
-	setTrustedProxiesForTest(t, "172.16.6.106", "2a09:8280:1::/48")
+	setTrustedProxiesForTest(t, "172.20.42.6", "2001:db8:42::/48")
 	tests := []struct {
 		ip   string
 		want bool
 	}{
-		{"172.16.6.106", true},
-		{" 172.16.6.106 ", true},
-		{"::ffff:172.16.6.106", true},
-		{"2a09:8280:1::cf:f0e6:0", true},
-		{"172.16.6.107", false},
+		{"172.20.42.6", true},
+		{" 172.20.42.6 ", true},
+		{"::ffff:172.20.42.6", true},
+		{"2001:db8:42::1", true},
+		{"172.20.42.7", false},
 		{"198.51.100.7", false},
-		{"172.16.6.106:8080", false},
+		{"172.20.42.6:8080", false},
 		{"", false},
 		{"not-an-ip", false},
 	}

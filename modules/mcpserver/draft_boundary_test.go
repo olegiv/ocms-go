@@ -61,7 +61,7 @@ func TestCompatibilityProbeIsRetired(t *testing.T) {
 	}
 	for _, name := range []string{
 		"../../.env.example", "../../.env.example.prod",
-		"../../fly.staging.toml", "../../fly.staging.bootstrap.toml",
+		"../../fly.staging.toml.example", "../../fly.staging.bootstrap.toml.example",
 		"../../docker-compose.yml", "../../internal/config/config.go",
 	} {
 		content, err := os.ReadFile(name)

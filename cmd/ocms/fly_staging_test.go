@@ -17,7 +17,7 @@ import (
 )
 
 func TestFlyStagingBootstrapHasNoPublicService(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "fly.staging.bootstrap.toml"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "fly.staging.bootstrap.toml.example"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,20 +31,20 @@ func TestFlyStagingBootstrapHasNoPublicService(t *testing.T) {
 		"OCMS_ENV": "development", "OCMS_DO_SEED": "true", "OCMS_REQUIRE_MFA": "true",
 		"OCMS_OAUTH_ENABLED": "false", "OCMS_AI_DISABLED": "true",
 	} {
-		if got := readFlyEnv(t, "fly.staging.bootstrap.toml")[key]; got != want {
+		if got := readFlyEnv(t, "fly.staging.bootstrap.toml.example")[key]; got != want {
 			t.Errorf("private bootstrap %s=%q, want %q", key, got, want)
 		}
 	}
 }
 
 func TestFlyStagingRequiresMFAAndPreservesBootstrapState(t *testing.T) {
-	public := readFlyEnv(t, "fly.staging.toml")
-	private := readFlyEnv(t, "fly.staging.bootstrap.toml")
+	public := readFlyEnv(t, "fly.staging.toml.example")
+	private := readFlyEnv(t, "fly.staging.bootstrap.toml.example")
 	for key, want := range map[string]string{
 		"OCMS_ENV": "staging", "OCMS_DO_SEED": "false", "OCMS_DEMO_MODE": "false",
 		"OCMS_REQUIRE_MFA": "true", "OCMS_OAUTH_ENABLED": "true",
 		"OCMS_AI_DISABLED": "false", "OCMS_OAUTH_ALLOW_DCR": "false",
-		"OCMS_SITE_URL": "https://ocms-mcp-staging.fly.dev", "OCMS_DB_PATH": "/app/data/ocms.db",
+		"OCMS_SITE_URL": "https://example-ocms-staging.fly.dev", "OCMS_DB_PATH": "/app/data/ocms.db",
 		"OCMS_UPLOADS_DIR": "/app/data/uploads", "OCMS_SERVER_HOST": "[::]",
 	} {
 		if got := public[key]; got != want {
@@ -65,7 +65,7 @@ func TestFlyStagingRequiresMFAAndPreservesBootstrapState(t *testing.T) {
 			t.Errorf("bootstrap-only env key %s", key)
 		}
 	}
-	for _, name := range []string{"fly.staging.toml", "fly.staging.bootstrap.toml"} {
+	for _, name := range []string{"fly.staging.toml.example", "fly.staging.bootstrap.toml.example"} {
 		for _, key := range []string{"OCMS_SESSION_SECRET", "OCMS_MFA_KEY", "OCMS_TRUSTED_PROXIES"} {
 			if _, exists := readFlyEnv(t, name)[key]; exists {
 				t.Errorf("%s must receive %s from owner-managed Fly secrets", name, key)
@@ -76,8 +76,8 @@ func TestFlyStagingRequiresMFAAndPreservesBootstrapState(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, required := range []string{
-			"app = 'ocms-mcp-staging'", "primary_region = 'fra'", "kill_timeout = 60",
-			"source = 'ocms_staging_data'", "destination = '/app/data'", "strategy = 'rolling'",
+			"app = 'example-ocms-staging'", "primary_region = 'ams'", "kill_timeout = 60",
+			"source = 'staging_data'", "destination = '/app/data'", "strategy = 'rolling'",
 		} {
 			if !strings.Contains(string(data), required) {
 				t.Errorf("%s missing state/identity contract %q", name, required)
@@ -90,7 +90,7 @@ func TestFlyStagingRequiresMFAAndPreservesBootstrapState(t *testing.T) {
 }
 
 func TestFlyStagingPublicIngressAndOwnerCommands(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "fly.staging.toml"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "fly.staging.toml.example"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,25 +113,35 @@ func TestFlyStagingPublicIngressAndOwnerCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	if !strings.Contains(string(commands), "./.fly/scripts/prepare-staging.sh") {
+		t.Fatal("owner procedure must prepare private staging snapshots")
+	}
+	deployments := 0
 	for line := range strings.SplitSeq(strings.ReplaceAll(string(commands), "\\\n", " "), "\n") {
 		if !strings.HasPrefix(strings.TrimSpace(line), "flyctl deploy ") {
 			continue
 		}
-		found = true
-		for _, required := range []string{"--ha=false", "--config ", "--app \"$STAGING_APP\"", "--strategy rolling"} {
+		profile := "fly.staging.toml"
+		if deployments == 0 {
+			profile = "fly.staging.bootstrap.toml"
+		}
+		deployments++
+		for _, required := range []string{
+			`flyctl deploy "$STAGING_CONTEXT"`, `--config "$STAGING_WORK/` + profile + `"`,
+			"--ha=false", `--app "$STAGING_APP"`, "--strategy rolling",
+		} {
 			if !strings.Contains(line, required) {
 				t.Errorf("staging deploy command missing %s", required)
 			}
 		}
 	}
-	if !found {
-		t.Fatal("no owner deploy commands were checked")
+	if deployments < 2 {
+		t.Fatal("expected bootstrap and public deployment commands")
 	}
 }
 
 func TestFlyStagingEnvironmentsLoad(t *testing.T) {
-	for _, name := range []string{"fly.staging.toml", "fly.staging.bootstrap.toml"} {
+	for _, name := range []string{"fly.staging.toml.example", "fly.staging.bootstrap.toml.example"} {
 		t.Run(name, func(t *testing.T) {
 			// Do not let a developer's unrelated OCMS environment override the fixture.
 			typeOf := reflect.TypeFor[config.Config]()
@@ -195,7 +205,7 @@ func TestFlyStagingEnvironmentsLoad(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// The actual profile pin resolves without live metadata discovery.
+				// The example profile pin resolves without live metadata discovery.
 				request, err := service.Prepare(t.Context(), url.Values{
 					"client_id":    {"https://claude.ai/oauth/mcp-oauth-client-metadata"},
 					"redirect_uri": {"https://claude.ai/api/mcp/auth_callback"}, "response_type": {"code"},
@@ -251,7 +261,7 @@ var bootstrapStartupOnlyChecks = map[string]string{
 // runtime flags itself, apart from the startup-only checks listed above.
 //
 // Bug state: make Config.IsProductionLike true only for "production", or
-// remove OCMS_BLOCK_SUSPICIOUS_PAGE_HTML from fly.staging.bootstrap.toml, and
+// remove OCMS_BLOCK_SUSPICIOUS_PAGE_HTML from fly.staging.bootstrap.toml.example, and
 // this fails.
 func TestFlyStagingMatchesProductionHardening(t *testing.T) {
 	secrets := map[string]string{
@@ -274,8 +284,8 @@ func TestFlyStagingMatchesProductionHardening(t *testing.T) {
 	}
 	productionCfg := reflect.ValueOf(*defaults)
 	for name, exceptions := range map[string]map[string]string{
-		"fly.staging.toml":           nil,
-		"fly.staging.bootstrap.toml": bootstrapStartupOnlyChecks,
+		"fly.staging.toml.example":           nil,
+		"fly.staging.bootstrap.toml.example": bootstrapStartupOnlyChecks,
 	} {
 		profile := readFlyEnv(t, name)
 		for key, value := range secrets {

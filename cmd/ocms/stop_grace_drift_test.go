@@ -29,7 +29,7 @@ import (
 // is 5 seconds, Docker's stop grace period 10, and the unit allowed 30,
 // so all of them killed the app mid-drain (review of the 2026-10-17 audit fixes).
 //
-// Bug state: lower kill_timeout in fly.toml, stop_grace_period in
+// Bug state: lower kill_timeout in fly.toml.example, stop_grace_period in
 // docker-compose.yml or TimeoutStopSec in the embedded ocmsctl unit
 // below 54 seconds and this fails. Go ocmsctl delegates stops to systemd.
 func TestStopGracePeriodsCoverTheDrain(t *testing.T) {
@@ -54,8 +54,8 @@ func TestStopGracePeriodsCoverTheDrain(t *testing.T) {
 		}
 	}
 
-	// fly.toml: top-level keys come before the first [table] header.
-	fly := read("fly.toml")
+	// fly.toml.example: top-level keys come before the first [table] header.
+	fly := read("fly.toml.example")
 	topLevel := fly
 	if table := regexp.MustCompile(`(?m)^\s*\[`).FindStringIndex(fly); table != nil {
 		topLevel = fly[:table[0]]
@@ -75,9 +75,9 @@ func TestStopGracePeriodsCoverTheDrain(t *testing.T) {
 		flyGrace = d
 	}
 	if killTimeout == "" {
-		t.Error("fly.toml sets no top-level kill_timeout; Fly's default of 5 seconds kills the app mid-drain")
+		t.Error("fly.toml.example sets no top-level kill_timeout; Fly's default of 5 seconds kills the app mid-drain")
 	} else {
-		check("fly.toml kill_timeout", flyGrace, setting("kill_signal"))
+		check("fly.toml.example kill_timeout", flyGrace, setting("kill_signal"))
 	}
 
 	var compose struct {

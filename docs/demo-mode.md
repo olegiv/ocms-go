@@ -42,7 +42,7 @@ Set the environment variable:
 export OCMS_DEMO_MODE=true
 ```
 
-Or in `fly.toml`:
+Set the same value in the private demo profile copied from [fly.toml.example](../fly.toml.example).
 
 ```toml
 [env]
@@ -80,12 +80,7 @@ In demo mode the application resets itself:
 - A scheduler job `demo_reset` runs daily at 01:00 server time, UTC on Fly.io (it has no manual trigger). It deletes the database and uploads, then sends SIGTERM so the process restarts and re-seeds.
 - At startup, if more than 24 hours have passed since the last reset (for example when a Fly.io machine was stopped overnight), the same reset runs before the database is opened.
 
-You can also reset by hand:
-
-```bash
-fly ssh console -C "/app/scripts/reset-demo.sh"
-fly machines restart
-```
+To reset a Fly demo during deployment, see the [reset procedure](demo-deployment.md#demo-reset).
 
 ## Implementation Details
 
@@ -155,17 +150,4 @@ It does **not** prevent:
 
 See [Fly.io README](../.fly/README.md) for complete deployment instructions.
 
-Quick setup:
-
-```bash
-# Set demo mode in fly.toml
-[env]
-  OCMS_DEMO_MODE = "true"
-  OCMS_DO_SEED = "true"
-
-# Deploy
-./.fly/scripts/deploy.sh
-
-# Optional: Set up scheduled reset
-# (Configure GitHub Actions or external cron)
-```
+Use the private demo profile and run `./.fly/scripts/deploy.sh --check` before deployment. The scheduler already handles daily resets.

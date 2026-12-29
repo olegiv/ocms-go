@@ -15,7 +15,7 @@
 
 Use **Fill demo credentials** to sign in. Open the sample article from the dashboard or create a draft and choose an image from the media library. Other visitors share the demo, so use sample content. Drafts are cleared at the daily 01:00 UTC reset or on the next wake if the reset was missed.
 
-Hosted on [Fly.io](https://fly.io) — see [`fly.toml`](fly.toml) and [`docs/demo-deployment.md`](docs/demo-deployment.md) for the full deployment recipe.
+Hosted on [Fly.io](https://fly.io) — see the [demo example](fly.toml.example) and [setup guide](docs/demo-deployment.md). Keep live profiles in a private directory outside core.
 
 ## Why ocms-go?
 

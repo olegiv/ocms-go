@@ -78,3 +78,7 @@ custom/modules/.owners
 # Development scripts
 scripts/
 Makefile
+
+# Fly consumes these separately from the image build context.
+**/fly.toml*
+**/fly.*.toml*

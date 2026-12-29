@@ -1,10 +1,8 @@
 # Deploy MCP staging to Fly.io
 
-Owner-run procedure for `https://ocms-mcp-staging.fly.dev`, app
-`ocms-mcp-staging`, region `fra`. The commands below create resources and
-deploy when **you** run them. Preparing this guide does not execute them.
-The existing `ocms-demo`, `fly.toml`, demo deployment script and the production host are
-outside this procedure.
+Use a dedicated Fly app for MCP staging. This procedure creates resources
+and deploys when run. Keep the public demo, its reset script and the
+production site separate.
 
 The latest verified runtime is `b58b7b51`, deployed 2026-11-08. The
 [staging rollout](launch/r17-acceptance.md#staging-rollout-of-b58b7b51)
@@ -35,7 +33,7 @@ walkthrough are complete. The launch article was saved as an unscheduled draft.
 | `fly.staging.bootstrap.toml` | Fresh app only: private first boot, seeding and MFA enrollment; no public service |
 | `fly.staging.toml` | Normal staging: HTTPS, OAuth enabled, draft authoring default-off, MFA required, seeding/demo/DCR off |
 
-Both profiles use the same app, process, 2 shared vCPU / 1 GB Machine and
+Both sample profiles use the same app, process, 2 shared vCPU / 1 GB Machine and
 1 GB volume. Go's memory limit is 800 MiB, leaving room for the runtime OS.
 The bootstrap uses development mode solely for HTTP cookies on the private
 loopback tunnel. The public profile switches to staging mode and secure
@@ -54,6 +52,23 @@ revocation remain required. DCR stays disabled. Review the public identity
 before changing the pin; see [OAuth client registration](oauth.md#client-metadata-and-registration).
 
 ## 1. Prepare the reviewed source
+
+For a new staging deployment, copy both samples into the same private
+directory. Existing operators should retain their verified profiles.
+
+```bash
+export OCMS_FLY_CONFIG_DIR="${OCMS_FLY_CONFIG_DIR:-$(cd .. && pwd)/ocms-deploy-private}"
+mkdir -p -m 700 "$OCMS_FLY_CONFIG_DIR"
+for file in fly.staging.toml fly.staging.bootstrap.toml; do
+  (umask 077 && set -C && cat "$file.example" > "$OCMS_FLY_CONFIG_DIR/$file") || break
+done
+```
+
+Choose a separate app name and set its HTTPS URL, primary region and
+volume name in both files. Leave the bootstrap without public services.
+Use Fly secrets for credentials. The prepare script accepts an alternate
+absolute directory in `OCMS_FLY_CONFIG_DIR` and otherwise looks beside the
+checkout in `ocms-deploy-private`.
 
 Use a Bash terminal in the repository root. First finish review and your
 separately approved R1.1 commit, including these files. These commands
@@ -78,9 +93,6 @@ command -v curl
 command -v jq
 command -v rg
 
-export STAGING_APP=ocms-mcp-staging
-export STAGING_HOST=ocms-mcp-staging.fly.dev
-export STAGING_ORIGIN="https://$STAGING_HOST"
 STAGING_BRANCH="$(git branch --show-current)"
 export STAGING_BRANCH
 case "$STAGING_BRANCH" in
@@ -89,26 +101,33 @@ esac
 test -z "$(git status --porcelain --untracked-files=all --ignore-submodules=all)"
 scripts/test-gate.sh
 
-STAGING_REV="$(git rev-parse HEAD)"
-export STAGING_REV
-STAGING_CONTEXT="$(mktemp -d "${TMPDIR:-/tmp}/ocms-mcp-staging.XXXXXX")"
-export STAGING_CONTEXT
-git archive --format=tar "$STAGING_REV" | tar -xf - -C "$STAGING_CONTEXT"
-test -f "$STAGING_CONTEXT/fly.staging.toml"
-test -f "$STAGING_CONTEXT/fly.staging.bootstrap.toml"
-flyctl config validate --strict --config "$STAGING_CONTEXT/fly.staging.toml"
-flyctl config validate --strict --config "$STAGING_CONTEXT/fly.staging.bootstrap.toml"
+STAGING_WORK="$(./.fly/scripts/prepare-staging.sh)"
+trap 'rm -rf -- "$STAGING_WORK"' EXIT
+STAGING_CONTEXT="$STAGING_WORK/source"
+STAGING_REV="$(cat "$STAGING_WORK/revision")"
+STAGING_PROFILE="$(flyctl config show --local --config "$STAGING_WORK/fly.staging.toml")"
+STAGING_APP="$(jq -er '.app' <<<"$STAGING_PROFILE")"
+STAGING_REGION="$(jq -er '.primary_region' <<<"$STAGING_PROFILE")"
+STAGING_VOLUME="$(jq -er '.mounts[0].source' <<<"$STAGING_PROFILE")"
+STAGING_HOST="$STAGING_APP.fly.dev"
+STAGING_ORIGIN="https://$STAGING_HOST"
+unset STAGING_PROFILE
+export STAGING_WORK STAGING_CONTEXT STAGING_REV STAGING_APP STAGING_HOST STAGING_ORIGIN
+printf 'Target %s in %s, volume %s\n' "$STAGING_APP" "$STAGING_REGION" "$STAGING_VOLUME"
 printf 'Branch: %s\nCommit: %s\nBuild context: %s\n' \
   "$STAGING_BRANCH" "$STAGING_REV" "$STAGING_CONTEXT"
 ```
 
-Keep this commit/context for every step of the first deployment. The current
-uncommitted implementation is not an exception to the source gate.
+Confirm the displayed target before continuing. The helper checks both
+profiles and archives the reviewed commit under `source/`. The private
+profile snapshots sit beside that directory, outside the image context.
+Keep this Bash session open to reuse those snapshots. Exiting cleans up
+the temporary workspace. Repeat preparation after a profile change.
 
 ## 2. Create the separate app and volume
 
 These are first-install commands. A name collision or existing staging
-resources need inspection; do not substitute `ocms-demo` or rerun creation
+resources need inspection; do not substitute the demo app or rerun creation
 blindly. Pick your organization slug from the list.
 
 ```bash
@@ -118,8 +137,8 @@ printf 'Fly organization slug: '
 IFS= read -r STAGING_ORG
 test -n "$STAGING_ORG"
 flyctl apps create "$STAGING_APP" --org "$STAGING_ORG" --network "$STAGING_APP"
-flyctl volumes create ocms_staging_data --app "$STAGING_APP" \
-  --region fra --size 1 --count 1
+flyctl volumes create "$STAGING_VOLUME" --app "$STAGING_APP" \
+  --region "$STAGING_REGION" --size 1 --count 1
 flyctl volumes list --app "$STAGING_APP"
 flyctl ips list --app "$STAGING_APP"
 ```
@@ -128,7 +147,7 @@ There must be one new volume, not a production/demo volume or snapshot.
 Public IPs are not needed for bootstrap. Absence of public service/port
 configuration is the bootstrap ingress boundary. `--network` puts the app on
 its own private network, so other apps in the organization (such as the
-public `ocms-demo`) cannot reach the development-mode bootstrap over Fly's
+public demo) cannot reach the development-mode bootstrap over Fly's
 private 6PN addresses.
 
 ## 3. Set and retain the secrets
@@ -186,7 +205,7 @@ initial admin on the attached volume with public routing absent.
 
 ```bash
 flyctl deploy "$STAGING_CONTEXT" \
-  --config "$STAGING_CONTEXT/fly.staging.bootstrap.toml" \
+  --config "$STAGING_WORK/fly.staging.bootstrap.toml" \
   --app "$STAGING_APP" --ha=false --strategy rolling --remote-only \
   --build-arg "VERSION=mcp-staging-${STAGING_REV:0:12}" \
   --build-arg "GIT_COMMIT=$STAGING_REV" \
@@ -207,7 +226,7 @@ deployment/image details for promotion; prefer its digest when available.
 Enter the full reference, not an image from another app:
 
 ```bash
-printf 'Bootstrap image reference (registry.fly.io/ocms-mcp-staging:... or @sha256:...): '
+printf 'Bootstrap image reference from registry.fly.io/%s (tag or digest) ' "$STAGING_APP"
 IFS= read -r STAGING_IMAGE
 case "$STAGING_IMAGE" in
   "registry.fly.io/$STAGING_APP:"*|"registry.fly.io/$STAGING_APP@sha256:"*) ;;
@@ -219,7 +238,7 @@ export STAGING_IMAGE
 Open a **second terminal** and keep this tunnel running:
 
 ```bash
-flyctl proxy 18081:8080 --app ocms-mcp-staging --bind-addr 127.0.0.1
+flyctl proxy 18081:8080 --app "$STAGING_APP" --bind-addr 127.0.0.1
 ```
 
 Open `http://127.0.0.1:18081/login` in your browser. Complete these private
@@ -267,7 +286,7 @@ flyctl ips allocate-v6 --app "$STAGING_APP"
 flyctl ips list --app "$STAGING_APP"
 ```
 
-Fly manages DNS and TLS for `ocms-mcp-staging.fly.dev`. Do not add a custom
+Fly manages DNS and TLS for `$STAGING_HOST`. Do not add a custom
 certificate for that hostname or change the `ocms.tech` zone. These address
 allocation commands are for a new app; retain the existing addresses on later
 deployments. Public routing begins when the public profile is deployed.
@@ -286,7 +305,7 @@ drops the waiver.
 
 ```bash
 flyctl deploy "$STAGING_CONTEXT" \
-  --config "$STAGING_CONTEXT/fly.staging.toml" \
+  --config "$STAGING_WORK/fly.staging.toml" \
   --app "$STAGING_APP" --ha=false --strategy rolling --image "$STAGING_IMAGE" \
   --env OCMS_REQUIRE_TRUSTED_PROXIES=false
 
@@ -353,7 +372,7 @@ test -n "$STAGING_PROXY_CIDRS"
 printf 'OCMS_TRUSTED_PROXIES=%s\n' "$STAGING_PROXY_CIDRS" |
   flyctl secrets import --stage --app "$STAGING_APP"
 flyctl deploy "$STAGING_CONTEXT" \
-  --config "$STAGING_CONTEXT/fly.staging.toml" \
+  --config "$STAGING_WORK/fly.staging.toml" \
   --app "$STAGING_APP" --ha=false --strategy rolling --image "$STAGING_IMAGE"
 
 STAGING_PROBE="client-$(openssl rand -hex 8)"
@@ -392,7 +411,7 @@ later nginx verification on the production host.
 
 ## 8. Run and record the client matrix
 
-Use `https://ocms-mcp-staging.fly.dev/api/mcp`. For Claude Desktop, claude.ai,
+Use the expanded value of `$STAGING_ORIGIN/api/mcp`. For Claude Desktop, claude.ai,
 ChatGPT web, Claude Code and Codex, record date, client/version, account tier,
 OS/browser, commit/image, settings and actual GUI availability. CLI clients
 also need their bearer-key mode checked: create expiring `mcp:access` keys
@@ -474,7 +493,7 @@ new reviewed source, then build/deploy the **public** profile:
 
 ```bash
 flyctl deploy "$STAGING_CONTEXT" \
-  --config "$STAGING_CONTEXT/fly.staging.toml" \
+  --config "$STAGING_WORK/fly.staging.toml" \
   --app "$STAGING_APP" --ha=false --strategy rolling --remote-only \
   --build-arg "VERSION=mcp-staging-${STAGING_REV:0:12}" \
   --build-arg "GIT_COMMIT=$STAGING_REV" \

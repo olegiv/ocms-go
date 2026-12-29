@@ -53,3 +53,7 @@ coverage.html
 /output/
 /.zap/
 /.local-oiv/
+
+# Live Fly profiles belong outside the checkout. Track only *.toml.example.
+fly.toml
+fly.*.toml

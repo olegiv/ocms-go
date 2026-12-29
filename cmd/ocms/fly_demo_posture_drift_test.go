@@ -25,9 +25,9 @@ import (
 type demoDisposition int
 
 const (
-	// disabledInDemo — fly.toml sets the gate itself to 'false'.
+	// disabledInDemo — fly.toml.example sets the gate itself to 'false'.
 	disabledInDemo demoDisposition = iota
-	// satisfiedInDemo — fly.toml supplies the companion value the gate demands.
+	// satisfiedInDemo — fly.toml.example supplies the companion value the gate demands.
 	satisfiedInDemo
 	// harmlessInDemo — the gate stays on and the demo meets it as configured.
 	harmlessInDemo
@@ -36,7 +36,7 @@ const (
 // demoGate is the classification of one production posture gate.
 type demoGate struct {
 	how demoDisposition
-	// companion is the fly.toml key that satisfies the gate. Required for
+	// companion is the fly.toml.example key that satisfies the gate. Required for
 	// satisfiedInDemo, unused otherwise.
 	companion string
 	// why explains the classification. Required for harmlessInDemo, because
@@ -63,7 +63,7 @@ var demoGates = map[string]demoGate{
 		how:       satisfiedInDemo,
 		companion: "OCMS_TRUSTED_PROXIES",
 		why: "without it every visitor resolves to Fly's proxy, so one Sentinel " +
-			"auto-ban locked the whole demo out on 6 December 2026; fly.toml " +
+			"auto-ban locked the whole demo out on 6 December 2026; fly.toml.example " +
 			"names the verified proxy peer and the app's own addresses",
 	},
 	"OCMS_REQUIRE_MIGRATOR_ALLOWED_DB_HOSTS": {
@@ -117,7 +117,7 @@ var demoGates = map[string]demoGate{
 //
 // The Fly demo sets OCMS_ENV=production, so every gate added there goes live on
 // the demo at the next deploy. When OCMS_REQUIRE_MIGRATOR_ALLOWED_DB_HOSTS was
-// added, fly.toml was not revisited, and the failure surfaced as a machine that
+// added, fly.toml.example was not revisited, and the failure surfaced as a machine that
 // built, shipped, and then refused to start — the demo was down until someone
 // read the logs.
 //
@@ -141,7 +141,7 @@ func TestFlyDemoClassifiesEveryProductionGate(t *testing.T) {
 			t.Errorf("%s is applied in production but is not classified in "+
 				"demoGates; decide whether the Fly demo must disable it, satisfy "+
 				"it with a companion value, or can leave it on, then record that "+
-				"here and in fly.toml", key)
+				"here and in fly.toml.example", key)
 			continue
 		}
 		if entry.how == satisfiedInDemo && entry.companion == "" {
@@ -166,13 +166,13 @@ func TestFlyDemoClassifiesEveryProductionGate(t *testing.T) {
 	}
 }
 
-// TestFlyDemoEnvironmentLoads fails when the demo's fly.toml [env] would make
+// TestFlyDemoEnvironmentLoads fails when the demo's fly.toml.example [env] would make
 // config loading or trusted-proxy parsing refuse startup, or when
 // OCMS_TRUSTED_PROXIES holds anything but single addresses. The demo trusts the verified Fly proxy peer and its own public
 // addresses, never a guessed range (docs/mcp-staging-fly.md, section 7), and a
 // typo there refuses startup only after the image is already deployed.
 //
-// Bug state: write 66.241.124.1077 in OCMS_TRUSTED_PROXIES and this fails.
+// Bug state: write 192.0.2.999 in OCMS_TRUSTED_PROXIES and this fails.
 func TestFlyDemoEnvironmentLoads(t *testing.T) {
 	vars := flyEnv(t)
 	// The one owner-managed Fly secret the config needs (.fly/README.md).
@@ -194,7 +194,7 @@ func TestFlyDemoEnvironmentLoads(t *testing.T) {
 	}
 }
 
-// TestFlyDemoTrustResolvesEachVisitor fails when the committed fly.toml trust
+// TestFlyDemoTrustResolvesEachVisitor fails when the committed fly.toml.example trust
 // list would make visitors share one address, for example when the private
 // proxy peer is dropped and only the app's public addresses remain. It
 // resolves requests shaped as Fly's proxy sends them: from the trusted peer,
@@ -246,12 +246,12 @@ func TestFlyDemoTrustResolvesEachVisitor(t *testing.T) {
 	}
 }
 
-// TestFlyDemoEnvMatchesClassification fails when fly.toml does not actually do
+// TestFlyDemoEnvMatchesClassification fails when fly.toml.example does not actually do
 // what demoGates claims, so a classification cannot rot into a comment.
 func TestFlyDemoEnvMatchesClassification(t *testing.T) {
 	env := flyEnv(t)
 	if len(env) == 0 {
-		t.Fatal("parsed no [env] entries from fly.toml")
+		t.Fatal("parsed no [env] entries from fly.toml.example")
 	}
 
 	keys := make([]string, 0, len(demoGates))
@@ -265,21 +265,21 @@ func TestFlyDemoEnvMatchesClassification(t *testing.T) {
 		switch entry.how {
 		case disabledInDemo:
 			if env[key] != "false" {
-				t.Errorf("demoGates says fly.toml disables %s, but its [env] value "+
+				t.Errorf("demoGates says fly.toml.example disables %s, but its [env] value "+
 					"is %q; the demo will run with that gate enforced", key, env[key])
 			}
 		case satisfiedInDemo:
 			if strings.TrimSpace(env[entry.companion]) == "" {
-				t.Errorf("demoGates says %s is satisfied by %s, but fly.toml does "+
+				t.Errorf("demoGates says %s is satisfied by %s, but fly.toml.example does "+
 					"not set it; the demo will refuse to start", key, entry.companion)
 			}
 			if env[key] == "false" {
-				t.Errorf("%s is classified satisfiedInDemo yet fly.toml also "+
+				t.Errorf("%s is classified satisfiedInDemo yet fly.toml.example also "+
 					"disables it; pick one, and prefer keeping enforcement on", key)
 			}
 		case harmlessInDemo:
 			if env[key] == "false" {
-				t.Errorf("%s is classified harmlessInDemo yet fly.toml disables "+
+				t.Errorf("%s is classified harmlessInDemo yet fly.toml.example disables "+
 					"it; reclassify as disabledInDemo so the reason is recorded", key)
 			}
 		}
@@ -331,11 +331,11 @@ func productionGates(t *testing.T) []string {
 	return gates
 }
 
-// flyEnv parses the [env] table of fly.toml into a key/value map. The file uses
+// flyEnv parses the [env] table of fly.toml.example into a key/value map. The file uses
 // one `KEY = 'value'` pair per line, so a full TOML parser would be a
 // dependency bought for nothing.
 func flyEnv(t *testing.T) map[string]string {
-	return readFlyEnv(t, "fly.toml")
+	return readFlyEnv(t, "fly.toml.example")
 }
 
 func readFlyEnv(t *testing.T, name string) map[string]string {

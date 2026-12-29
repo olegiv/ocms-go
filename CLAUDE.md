@@ -954,7 +954,7 @@ Publish local wiki changes to GitHub. The wiki is a git submodule at `wiki/` poi
 Clean build artifacts, compiled binaries, and development databases.
 
 ### /fly-deploy
-Deploy the application to Fly.io. Supports `--reset` (reset database), `--logs` (show logs), and `status` (check status only).
+Use the [demo script](.fly/scripts/deploy.sh) with the private profile under `OCMS_FLY_CONFIG_DIR` or the sibling `ocms-deploy-private` directory. Use `--check` for validation and `--status` for read-only health checks. Deploy only with explicit authorization. See the [demo guide](docs/demo-deployment.md).
 
 ## How to Use Claude Code Extensions
 

@@ -6,8 +6,8 @@
 # Resets the demo database and uploads to initial state
 #
 # Usage:
-#   Manual: fly ssh console -C "/app/scripts/reset-demo.sh"
-#   Or:     fly machines restart
+#   Manual: fly ssh console --app "$DEMO_APP" -C "/app/scripts/reset-demo.sh"
+#   Then:   fly machines restart --app "$DEMO_APP"
 
 set -e
 
@@ -63,6 +63,6 @@ log "=== Demo Reset Complete ==="
 
 echo ""
 echo "Reset complete! Restart the application to apply:"
-echo "  fly machines restart"
+echo '  fly machines restart --app "$DEMO_APP"'
 echo ""
 echo "Or the app will restart automatically if health checks fail."

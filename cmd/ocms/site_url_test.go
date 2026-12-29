@@ -34,7 +34,7 @@ func TestApplySiteURLOverrideWritesConfig(t *testing.T) {
 		t.Fatalf("site_url = %q in a fresh database, want empty", before.Value)
 	}
 
-	const want = "https://ocms-demo.fly.dev"
+	const want = "https://example-ocms-demo.fly.dev"
 	if err := applySiteURLOverride(ctx, db, want); err != nil {
 		t.Fatalf("applySiteURLOverride: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestApplySiteURLOverrideRejectsUnusableValues(t *testing.T) {
 		"scripting scheme": "javascript:alert(1)",
 		"non-http scheme":  "ftp://example.com",
 		"no host":          "https://",
-		"bare hostname":    "ocms-demo.fly.dev",
+		"bare hostname":    "example-ocms-demo.fly.dev",
 		"control bytes":    "https://exa\x7fmple.com",
 		// Consumers concatenate a path onto this value, so a query or fragment
 		// swallows the route: "https://example.com?preview=1" + "/about" is a

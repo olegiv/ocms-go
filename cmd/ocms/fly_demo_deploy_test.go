@@ -16,9 +16,11 @@ import (
 
 // TestFlyDemoDeployUsesCommittedContext runs the actual deploy script against
 // a disposable repository. Docker and Fly are stubs that record the source,
-// arguments and config they would receive. The original script passed ignored
-// modules and a dirty config to the build and deployment.
+// arguments and config they would receive. Only source comes from HEAD.
 func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq is not installed")
+	}
 	bash, err := exec.LookPath("bash")
 	if err != nil {
 		t.Skip("bash is not installed")
@@ -46,12 +48,14 @@ func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
 	for _, name := range []string{script, ".gitignore", ".dockerignore"} {
 		write(name, string(readWorkflowFile(t, filepath.Join("..", "..", name))))
 	}
-	// The committed config trusts the addresses the dig stub resolves to. The
-	// [build.args] decoy lists the dns case's address: reading the key outside
-	// [env] would let that case pass.
-	const flyConfig = "app = 'ocms-demo'\n\n[build.args]\n  OCMS_TRUSTED_PROXIES = '66.241.124.200,192.0.2.1'\n\n" +
-		"[env]\n  OCMS_TRUSTED_PROXIES = '172.16.6.106,2a09:8280:1::cf:f0e6:0,66.241.124.107'\n"
-	write("fly.toml", flyConfig)
+	// Simulate building an earlier revision with tracked Fly profiles.
+	// Only the private snapshot may reach Fly. Nothing live belongs in Docker.
+	for _, file := range []string{"fly.toml", "fly.staging.toml", "fly.staging.bootstrap.toml"} {
+		write(file, "app = 'old-target'\n")
+	}
+	// The Fly CLI stub consumes JSON instead of parsing the private TOML.
+	const flyConfig = `{"app":"fixture-demo","build":{"args":{"OCMS_TRUSTED_PROXIES":"192.0.2.11"}},"env":{"OCMS_DEMO_MODE":"true","OCMS_DO_SEED":"true","OCMS_SITE_URL":"https://fixture-demo.fly.dev","OCMS_TRUSTED_PROXIES":"10.23.45.9,2001:db8:42::1,192.0.2.10"}}`
+	write("fly.toml.example", "app = 'example-ocms-demo'\n")
 	write("custom/modules/doc.go", "package modules\n")
 	write("custom/modules/imports_bookmarks.go", "package modules\n")
 	write("custom/modules/bookmarks/register.go", "package bookmarks\n")
@@ -71,7 +75,9 @@ func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	runGit("init", "-q", "--template=")
+	runGit("check-ignore", "fly.toml", "fly.staging.toml", "fly.staging.bootstrap.toml")
 	runGit("add", "--all")
+	runGit("add", "-f", "fly.toml", "fly.staging.toml", "fly.staging.bootstrap.toml")
 	commit := runGit("commit-tree", runGit("write-tree"), "-m", "Demo fixture")
 	write(".git/HEAD", commit+"\n")
 	short := runGit("rev-parse", "--short", commit)
@@ -88,6 +94,14 @@ func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
 		want          int
 	}{
 		{name: "default"},
+		{name: "check only", args: []string{"--check"}, failure: "check"},
+		{name: "status only", args: []string{"--status"}, failure: "status"},
+		{name: "no deployment flags with check", args: []string{"--check", "--reset"}, failure: "options", want: 1},
+		{name: "private profile missing", failure: "missing", want: 1},
+		{name: "renamed sample", failure: "sample", want: 1},
+		{name: "mismatched URL", failure: "url", want: 1},
+		{name: "staging cannot reset", failure: "staging", args: []string{"--reset"}, want: 1},
+		{name: "invalid config", failure: "invalid", want: 1},
 		{name: "reset and logs", args: []string{"--reset", "--logs"}},
 		{name: "build failure", failure: "build", want: 23},
 		{name: "archive failure", failure: "archive", want: 17},
@@ -114,21 +128,59 @@ func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			profiles := filepath.Join(fixture, "private profiles")
+			if tc.name == "default" {
+				profiles = filepath.Join(filepath.Dir(checkout), "ocms-deploy-private")
+			}
+			if err := os.Mkdir(profiles, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			config := flyConfig
+			switch tc.failure {
+			case "sample":
+				config = strings.ReplaceAll(config, "fixture-demo", "example-ocms-demo")
+			case "url":
+				config = strings.Replace(config, "fixture-demo.fly.dev", "other.fly.dev", 1)
+			case "staging":
+				config = strings.ReplaceAll(config, "true", "false")
+			}
+			if tc.failure != "missing" {
+				if err := os.WriteFile(filepath.Join(profiles, "fly.toml"), []byte(config), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			writeStubs(t, stubs, map[string]string{
 				"docker": `#!/bin/sh
 set -e
 printf '%s\n' "$@" > "$FIXTURE/build-args"
 for context do :; done
 cd "$context"
+for f in fly.toml fly.staging.toml fly.staging.bootstrap.toml; do
+    [ ! -e "$f" ] || exit 42
+done
+# Simulate the operator changing the external file during the build.
+echo changed > "$PRIVATE/fly.toml"
 find custom/modules -type f | LC_ALL=C sort > "$FIXTURE/module-files"
 cp custom/modules/bookmarks/register.go "$FIXTURE/bookmarks"
 [ "$FAILURE" != build ] || exit 23
 `,
 				"fly": `#!/bin/sh
 set -e
+case "$1 $2" in
+  'config show')
+    [ "$3 $4" = "--local --config" ] && [ "$5" != "$PRIVATE/fly.toml" ] || exit 41
+    cat "$5"; exit ;;
+  'config validate')
+    [ "$3 $4" = "--strict --config" ] && [ "$FAILURE" != invalid ] || exit 1
+    cp "$5" "$FIXTURE/validated"; exit ;;
+  'deploy --local-only')
+    [ "$7" = "--config" ] && [ "$9" = "--ha=false" ] && [ "$#" = 9 ] || exit 42
+    [ "$8" != "$PWD/fly.toml" ] && cmp "$FIXTURE/validated" "$8" || exit 43
+    cp "$8" "$FIXTURE/deploy-config"
+    set -- "$1" "$2" "$3" "$4" "$5" "$6" ;;
+esac
 printf '%s\n' "$*" >> "$FIXTURE/fly-calls"
 case "$1 $2" in
-  'deploy --local-only') cp fly.toml "$FIXTURE/deploy-config" ;;
   'machines list') printf 'fixture-machine\n' ;;
   'logs -a')
     # The access log line for the deploy probe, resolved per case. An older
@@ -142,13 +194,13 @@ case "$1 $2" in
       noprobe) from= ;;
       lateprobe) if [ "$reads" -ge 2 ]; then from=198.51.100.200; else from=; fi ;;
       stalepeer) from=172.16.9.9 ;;
-      appaddress) from=66.241.124.107 ;;
+      appaddress) from=192.0.2.10 ;;
       *) from=198.51.100.200 ;;
     esac
     printf 'app[1] msg="starting server"\n'
-    printf 'app[1] "GET https://ocms-demo.fly.dev/health/live?deploy_probe=deploy-probe-%s HTTP/1.1" from 172.16.6.106 - 200 16B\n' "${probe#deploy-probe-}0"
+    printf 'app[1] "GET https://fixture-demo.fly.dev/health/live?deploy_probe=deploy-probe-%s HTTP/1.1" from 10.23.45.6 - 200 16B\n' "${probe#deploy-probe-}0"
     if [ -n "$from" ] && [ -n "$probe" ]; then
-      printf 'app[1] "GET https://ocms-demo.fly.dev/health/live?deploy_probe=%s HTTP/1.1" from %s - 200 16B\n' "$probe" "$from"
+      printf 'app[1] "GET https://fixture-demo.fly.dev/health/live?deploy_probe=%s HTTP/1.1" from %s - 200 16B\n' "$probe" "$from"
     fi ;;
 esac
 `,
@@ -167,10 +219,10 @@ type=$4
 case "$FAILURE:$type" in
   dnsfail:AAAA) printf ';; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 1\n'; exit 0 ;;
   dnsnone:AAAA) printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n'; exit 0 ;;
-  dns:A) address=66.241.124.200 ;;
-  *:A) address=66.241.124.107 ;;
-  dns6:AAAA) address=2a09:8280:1::cf:f0e6:1 ;;
-  *) address=2a09:8280:1::cf:f0e6:0 ;;
+  dns:A) address=192.0.2.11 ;;
+  *:A) address=192.0.2.10 ;;
+  dns6:AAAA) address=2001:db8:42::2 ;;
+  *) address=2001:db8:42::1 ;;
 esac
 printf ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; ANSWER SECTION:\n'
 printf '%s.\t300\tIN\t%s\t%s\n' "$5" "$type" "$address"
@@ -209,7 +261,10 @@ esac
 				cmd.Dir = fixture // resolution must work outside the checkout too
 			}
 			cmd.Env = append(slices.Clone(gitEnv), "PATH="+stubs+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"HOME="+fixture, "TMPDIR="+tmp, "FIXTURE="+fixture, "REAL_GIT="+git, "REAL_OD="+od, "FAILURE="+tc.failure)
+				"HOME="+fixture, "TMPDIR="+tmp, "FIXTURE="+fixture, "REAL_GIT="+git, "REAL_OD="+od, "FAILURE="+tc.failure, "PRIVATE="+profiles)
+			if tc.name != "default" {
+				cmd.Env = append(cmd.Env, "OCMS_FLY_CONFIG_DIR="+profiles)
+			}
 			out, err := cmd.CombinedOutput()
 			code := 0
 			if err != nil {
@@ -227,14 +282,19 @@ esac
 			}
 			// What each failing case must tell the operator.
 			messages := map[string][]string{
-				"dns":        {"resolves to 66.241.124.200"},
-				"dns6":       {"resolves to 2a09:8280:1::cf:f0e6:1"},
-				"dnsfail":    {"AAAA lookup for ocms-demo.fly.dev failed", "SERVFAIL"},
+				"missing":    {"Missing private demo profile"},
+				"sample":     {"Expected a private demo"},
+				"staging":    {"Expected a private demo"},
+				"url":        {"Expected a private demo"},
+				"check":      {"No deployment requested"},
+				"dns":        {"resolves to 192.0.2.11"},
+				"dns6":       {"resolves to 2001:db8:42::2"},
+				"dnsfail":    {"AAAA lookup for fixture-demo.fly.dev failed", "SERVFAIL"},
 				"dnsnone":    {"no AAAA record"},
 				"public":     {"answered HTTP 403", "Sentinel ban", "not rolled back"},
 				"truncated":  {"did not load", "transfer closed", "not rolled back"},
 				"stalepeer":  {"resolved this check's request to 172.16.9.9", "every visitor shares"},
-				"appaddress": {"resolved this check's request to 66.241.124.107"},
+				"appaddress": {"resolved this check's request to 192.0.2.10"},
 				"noprobe":    {"is not in the Fly logs", "Recent logs"},
 				"logsfail":   {"could not read the Fly logs"},
 				"nood":       {"could not generate a probe ID"},
@@ -244,7 +304,14 @@ esac
 					t.Errorf("output does not say %q:\n%s", want, out)
 				}
 			}
-			beforeBuild := slices.Contains([]string{"archive", "dns", "dns6", "dnsfail", "dnsnone"}, tc.failure)
+			if tc.failure == "status" {
+				requireWorkflowFileAbsent(t, filepath.Join(fixture, "build-args"))
+				if got := string(readWorkflowFile(t, filepath.Join(fixture, "fly-calls"))); got != "status --app fixture-demo\nchecks list --app fixture-demo\n" {
+					t.Errorf("status calls: %s", got)
+				}
+				return
+			}
+			beforeBuild := slices.Contains([]string{"check", "options", "missing", "sample", "staging", "url", "invalid", "archive", "dns", "dns6", "dnsfail", "dnsnone"}, tc.failure)
 			if tc.failure == "build" || beforeBuild {
 				requireWorkflowFileAbsent(t, filepath.Join(fixture, "fly-calls"))
 			}
@@ -261,7 +328,7 @@ esac
 				t.Errorf("Docker saw modified Bookmarks source: %q", got)
 			}
 			args := strings.Split(strings.TrimSpace(string(readWorkflowFile(t, filepath.Join(fixture, "build-args")))), "\n")
-			for _, want := range []string{"VERSION=" + short, "GIT_COMMIT=" + short, "linux/amd64", "ocms-test"} {
+			for _, want := range []string{"VERSION=" + short, "GIT_COMMIT=" + short, "linux/amd64", "ocms-fixture-demo:" + short} {
 				if !slices.Contains(args, want) {
 					t.Errorf("Docker did not get %q in %q", want, args)
 				}
@@ -281,8 +348,8 @@ esac
 			last := curls[len(curls)-1]
 			homepageFailed := tc.failure == "public" || tc.failure == "truncated"
 			probeSent := !homepageFailed && tc.failure != "nood"
-			if !probeSent && last != "https://ocms-demo.fly.dev/" ||
-				probeSent && !regexp.MustCompile(`^https://ocms-demo\.fly\.dev/health/live\?deploy_probe=deploy-probe-[0-9a-f]{16}$`).MatchString(last) {
+			if !probeSent && last != "https://fixture-demo.fly.dev/" ||
+				probeSent && !regexp.MustCompile(`^https://fixture-demo\.fly\.dev/health/live\?deploy_probe=deploy-probe-[0-9a-f]{16}$`).MatchString(last) {
 				t.Errorf("unexpected last request %q", last)
 			}
 			probeFound := probeSent && tc.failure != "noprobe" && tc.failure != "logsfail"
@@ -291,7 +358,7 @@ esac
 			}
 			homepageChecks := 0
 			for _, curl := range curls {
-				if curl == "https://ocms-demo.fly.dev/" {
+				if curl == "https://fixture-demo.fly.dev/" {
 					homepageChecks++
 				}
 			}
@@ -306,9 +373,9 @@ esac
 			if succeeded != (tc.want == 0) {
 				t.Errorf("success reported = %v for the %q case:\n%s", succeeded, tc.name, out)
 			}
-			calls := "deploy --local-only --image ocms-test\n"
+			calls := "deploy --local-only --image ocms-fixture-demo:" + short + " --app fixture-demo\n"
 			if reset {
-				calls += "machines list -a ocms-demo -q\nssh console -C /app/scripts/reset-demo.sh -a ocms-demo\nmachines restart fixture-machine -a ocms-demo\n"
+				calls += "machines list -a fixture-demo -q\nssh console -C /app/scripts/reset-demo.sh -a fixture-demo\nmachines restart fixture-machine -a fixture-demo\n"
 			}
 			// Logs are read once with a failed homepage check; otherwise the
 			// probe polls them until its record appears, up to six reads; and
@@ -318,9 +385,9 @@ esac
 			if !listed {
 				reads = 1
 			}
-			calls += strings.Repeat("logs -a ocms-demo --no-tail\n", reads)
+			calls += strings.Repeat("logs -a fixture-demo --no-tail\n", reads)
 			if succeeded && (reset || slices.Contains(tc.args, "--logs")) {
-				calls += "logs -a ocms-demo --no-tail\n"
+				calls += "logs -a fixture-demo --no-tail\n"
 			}
 			if got := readWorkflowFile(t, filepath.Join(fixture, "fly-calls")); string(got) != calls {
 				t.Errorf("Fly commands = %q, want %q", got, calls)

@@ -30,10 +30,8 @@ import (
 	"github.com/olegiv/ocms-go/internal/testutil/moduleutil"
 )
 
-// flyProxyPeer is the address Fly's proxy used towards ocms-demo when a
-// scanner's /.env/.env request banned it on 6 December 2026, locking every
-// visitor out of the demo.
-const flyProxyPeer = "172.16.6.106"
+// flyProxyPeer represents the private hop shared by visitors to a Fly app.
+const flyProxyPeer = "172.20.42.6"
 
 // useTrustedProxies sets the trusted-proxy list for one test.
 func useTrustedProxies(t *testing.T, entries []string) {
@@ -115,7 +113,7 @@ func TestFlyProxyScanDoesNotLockOutVisitors(t *testing.T) {
 // many visitors: the host, a container or private network, or a configured
 // trusted proxy.
 func TestAutoBanRefusesSharedAddresses(t *testing.T) {
-	const trustedPublicProxy = "66.241.124.107"
+	const trustedPublicProxy = "192.0.2.10"
 	addresses := []string{
 		"127.0.0.1",
 		"::1",
@@ -125,7 +123,7 @@ func TestAutoBanRefusesSharedAddresses(t *testing.T) {
 		"fd00::1",
 		"fe80::1",
 		"100.64.0.1",
-		"::ffff:172.16.6.106",
+		"::ffff:172.20.42.6",
 		trustedPublicProxy,
 	}
 	for _, ip := range addresses {
@@ -235,7 +233,7 @@ type seededBan struct {
 // removed, and the admin UI is behind the same ban. Manual bans and public
 // auto-bans must survive.
 func TestInitPurgesSharedAddressAutoBans(t *testing.T) {
-	const trustedPublicProxy = "66.241.124.107"
+	const trustedPublicProxy = "192.0.2.10"
 	db, cleanup := testutil.TestDB(t)
 	t.Cleanup(cleanup)
 	useTrustedProxies(t, []string{trustedPublicProxy})
@@ -425,7 +423,7 @@ func TestInitPurgeKeepsTheBanTime(t *testing.T) {
 // private address, which must count as a trusted proxy so it gets the right
 // hint.
 func TestSharedAddressReason(t *testing.T) {
-	useTrustedProxies(t, []string{"2a09:8280:1::/48", flyProxyPeer})
+	useTrustedProxies(t, []string{"2001:db8:42::/48", flyProxyPeer})
 	for _, tt := range []struct {
 		ip, want string
 	}{
@@ -436,7 +434,7 @@ func TestSharedAddressReason(t *testing.T) {
 		{"100.64.0.1", sharedReasonCGNAT},
 		{"100.127.255.255", sharedReasonCGNAT},
 		{flyProxyPeer, sharedReasonTrustedProxy},
-		{"172.16.6.107", sharedReasonPrivate},
+		{"172.20.42.7", sharedReasonPrivate},
 		{"::ffff:100.64.0.1", sharedReasonCGNAT},
 		{"0.0.0.0", sharedReasonUnspecified},
 		{"::", sharedReasonUnspecified},
@@ -444,11 +442,11 @@ func TestSharedAddressReason(t *testing.T) {
 		{"127.0.0.1", sharedReasonLoopback},
 		{"::1", sharedReasonLoopback},
 		{"10.1.2.3", sharedReasonPrivate},
-		{"::ffff:172.16.6.107", sharedReasonPrivate},
+		{"::ffff:172.20.42.7", sharedReasonPrivate},
 		{"fd00::1", sharedReasonPrivate},
 		{"169.254.0.1", sharedReasonLinkLocal},
 		{"fe80::1", sharedReasonLinkLocal},
-		{"2a09:8280:1::cf:f0e6:0", sharedReasonTrustedProxy},
+		{"2001:db8:42::1", sharedReasonTrustedProxy},
 		{"fe80::1%eth0", sharedReasonInvalid},
 		{"", sharedReasonInvalid},
 		{"unknown", sharedReasonInvalid},
@@ -539,15 +537,15 @@ func TestSharedAddressWarnings(t *testing.T) {
 // private or public, the advice to trust it, or gives an untrusted address
 // the advice meant for a trusted proxy. Fly's trusted proxy peer is private.
 func TestSharedAddressHints(t *testing.T) {
-	useTrustedProxies(t, []string{flyProxyPeer, "66.241.124.107"})
+	useTrustedProxies(t, []string{flyProxyPeer, "192.0.2.10"})
 	m, recorder, _ := recordingModule(t)
 	m.refuseSharedAutoBan(flyProxyPeer, "/.env")
-	m.refuseSharedAutoBan("66.241.124.107", "/.env")
+	m.refuseSharedAutoBan("192.0.2.10", "/.env")
 	m.refuseSharedAutoBan("10.9.9.9", "/.env")
 	if len(recorder.hints) != 3 {
 		t.Fatalf("hints = %q, want three", recorder.hints)
 	}
-	for i, ip := range []string{flyProxyPeer, "66.241.124.107"} {
+	for i, ip := range []string{flyProxyPeer, "192.0.2.10"} {
 		if !strings.Contains(recorder.hints[i], "make it set X-Forwarded-For") {
 			t.Errorf("trusted proxy %s got hint %q, want the forwarding fix", ip, recorder.hints[i])
 		}

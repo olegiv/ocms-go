@@ -1,12 +1,14 @@
 # Copyright (c) 2025-2026 Oleg Ivanchenko
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+# Example only. Keep the app, URL, region and volume identical in both private profiles.
+
 # FIRST BOOT ONLY. No public http_service/services; access with fly proxy.
 # Development mode permits HTTP cookies over the owner's loopback tunnel.
 # Replace seeded credentials and enroll MFA before the public deployment.
-# docs/mcp-staging-fly.md documents the transition to fly.staging.toml.
-app = 'ocms-mcp-staging'
-primary_region = 'fra'
+# docs/mcp-staging-fly.md documents the transition to the public profile.
+app = 'example-ocms-staging'
+primary_region = 'ams'
 kill_timeout = 60
 
 [build]
@@ -24,7 +26,7 @@ kill_timeout = 60
   OCMS_ENV = 'development'
   OCMS_SERVER_HOST = '[::]'
   OCMS_SERVER_PORT = '8080'
-  OCMS_SITE_URL = 'https://ocms-mcp-staging.fly.dev'
+  OCMS_SITE_URL = 'https://example-ocms-staging.fly.dev'
   OCMS_DB_PATH = '/app/data/ocms.db'
   OCMS_UPLOADS_DIR = '/app/data/uploads'
   OCMS_CUSTOM_DIR = '/app/custom'
@@ -38,8 +40,7 @@ kill_timeout = 60
   OCMS_REQUIRE_MFA = 'true'
   OCMS_OAUTH_ENABLED = 'false'
   OCMS_OAUTH_CIMD_ALLOWED_HOSTS = 'claude.ai,chatgpt.com'
-  # Owner-reviewed Claude public identity (2026-10-31); no account access is granted.
-  # Fly currently receives HTTP 403 from live Claude metadata discovery.
+  # Review the public OAuth client identities and callbacks before use.
   OCMS_OAUTH_PRE_REGISTERED_CLIENTS = '[{"client_id":"https://claude.ai/oauth/mcp-oauth-client-metadata","client_name":"Claude","redirect_uris":["https://claude.ai/api/mcp/auth_callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"},{"client_id":"https://claude.ai/oauth/claude-code-client-metadata","client_name":"Claude Code","redirect_uris":["http://localhost/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}]'
   OCMS_OAUTH_ALLOW_DCR = 'false'
   OCMS_OAUTH_ACCESS_TTL = '3600'
@@ -65,7 +66,7 @@ kill_timeout = 60
   app = '/app/ocms'
 
 [[mounts]]
-  source = 'ocms_staging_data'
+  source = 'staging_data'
   destination = '/app/data'
   initial_size = '1gb'
 

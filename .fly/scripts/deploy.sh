@@ -2,21 +2,23 @@
 # Copyright (c) 2025-2026 Oleg Ivanchenko
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Deploy oCMS to Fly.io
-# Usage: ./deploy.sh [--reset] [--logs]
-#   --reset: Reset database and uploads after deployment (triggers fresh seeding)
-#   --logs:  Show logs after deployment
+# Deploy the public demo only. Staging has a separate, two-profile workflow.
+set -eo pipefail
 
-set -e
-
-APP_NAME="ocms-demo"
-IMAGE_NAME="ocms-test"
+MODE=deploy
 SHOW_LOGS=false
 DO_RESET=false
 
 # Parse arguments
 for arg in "$@"; do
     case $arg in
+        --check|--status)
+            if [[ $# != 1 ]]; then
+                echo "Use $arg by itself." >&2
+                exit 1
+            fi
+            MODE=${arg#--}
+            ;;
         --reset)
             DO_RESET=true
             ;;
@@ -24,9 +26,13 @@ for arg in "$@"; do
             SHOW_LOGS=true
             ;;
         --help|-h)
-            echo "Usage: $0 [--reset] [--logs]"
+            echo "Usage: $0 [--reset] [--logs] | --check | --status"
+            echo "Set OCMS_FLY_CONFIG_DIR to the private directory containing fly.toml."
+            echo "Default: ocms-deploy-private beside the core checkout."
             echo ""
             echo "Options:"
+            echo "  --check  Validate the profile and DNS without deploying"
+            echo "  --status Show the selected app and health checks without deploying"
             echo "  --reset  Reset database and uploads (fresh seeding)"
             echo "  --logs   Show logs after deployment"
             echo "  --help   Show this help message"
@@ -40,20 +46,52 @@ for arg in "$@"; do
     esac
 done
 
-# Use one committed snapshot for the image and the Fly configuration. The
-# live checkout may contain site modules synced into custom/modules/.
-REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Freeze the private profile separately so checks and deployment use the
+# same bytes, even if the operator edits the original during a long build.
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
+PROFILE="${OCMS_FLY_CONFIG_DIR:-$REPO_ROOT/../ocms-deploy-private}/fly.toml"
+if [[ ! -f "$PROFILE" || ! -r "$PROFILE" ]]; then
+    echo "Missing private demo profile: $PROFILE. See docs/demo-deployment.md." >&2
+    exit 1
+fi
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/ocms-fly-demo.XXXXXXXX")
+WORK=$(cd "$WORK" && pwd -P)
+trap 'rm -rf -- "$WORK"' EXIT
+CONFIG="$WORK/fly.toml"
+(umask 077 && cat "$PROFILE" > "$CONFIG")
+cd "$WORK"
+
+# Parse TOML with the same CLI that deploys it. A staging profile must
+# never reach the demo reset path, even when supplied under the wrong name.
+if ! PROFILE_JSON=$(fly config show --local --config "$CONFIG") ||
+    ! APP_NAME=$(jq -er '
+        select(.env.OCMS_DEMO_MODE == "true" and .env.OCMS_DO_SEED == "true")
+        | select(.app != "example-ocms-demo" and .env.OCMS_SITE_URL == ("https://" + .app + ".fly.dev"))
+        | .app | select(test("^[a-z0-9][a-z0-9-]*[a-z0-9]$"))
+    ' <<<"$PROFILE_JSON"); then
+    echo "Expected a private demo profile with a matching app and OCMS_SITE_URL." >&2
+    exit 1
+fi
+if [[ "$MODE" == status ]]; then
+    fly status --app "$APP_NAME"
+    fly checks list --app "$APP_NAME"
+    exit 0
+fi
+if ! TRUSTED_PROXIES=$(jq -er '.env.OCMS_TRUSTED_PROXIES | strings | select(length > 0)' <<<"$PROFILE_JSON"); then
+    echo "Set OCMS_TRUSTED_PROXIES in the private demo profile." >&2
+    exit 1
+fi
+fly config validate --strict --config "$CONFIG"
+
+# Never send a live Fly profile from an older revision to Docker.
+CONTEXT="$WORK/source"
+mkdir "$CONTEXT"
 COMMIT=$(git -C "$REPO_ROOT" rev-parse --verify HEAD)
 GIT_VERSION=$(git -C "$REPO_ROOT" describe --tags --always "$COMMIT")
 GIT_COMMIT=$(git -C "$REPO_ROOT" rev-parse --short "$COMMIT")
 BUILD_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
-CONTEXT=$(mktemp -d "${TMPDIR:-/tmp}/ocms-fly-demo.XXXXXXXX")
-trap 'rm -rf -- "$CONTEXT"' EXIT
-(
-    set -o pipefail
-    git -C "$REPO_ROOT" archive --format=tar "$COMMIT" | tar -xf - -C "$CONTEXT"
-)
+git -C "$REPO_ROOT" archive --format=tar "$COMMIT" -- . ':(exclude)fly*.toml' | tar -xf - -C "$CONTEXT"
 cd "$CONTEXT"
 
 # Fly's proxy puts the address a request arrived on (the app's shared IPv4 or
@@ -61,21 +99,8 @@ cd "$CONTEXT"
 # OCMS_TRUSTED_PROXIES, or the visitors arriving on an unlisted one resolve to
 # that one public address, and a single Sentinel auto-ban locks them all out.
 # Entries are compared as exact text, as dig prints them: a covering CIDR does
-# not count. Check the committed fly.toml before building anything.
+# not count. Check the private snapshot before building anything.
 echo "==> Checking OCMS_TRUSTED_PROXIES against ${APP_NAME}.fly.dev..."
-# Only the [env] table configures the app; the same key elsewhere (say,
-# [build.args]) must not satisfy the check.
-TRUSTED_PROXIES=$(awk '
-    /^[[:space:]]*\[/ { in_env = ($0 ~ /^[[:space:]]*\[env\][[:space:]]*$/); next }
-    in_env && /^[[:space:]]*OCMS_TRUSTED_PROXIES[[:space:]]*=/ {
-        value = $0
-        sub(/^[^=]*=[[:space:]]*/, "", value)
-        if (value ~ /^["\047]/) { sub(/^["\047]/, "", value); sub(/["\047].*$/, "", value); print value }
-    }' fly.toml)
-if [[ -z "$TRUSTED_PROXIES" ]]; then
-    echo "ERROR: could not read OCMS_TRUSTED_PROXIES from fly.toml [env] (expected a quoted, comma-separated list)" >&2
-    exit 1
-fi
 for family in A AAAA; do
     # A failed lookup must not pass as a family without addresses: the demo
     # serves both, and an unchecked family is the gap this check closes.
@@ -93,12 +118,17 @@ for family in A AAAA; do
     for address in $ADDRESSES; do
         if [[ ",${TRUSTED_PROXIES// /}," != *",${address},"* ]]; then
             echo "ERROR: ${APP_NAME}.fly.dev resolves to ${address}, which OCMS_TRUSTED_PROXIES in fly.toml does not list exactly." >&2
-            echo "       Visitors arriving on it could share that address. Add it (docs/demo-deployment.md) and commit before deploying." >&2
+            echo "       Verify the address and update $PROFILE before deploying." >&2
             exit 1
         fi
     done
 done
 
+if [[ "$MODE" == check ]]; then
+    echo "Checked demo $APP_NAME at $GIT_VERSION. No deployment requested."
+    exit 0
+fi
+IMAGE_NAME="ocms-$APP_NAME:$GIT_COMMIT"
 echo "==> Building Docker image (version: ${GIT_VERSION})..."
 BUILD_ARGS=(
     --build-arg "VERSION=${GIT_VERSION}"
@@ -115,7 +145,7 @@ else
 fi
 
 echo "==> Deploying to Fly.io..."
-fly deploy --local-only --image "$IMAGE_NAME"
+fly deploy --local-only --image "$IMAGE_NAME" --app "$APP_NAME" --config "$CONFIG" --ha=false
 
 if [[ "$DO_RESET" == true ]]; then
     echo "==> Ensuring machine is running..."
@@ -186,8 +216,8 @@ fi
 # app address) means every visitor shares that address. A missing record or
 # unreadable logs fail the check too.
 echo "==> Checking that the app resolves each visitor's own address..."
-PROBE_ID=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
-if [[ ! "$PROBE_ID" =~ ^[0-9a-f]{16}$ ]]; then
+if ! PROBE_ID=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n') ||
+    [[ ! "$PROBE_ID" =~ ^[0-9a-f]{16}$ ]]; then
     echo "ERROR: could not generate a probe ID. The new release is live." >&2
     exit 1
 fi
@@ -223,7 +253,7 @@ SHARED_PATTERN='^(0\.|10\.|127\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.16
 # trusted list covers them.
 if [[ "$RESOLVED" =~ $SHARED_PATTERN || ",${TRUSTED_PROXIES// /}," == *",${RESOLVED},"* ]]; then
     echo "ERROR: the app resolved this check's request to ${RESOLVED}, an address every visitor shares." >&2
-    echo "       Update OCMS_TRUSTED_PROXIES in fly.toml (docs/demo-deployment.md). The new release is live." >&2
+    echo "       Update OCMS_TRUSTED_PROXIES in $PROFILE (docs/demo-deployment.md). The new release is live." >&2
     exit 1
 fi
 echo "    The app resolved this check's request to ${RESOLVED}."

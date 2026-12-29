@@ -333,12 +333,11 @@ connected-client settings.
 
 ### Fly.io staging preparation
 
-The R1.1 target is `https://ocms-mcp-staging.fly.dev`, with a separate Fly app
-`ocms-mcp-staging` in `fra`. The dedicated `fly.staging.toml` and private
-`fly.staging.bootstrap.toml` are accompanied by the
-[exact owner-run deployment procedure](mcp-staging-fly.md). The existing
-`fly.toml`, `ocms-demo` and demo deploy/reset script remain unchanged.
-Deploy this compatibility branch to the separate Fly app.
+Use a dedicated staging app. Start with `fly.staging.toml.example` and
+`fly.staging.bootstrap.toml.example` in core. Copy them into the private
+profile directory without the `.example` suffix, then set the same app,
+URL, region and volume in both. Follow the [staging deployment procedure](mcp-staging-fly.md).
+The demo deployment script only accepts a demo profile.
 
 Use two shared vCPUs, 1 GB RAM, and one fresh 1 GB volume mounted at
 `/app/data`, with the database and uploads under that mount. Keep
@@ -355,7 +354,7 @@ The staging environment must include:
 
 ```dotenv
 OCMS_ENV=staging
-OCMS_SITE_URL=https://ocms-mcp-staging.fly.dev
+OCMS_SITE_URL=https://example-ocms-staging.fly.dev
 OCMS_OAUTH_ENABLED=true
 OCMS_OAUTH_CIMD_ALLOWED_HOSTS=claude.ai,chatgpt.com
 OCMS_OAUTH_ALLOW_DCR=false

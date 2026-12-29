@@ -29,8 +29,8 @@ func TestNonPublicAddressReason(t *testing.T) {
 		{"127.0.0.1", AddressReasonLoopback},
 		{"::1", AddressReasonLoopback},
 		{"10.1.2.3", AddressReasonPrivate},
-		{"172.16.6.106", AddressReasonPrivate},
-		{"fdaa:45:8a9a:a7b::2", AddressReasonPrivate},
+		{"172.20.42.6", AddressReasonPrivate},
+		{"fd00:42::2", AddressReasonPrivate},
 		{"169.254.0.1", AddressReasonLinkLocal},
 		{"fe80::1", AddressReasonLinkLocal},
 	} {

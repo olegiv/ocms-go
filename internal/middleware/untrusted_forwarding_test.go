@@ -54,7 +54,7 @@ func TestWarnUntrustedForwarding(t *testing.T) {
 	t.Cleanup(resetDemoMode)
 	resetDemoMode()
 	t.Setenv("OCMS_DEMO_MODE", "")
-	setTrustedProxiesForTest(t, "172.16.6.106")
+	setTrustedProxiesForTest(t, "172.20.42.6")
 	recorder := &warnRecorder{}
 	handler := WarnUntrustedForwarding(slog.New(recorder))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -72,14 +72,14 @@ func TestWarnUntrustedForwarding(t *testing.T) {
 		}
 	}
 
-	send("172.16.9.9:4000", "X-Forwarded-For", "198.51.100.7")   // stale peer: warn
-	send("172.16.9.9:4001", "X-Forwarded-For", "203.0.113.9")    // same peer: once only
-	send("[::1]:4000", "X-Real-IP", "198.51.100.7")              // loopback proxy: warn
-	send("172.16.6.106:4000", "X-Forwarded-For", "198.51.100.7") // trusted: quiet
-	send("198.51.100.20:4000", "X-Forwarded-For", "10.0.0.1")    // public client: quiet
-	send("10.0.0.5:4000", "", "")                                // no forwarding headers: quiet
-	send("100.64.7.7:4000", "X-Forwarded-For", "198.51.100.7")   // CGNAT proxy: warn
-	send("169.254.7.7:4000", "X-Forwarded-For", "198.51.100.7")  // link-local proxy: warn
+	send("172.16.9.9:4000", "X-Forwarded-For", "198.51.100.7")  // stale peer: warn
+	send("172.16.9.9:4001", "X-Forwarded-For", "203.0.113.9")   // same peer: once only
+	send("[::1]:4000", "X-Real-IP", "198.51.100.7")             // loopback proxy: warn
+	send("172.20.42.6:4000", "X-Forwarded-For", "198.51.100.7") // trusted: quiet
+	send("198.51.100.20:4000", "X-Forwarded-For", "10.0.0.1")   // public client: quiet
+	send("10.0.0.5:4000", "", "")                               // no forwarding headers: quiet
+	send("100.64.7.7:4000", "X-Forwarded-For", "198.51.100.7")  // CGNAT proxy: warn
+	send("169.254.7.7:4000", "X-Forwarded-For", "198.51.100.7") // link-local proxy: warn
 
 	want := []string{"172.16.9.9", "::1", "100.64.7.7", "169.254.7.7"}
 	if fmt.Sprint(recorder.peers) != fmt.Sprint(want) {
