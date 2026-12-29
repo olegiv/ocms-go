@@ -53,6 +53,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [#278](https://github.com/olegiv/ocms-go/pull/278),
   [#280](https://github.com/olegiv/ocms-go/pull/280)
 
+### Dependencies
+
+- Updated the MaxMind DB reader to v2.10.1 for GeoIP lookups and the
+  SQLite dependencies `modernc.org/libc` to v1.83.6 and `go-strftime` to
+  v1.3.0. The SQLite driver remains at v1.64.0.
+- Updated the stylesheet build tools to Sass 2.3.0 and `magic-string` 1.5.4.
+
 ### Documentation
 
 - Corrected the Fly.io demo database commands and the Rattle wiki link.
