@@ -89,18 +89,13 @@ OCMS_UPLOADS_DIR=/app/data/uploads  # Example for containerized deployments
 ### Choose the demo profile
 
 Use this profile only for a disposable public demo. It seeds shared accounts,
-relaxes production checks and periodically erases demo data. For a private
-first boot and an OAuth staging environment, follow [MCP staging](mcp-staging-fly.md).
+relaxes production checks and periodically erases demo data.
 
 Install Bash, Git, [flyctl](https://fly.io/docs/hands-on/install-flyctl/),
 `jq`, `dig`, `curl` and Docker with Linux AMD64 support. The demo script uses
 the `fly` command. Run the following commands from the core checkout.
 
-| File in core | Private file | Purpose |
-| --- | --- | --- |
-| [fly.toml.example](../fly.toml.example) | `fly.toml` | Public demo |
-| [fly.staging.bootstrap.toml.example](../fly.staging.bootstrap.toml.example) | `fly.staging.bootstrap.toml` | Staging first boot |
-| [fly.staging.toml.example](../fly.staging.toml.example) | `fly.staging.toml` | Staging updates |
+Use the [fly.toml.example](../fly.toml.example) template.
 
 The default profile directory is `ocms-deploy-private` beside the core checkout.
 Set `OCMS_FLY_CONFIG_DIR` to an absolute directory to use another location.
@@ -153,10 +148,19 @@ Use the exact A and AAAA addresses for `$DEMO_APP.fly.dev` in
 `OCMS_TRUSTED_PROXIES`. Include the verified private Fly proxy peer as a
 single address. For a new Machine whose peer is unknown, start with the two
 public addresses. The first deployment can then report a private address
-in the visitor check. The release stays live. Confirm the peer using the
-tagged request in [section 7](mcp-staging-fly.md#7-verify-the-fly-proxy-and-logs)
-with the demo app and origin, then update the private file and redeploy.
-Never trust an entire private network to accommodate changes.
+in the visitor check. The release stays live. To verify the peer, send a request without credentials
+and find its unique marker in the access log.
+
+```bash
+probe="peer-$(openssl rand -hex 8)"
+curl -fsS "https://$DEMO_APP.fly.dev/health/live?deploy_probe=$probe"
+fly logs --no-tail --app "$DEMO_APP" | grep -F "$probe"
+```
+
+Check the `from` field against the expected proxy chain. With only the
+public addresses trusted, the private peer appears here. Verify the peer
+before adding that single address to the private file, then redeploy.
+Avoid trusting an entire private network.
 
 A stale peer makes visitors share rate limits and login lockouts. Repeat the
 check after Machine or network changes. The script checks DNS before
@@ -219,7 +223,6 @@ docker run -p 8080:8080 --stop-timeout 60 \
   scripts/
     deploy.sh            # Build and deploy script
     reset-demo.sh        # Demo reset script
-    prepare-staging.sh   # Validate staging profiles and prepare source
 
 fly.toml.example         # Public demo template
 Dockerfile               # Multi-stage Docker build

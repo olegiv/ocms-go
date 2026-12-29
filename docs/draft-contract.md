@@ -194,7 +194,7 @@ locale, documentation and outbound/write-boundary drift checks supplement
 these behavioral tests. Parser and Markdown fuzz targets and validation/render
 benchmarks run offline.
 
-No new MCP CMS write endpoint, production/staging migration or deployment is
+No new MCP CMS write endpoint, database migration or deployment is
 part of this iteration.
 
 Local verification on 2026-11-01 passed the full 60-package test gate, focused
@@ -203,7 +203,7 @@ probes. The rebuilt disposable app passed 32 HTTP checks covering all link
 policies through REST persistence and frontend rendering, unchanged body HTML
 after metadata updates, draft privacy, complete revisions and responsive image
 assets. Browser inspection confirmed the caption and responsive source choice.
-No staging account or production content was used; the fixture key was
+The tests used disposable accounts and content. The fixture key was
 deactivated and removed afterward.
 
 Vet, Staticcheck, Errcheck and scoped GolangCI passed. Full GolangCI still has
@@ -216,5 +216,4 @@ fingerprint: `f4f48db10a7a5a206879ecf6cbb0d97ffd8feb215a28207dfd5978de5c926d8b`.
 The per-file manifest, direct behavior evidence, logs and browser screenshot are
 in ignored `output/r13-validation/`. See [Authoring context](authoring-context.md)
 for reference resolution and [Draft authoring](draft-authoring.md) for how MCP tools use
-these types. The [R1.7 acceptance record](launch/r17-acceptance.md) covers the real-client
-checks by build.
+these types.

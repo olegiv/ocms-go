@@ -1,14 +1,7 @@
 # Editorial review and revision previews
 
-R1.6 is deployed on Fly staging. Claude web and ChatGPT web passed the tested
-draft/review flows on `ff4de3b1368c` and fresh fragment/POST sharing checks on
-`31c55f8c9f67` (2026-11-02). The broader client matrix and release hardening
-are recorded in the [R1.7 acceptance record](launch/r17-acceptance.md),
-including the inline alt-text repair on `16ac7161`, translation review on
-`be0e9cc3` and owner-confirmed staging publication on 2026-11-05. Final demo
-revisions EN 27/9, RU 43/7 and DE 44/6 are Published; both translations are
-Current. The editor HTML preservation fix passed on staging `6c611040`.
-Publication, scheduling, deletion and transfer remain human CMS operations.
+Check the proposed changes against earlier revisions, review translations
+and choose who can preview a draft before publication.
 
 ## Review a draft
 
@@ -45,8 +38,7 @@ record is valid and leaves a draft labelled as an ordinary draft.
 First save any text edits. For an existing translated draft, compare its
 saved text with the linked **Source to review** snapshot, acknowledge that
 it preserves the source's meaning,
-then choose **Mark translation reviewed**. This editor action was deployed
-and verified on staging `be0e9cc3`. It binds both displayed
+then choose **Mark translation reviewed**. This action binds both displayed
 revisions and rechecks the source relationship and editor role in one
 transaction. A changed source or translation, an unavailable source, or a
 published/scheduled target refuses the review; reload and compare again.
@@ -91,10 +83,6 @@ only status or metadata. Actual body edits still serialize normally. The
 server applies the existing body policy and then preserves stored line
 endings when they are the only remaining difference. Source text/SEO edits
 still make translations stale, and revision conflicts still refuse writes.
-The `be0e9cc3` publication run recovered the approved English HTML through
-Version History. On `6c611040`, a normal status-only save preserved the
-fixture HTML byte for byte and both translations stayed Current. See the
-[staging verification](launch/r17-acceptance.md#editor-preservation-staging-verification--2026-11-05).
 
 ## Session previews
 
@@ -261,39 +249,9 @@ Apply equivalent redaction/exclusion to error logs, CDN/WAF tracing, APM and
 hosting request logs; do not enable request dumps. The nginx example is
 configuration guidance, not proof about an existing host's logs.
 
-**Earlier Fly staging check, 2026-11-02 (`ff4de3b1368c`):** application logs redacted
-real test bearer paths, query and referrer markers. A controlled proxy-error
-request using a non-credential canary recorded the full path in
-`meta.URL.Full` with provider `proxy`. No real bearer was used for that error
-probe, and all synthetic test links were revoked afterward. Fly also
-[documents request-path logging on proxy errors](https://fly.io/legal/security-questionnaire/)
-under COMPLIANCE-12. An application logger or nginx inside the machine cannot
-redact an earlier Fly Proxy record. This blocked public sharing on that
-URL-token build until its credential transport was replaced.
+Check for leaks with a synthetic link. Inspect the request URL, referrer,
+proxy error logs and application logs, including a request that fails
+before reaching oCMS. The share credential travels in the HTTPS POST body.
+Keep request body capture disabled throughout the proxy chain.
 
-**Fragment/POST rollout, 2026-11-02 (`31c55f8c9f67`):** the exact commit is
-deployed and the transport migration applied. Fresh Claude web and ChatGPT
-web calls through the dedicated Editor connectors issued fragment links.
-Both opened anonymously at the pinned revision, including ChatGPT's actual
-tracking-query link. Session-preview denial, explicit revocation and
-controlled expiry returned 404. All 13 captured browser requests excluded
-bearers from URLs and referrers; response Location headers also excluded
-them. The bearer appeared only in the fixed-endpoint POST body.
-
-Eight induced Fly proxy errors and 247 complete application/proxy log records
-contained neither real test bearer; the non-credential POST-body canary was
-also absent. These proxy records had empty URL fields, so this is not proof
-of proxy redaction. Error probes replayed the observed HTTP targets with
-non-credential content because browser header injection was unsupported.
-Browser network traces provide the direct evidence that the new transport
-keeps credentials out of request targets. Both disposable links are revoked;
-content, review data and existing OAuth grants were preserved.
-
-Local browser checks additionally covered 24 requests through a simulated
-upstream, including a pre-application 503, with no bearer in URL or referrer
-fields. No Fly logging policy was changed. Keep request/response body dumps
-and external telemetry capturing credentials disabled: the token necessarily
-travels in the HTTPS POST body.
-
-See [draft authoring](draft-authoring.md), [page writes](page-writes.md) and
-[connected-app acceptance](desktop-authoring.md).
+See [draft authoring](draft-authoring.md) and [page writes](page-writes.md).

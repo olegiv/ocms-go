@@ -109,9 +109,7 @@ action. Approving a larger task (for example "cut the release") is not that
   `make build-dev-authenticator`. Follow `docs/dev-authenticator.md` for enrollment
   and private code delivery. Use the dedicated development account only.
 - Check `status` before a login attempt. A missing enrollment is pending setup;
-  do not repeatedly ask the owner to enter authenticator codes. Staging's
-  `ocms-agent@example.test` Editor account is enrolled; use its shared Keychain
-  password and helper-generated codes for the resumed acceptance tests.
+  do not repeatedly ask the owner to enter authenticator codes.
 - Read each code file privately into the browser controller, fill once, submit
   once and remove it immediately. Keep seeds/codes out of chat, tool arguments,
   screenshots and repository files. Preserve required MFA and normal consent.

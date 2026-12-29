@@ -13,11 +13,13 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/olegiv/ocms-go/internal/config"
 	"github.com/olegiv/ocms-go/internal/middleware"
 )
 
@@ -169,7 +171,7 @@ func TestFlyDemoClassifiesEveryProductionGate(t *testing.T) {
 // TestFlyDemoEnvironmentLoads fails when the demo's fly.toml.example [env] would make
 // config loading or trusted-proxy parsing refuse startup, or when
 // OCMS_TRUSTED_PROXIES holds anything but single addresses. The demo trusts the verified Fly proxy peer and its own public
-// addresses, never a guessed range (docs/mcp-staging-fly.md, section 7), and a
+// addresses, never a guessed range (docs/demo-deployment.md#verify-proxy-addresses), and a
 // typo there refuses startup only after the image is already deployed.
 //
 // Bug state: write 192.0.2.999 in OCMS_TRUSTED_PROXIES and this fails.
@@ -201,7 +203,7 @@ func TestFlyDemoEnvironmentLoads(t *testing.T) {
 // with the visitor's address followed by the app's own address in
 // X-Forwarded-For (Fly documents the app address as the rightmost hop). A
 // client-supplied entry on the left must not win. The live probes in
-// docs/mcp-staging-fly.md, section 7, confirm the real chain after a deploy.
+// docs/demo-deployment.md#verify-proxy-addresses, confirm the real chain after a deploy.
 func TestFlyDemoTrustResolvesEachVisitor(t *testing.T) {
 	trusted := flyEnv(t)["OCMS_TRUSTED_PROXIES"]
 	t.Cleanup(func() {
@@ -331,22 +333,21 @@ func productionGates(t *testing.T) []string {
 	return gates
 }
 
-// flyEnv parses the [env] table of fly.toml.example into a key/value map. The file uses
-// one `KEY = 'value'` pair per line, so a full TOML parser would be a
-// dependency bought for nothing.
+// flyEnv reads the environment from the public demo example.
 func flyEnv(t *testing.T) map[string]string {
-	return readFlyEnv(t, "fly.toml.example")
-}
-
-func readFlyEnv(t *testing.T, name string) map[string]string {
 	t.Helper()
 
-	path := filepath.Join("..", "..", name)
+	path := filepath.Join("..", "..", "fly.toml.example")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("reading %s: %v", path, err)
 	}
 
+	return parseFlyEnv(raw)
+}
+
+// The example uses a single quoted value per line in the [env] table.
+func parseFlyEnv(raw []byte) map[string]string {
 	env := map[string]string{}
 	inEnv := false
 	for line := range strings.SplitSeq(string(raw), "\n") {
@@ -370,4 +371,25 @@ func readFlyEnv(t *testing.T, name string) map[string]string {
 		env[strings.TrimSpace(key)] = value
 	}
 	return env
+}
+
+// loadIsolatedConfig loads config.Config from vars alone, so a developer's
+// own OCMS environment cannot change the result.
+func loadIsolatedConfig(t *testing.T, vars map[string]string) *config.Config {
+	t.Helper()
+	typeOf := reflect.TypeFor[config.Config]()
+	for i := range typeOf.NumField() {
+		key, _, _ := strings.Cut(typeOf.Field(i).Tag.Get("env"), ",")
+		if key != "" {
+			t.Setenv(key, "")
+		}
+	}
+	for key, value := range vars {
+		t.Setenv(key, value)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }

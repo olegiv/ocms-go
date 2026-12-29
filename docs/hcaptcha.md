@@ -97,7 +97,7 @@ Force-disable hCaptcha regardless of database settings:
 OCMS_HCAPTCHA_DISABLED=true
 ```
 
-This overrides the database `enabled` flag at runtime. The admin UI toggle is ignored while the variable is set (a warning notice is shown on the settings page). Useful for CI/CD pipelines, staging environments, or emergency lockout recovery. Remove the variable (or set to `false`) to restore database-driven behavior.
+This overrides the database `enabled` flag at runtime. The admin UI toggle is ignored while the variable is set (a warning notice is shown on the settings page). Useful for CI/CD pipelines, or emergency lockout recovery. Remove the variable (or set to `false`) to restore database-driven behavior.
 
 ## How It Works
 

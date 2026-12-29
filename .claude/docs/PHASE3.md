@@ -585,11 +585,11 @@ type Module interface {
    - Respect site-wide settings
 3. Add config options:
    - `robots_txt_extra` — additional rules
-   - `robots_disallow_all` — block all crawlers (for staging)
+   - `robots_disallow_all` — block all crawlers (for private sites)
 4. Add admin UI for robots.txt:
    - Preview current robots.txt
    - Add custom rules
-   - Toggle "block all" for staging
+   - Toggle "block all" for private sites
 
 **Verification:**
 - `/robots.txt` returns correct content

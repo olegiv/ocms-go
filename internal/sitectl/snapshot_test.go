@@ -45,7 +45,7 @@ func snapshotsOf(t *testing.T, env *testEnv, site Site) []string {
 
 // TestEveryDeployTargetGetsASnapshot: a shared deploy, like a scoped one,
 // keeps each target's database from before the switch, and each site keeps
-// as many snapshots as releases (the Leon rehearsal's F4 and F9). A site
+// as many snapshots as releases. A site
 // that has no database yet deploys without one; a snapshot that fails stops
 // the deploy before anything switches or restarts.
 func TestEveryDeployTargetGetsASnapshot(t *testing.T) {

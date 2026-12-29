@@ -2,7 +2,7 @@
 # Copyright (c) 2025-2026 Oleg Ivanchenko
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Deploy the public demo only. Staging has a separate, two-profile workflow.
+# Deploy the public demo only.
 set -eo pipefail
 
 MODE=deploy
@@ -61,7 +61,7 @@ CONFIG="$WORK/fly.toml"
 (umask 077 && cat "$PROFILE" > "$CONFIG")
 cd "$WORK"
 
-# Parse TOML with the same CLI that deploys it. A staging profile must
+# Parse TOML with the same CLI that deploys it. A non-demo profile must
 # never reach the demo reset path, even when supplied under the wrong name.
 if ! PROFILE_JSON=$(fly config show --local --config "$CONFIG") ||
     ! APP_NAME=$(jq -er '
@@ -244,7 +244,7 @@ if [[ "$LOGS_READ" != true ]]; then
 fi
 if [[ -z "$RESOLVED" ]]; then
     echo "ERROR: the probe request ${PROBE} is not in the Fly logs, so client addresses could not be checked." >&2
-    echo "       The new release is live; check them by hand (docs/mcp-staging-fly.md, section 7). Recent logs:" >&2
+    echo "       The new release is live; check them by hand (docs/demo-deployment.md#verify-proxy-addresses). Recent logs:" >&2
     tail -30 <<<"$RECENT_LOGS" >&2
     exit 1
 fi

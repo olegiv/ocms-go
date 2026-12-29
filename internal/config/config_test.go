@@ -1167,7 +1167,7 @@ func TestLoad_RejectsUnknownEnv(t *testing.T) {
 
 // TestLoad_StagingGetsProductionHardening checks that OCMS_ENV=staging gets
 // the production secure defaults, startup refusals and secret checks
-// (2026-11-03 audit C-1): staging serves the public Internet too.
+// (2026-11-03 audit C-1).
 //
 // Bug state: make Config.IsProductionLike true only for "production" and
 // this fails.

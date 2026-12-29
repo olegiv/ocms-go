@@ -11,34 +11,14 @@ Build from this checkout:
 
 ```sh
 make build-dev-authenticator
-bin/ocms-dev-auth status --profile mcp-staging --account ocms-agent@example.test
+bin/ocms-dev-auth status --profile local --origin http://127.0.0.1:18080 --account editor@example.test
 ```
 
-The staging profile is bound to `https://ocms-mcp-staging.fly.dev`. For a local
-instance, use `--profile local --origin http://127.0.0.1:18080` with its own
-account. Local origins must use an IP-literal loopback address. Production
-profiles and arbitrary remote origins are rejected.
+Use an IP-literal loopback address and a dedicated development account.
+The standard build rejects other origins.
 
-**Active on staging since 2026-11-01:** `ocms-agent@example.test`, user ID 2,
-Editor role. A one-off maintenance command used the existing password hashing,
-user store and MFA enrollment service; it did not change the running image.
-Normal browser password/MFA login subsequently passed with an automatically
-generated code, and Account > Security shows MFA enabled with ten recovery codes.
-The owner's account and authenticator were not changed.
-
-The account password and recovery codes are also retained in the login Keychain,
-under services `tech.ocms.dev-auth.password.v1` and
-`tech.ocms.dev-auth.recovery.v1`. Their account identifier matches the seed item:
-SHA256 of the exact origin, a newline, and the account email. Values are base64
-JSON records bound to that origin/account. Load the password privately into the
-browser controller; never print `security find-generic-password -w` output.
-Both agents can use the same stored credentials and the helper's `code` command.
-
-For a new development instance/account, use this enrollment workflow:
-
-1. Use the normal admin UI to create a dedicated staging account with the
-   minimum role required for the remaining MCP tests. This proposed account is
-   separate from the owner's existing authenticator and working connections.
+1. Create a development account in the admin UI with the minimum role
+   required for testing. Keep the owner's authenticator and connections intact.
 2. Sign in as that account and start normal authenticator enrollment. Read
    only its newly displayed manual setup seed (or enrollment `otpauth` URI)
    privately in the browser controller. Do not print or screenshot it.
@@ -52,7 +32,7 @@ For a new development instance/account, use this enrollment workflow:
 
 ```sh
 # stdin must come from the private enrollment pipe described above.
-bin/ocms-dev-auth import --profile mcp-staging --account ocms-agent@example.test
+bin/ocms-dev-auth import --profile local --origin http://127.0.0.1:18080 --account editor@example.test
 ```
 
 Import accepts a base32 seed or a matching-account TOTP URI, restricted to SHA1,
@@ -72,7 +52,7 @@ Both agents follow these steps for each normal development login:
 3. Run:
 
    ```sh
-   bin/ocms-dev-auth code --profile mcp-staging --account ocms-agent@example.test
+   bin/ocms-dev-auth code --profile local --origin http://127.0.0.1:18080 --account editor@example.test
    ```
 
 4. Capture the JSON metadata (`code_file`, `origin`, `account`, `expires_at`).
@@ -85,11 +65,6 @@ Both agents follow these steps for each normal development login:
 5. Complete the normal scope consent. If the login expired, start a fresh flow
    and request another code. A failed delivery also reserves its time step;
    do not reuse an older file or replay a code.
-
-For MCP acceptance, serialize scratch write/lifecycle tests for this account.
-The probe retains one entry per user; a later save from another client replaces
-the earlier ID. OAuth reconnect and bearer restoration can read the latest entry
-across grants/keys, provided that no intervening save replaced it.
 
 `code` prints only metadata; the actual code is delivered in a new `0600` file
 inside a `0700` temporary directory. It waits when fewer than ten seconds remain
@@ -135,6 +110,4 @@ Tests cover RFC vectors, rejected parameters/targets, account binding, private
 delivery, shared reservations, cancellation, shutdown signals (subprocess tests),
 the stale-directory sweep, atomic reservation replacement, and a real disposable oCMS database
 enrollment/verification with replay rejection. The opt-in check exercises the
-actual login Keychain and CLI stdin-to-file flow. These checks do not establish
-the Claude Code OAuth lifecycle. The separately recorded live staging browser
-login does establish activation of the dedicated account's shared authenticator.
+actual login Keychain and CLI stdin-to-file flow.

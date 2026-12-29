@@ -44,9 +44,11 @@ func (m *memoryStore) add(_ context.Context, id string, value []byte) error {
 	return nil
 }
 
+const fixtureOrigin = "http://127.0.0.1:18080"
+
 func fixture(t *testing.T) (*authenticator, authTarget, *memoryStore) {
 	t.Helper()
-	target, err := resolveTarget("mcp-staging", "", "ocms-agent@example.test")
+	target, err := resolveTarget("local", fixtureOrigin, "fixture@example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,24 +60,45 @@ func fixture(t *testing.T) (*authenticator, authTarget, *memoryStore) {
 	return s, target, store
 }
 
+func TestPinnedDevelopmentTarget(t *testing.T) {
+	oldProfile, oldOrigin := pinnedProfile, pinnedOrigin
+	t.Cleanup(func() { pinnedProfile, pinnedOrigin = oldProfile, oldOrigin })
+	const account = "fixture@example.test"
+	pinnedProfile = "fixture"
+	pinnedOrigin = ""
+	if _, err := resolveTarget(pinnedProfile, "", account); err == nil {
+		t.Fatal("accepted an incomplete profile")
+	}
+	pinnedOrigin = "https://dev.example.test"
+	for _, origin := range []string{"", pinnedOrigin, pinnedOrigin + "/"} {
+		target, err := resolveTarget(pinnedProfile, origin, account)
+		if err != nil || target.Origin != pinnedOrigin || target.Account != account {
+			t.Fatalf("target binding changed for %q: %v", origin, err)
+		}
+	}
+	if _, err := resolveTarget(pinnedProfile, "https://other.example.test", account); err == nil {
+		t.Fatal("accepted an origin override")
+	}
+}
+
 func TestDevelopmentTargets(t *testing.T) {
 	for _, tc := range []struct {
 		profile, origin, account string
 		valid                    bool
 	}{
-		{"mcp-staging", "", "agent@example.test", true},
-		{"mcp-staging", stagingOrigin + "/", "agent@example.test", true},
+		{"fixture", "", "agent@example.test", false},
+		{"", "", "agent@example.test", false},
 		{"local", "http://127.0.0.1:18080", "agent@example.test", true},
 		{"local", "https://[::1]:8080", "agent@example.test", true},
-		{"production", "https://ocms.tech", "agent@example.test", false},
-		{"mcp-staging", "https://ocms.tech", "agent@example.test", false},
+		{"production", "https://other.example.test", "agent@example.test", false},
+		{"fixture", "https://other.example.test", "agent@example.test", false},
 		{"local", "http://localhost:8080", "agent@example.test", false},
 		{"local", "http://192.0.2.1:8080", "agent@example.test", false},
 		{"local", "http://127.0.0.1:70000", "agent@example.test", false},
 		{"local", "http://127.0.0.1/path", "agent@example.test", false},
 		{"local", "http://agent@127.0.0.1", "agent@example.test", false},
 		{"local", "http://127.0.0.1?x=1", "agent@example.test", false},
-		{"mcp-staging", "", "Agent <agent@example.test>", false},
+		{"local", fixtureOrigin, "Agent <agent@example.test>", false},
 	} {
 		_, err := resolveTarget(tc.profile, tc.origin, tc.account)
 		if (err == nil) != tc.valid {
@@ -85,9 +108,9 @@ func TestDevelopmentTargets(t *testing.T) {
 }
 
 func TestEnrollmentValidation(t *testing.T) {
-	validURI := "otpauth://totp/oCMS:ocms-agent@example.test?secret=" + fixtureSeed + "&issuer=oCMS&algorithm=SHA1&digits=6&period=30"
+	validURI := "otpauth://totp/oCMS:fixture@example.test?secret=" + fixtureSeed + "&issuer=oCMS&algorithm=SHA1&digits=6&period=30"
 	for _, input := range []string{fixtureSeed, strings.ToLower(fixtureSeed), "GEZD GNBV GY3T QOJQ GEZD GNBV GY3T QOJQ", validURI} {
-		got, err := parseSeed(input, "ocms-agent@example.test")
+		got, err := parseSeed(input, "fixture@example.test")
 		if err != nil || got != fixtureSeed {
 			t.Fatal("valid public fixture was rejected")
 		}
@@ -98,7 +121,7 @@ func TestEnrollmentValidation(t *testing.T) {
 		strings.Replace(validURI, "SHA1", "SHA256", 1),
 		strings.Replace(validURI, "digits=6", "digits=8", 1),
 		strings.Replace(validURI, "period=30", "period=60", 1),
-		strings.Replace(validURI, "ocms-agent@", "someone-else@", 1),
+		strings.Replace(validURI, "fixture@", "someone-else@", 1),
 		strings.Replace(validURI, "issuer=oCMS", "issuer=other", 1),
 		validURI + "&secret=" + fixtureSeed,
 		validURI + "&unknown=1", validURI + "#fragment",
@@ -131,7 +154,7 @@ func TestImportStatusAndBinding(t *testing.T) {
 	if err != nil || bytes.Contains(data, []byte(fixtureSeed)) {
 		t.Fatal("status exposed enrollment data")
 	}
-	store.items[target.id()] = []byte(`{"version":1,"origin":"https://ocms.tech","account":"other@example.test","secret":"` + fixtureSeed + `"}`)
+	store.items[target.id()] = []byte(`{"version":1,"origin":"https://other.example.test","account":"other@example.test","secret":"` + fixtureSeed + `"}`)
 	if _, err := s.issue(t.Context(), target); err == nil {
 		t.Fatal("mismatched metadata allowed code generation")
 	}
@@ -231,7 +254,7 @@ func TestLockAndWaitCancellation(t *testing.T) {
 }
 
 func TestSeparateAgentProcessRespectsLock(t *testing.T) {
-	target := authTarget{Origin: stagingOrigin, Account: "agent@example.test"}
+	target := authTarget{Origin: fixtureOrigin, Account: "agent@example.test"}
 	if cache := os.Getenv("OCMS_DEV_AUTH_LOCK_FIXTURE"); cache != "" {
 		s := newAuthenticator(nil, cache)
 		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
@@ -268,7 +291,7 @@ func TestRealMFAEnrollmentAndOneUseVerification(t *testing.T) {
 	if err = cmsstore.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
-	result, err := db.Exec(`INSERT INTO users (email,password_hash,role,name,created_at,updated_at) VALUES (?, 'fixture', 'editor', 'Agent', ?, ?)`, "ocms-agent@example.test", time.Now(), time.Now())
+	result, err := db.Exec(`INSERT INTO users (email,password_hash,role,name,created_at,updated_at) VALUES (?, 'fixture', 'editor', 'Agent', ?, ?)`, "fixture@example.test", time.Now(), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +303,7 @@ func TestRealMFAEnrollmentAndOneUseVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enrollment, err := service.BeginEnrollment(userID, nil, "oCMS staging", "ocms-agent@example.test")
+	enrollment, err := service.BeginEnrollment(userID, nil, "oCMS development", "fixture@example.test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +349,7 @@ func TestCLIRejectsUnsafeArgumentsWithoutEcho(t *testing.T) {
 
 func TestKeychainTransportKeepsSeedOutOfArguments(t *testing.T) {
 	value := []byte(`{"fixture":"private-transport-sentinel"}`)
-	target := authTarget{Origin: stagingOrigin, Account: "agent@example.test"}
+	target := authTarget{Origin: fixtureOrigin, Account: "agent@example.test"}
 	var calls int
 	store := keychainStore{runner: func(_ context.Context, args []string, input io.Reader) ([]byte, error) {
 		calls++

@@ -15,11 +15,9 @@ import (
 
 // TestMigrateAppliesAnOlderMigrationMergedLater checks that a database which
 // already applied newer migrations still gets an older one that arrives with
-// a later merge. Feature branches add migrations in parallel: the MCP
-// staging database ran the editorial-review branch's 2026-10-30 to
-// 2026-11-02 migrations before master's 20261023120000_create_page_search
-// was merged in, and goose's default refuses such a database ("missing
-// migrations") so the merged build could not start there.
+// a later merge. A feature branch can apply newer migrations before a
+// migration from another branch arrives. By default goose reports a
+// missing migration and refuses to start.
 //
 // Bug state: run "up" without goose.WithAllowMissing and this fails.
 func TestMigrateAppliesAnOlderMigrationMergedLater(t *testing.T) {

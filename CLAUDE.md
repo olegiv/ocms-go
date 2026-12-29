@@ -71,11 +71,7 @@ controller through temporary files and removed after use. Check `status` first;
 missing enrollment means setup is pending, not a reason to ask repeatedly for
 manual codes. Never print seeds/codes or extract the owner's existing MFA seed.
 
-The dedicated staging account `ocms-agent@example.test` (Editor, user ID 2) is
-enrolled and its generated-code browser login passed. Its password and recovery
-codes are retained in the same login Keychain; the shared document describes the
-service names and record binding. Use it for resumed acceptance. Keep required
-MFA, normal scope consent and the owner's current authenticator intact.
+Keep required MFA, normal scope consent and the owner's current authenticator intact.
 
 ## Go Toolchain Requirements
 
@@ -228,7 +224,7 @@ Summary (grouped by concern; source of truth: `internal/config/config.go`):
 | `OCMS_ENV_FILE` | No | `./.env` | Env file to read instead of `./.env` (site instance mode); missing, unreadable or unparsable fails startup and `ocms migrate` (a missing `./.env` is ignored). Read in `cmd/ocms` (`loadEnvFile`), not `config.go` |
 | `OCMS_SERVER_HOST` | No | `localhost` | Server bind host |
 | `OCMS_SERVER_PORT` | No | `8080` | Server port |
-| `OCMS_ENV` | No | `production` | Unset or empty uses production. Set `development` explicitly for local runs. Staging and production apply the secure defaults marked "in prod" below (`Config.IsProductionLike`). Unknown values fail startup |
+| `OCMS_ENV` | No | `production` | Unset or empty uses production. Set `development` explicitly for local runs. All other modes apply the secure defaults marked "in prod" below (`Config.IsProductionLike`). Unknown values fail startup |
 | `OCMS_LOG_LEVEL` | No | `info` | Log level: `debug`, `info`, `warn`, `error` |
 | `OCMS_ERROR_LOG_PATH` | No | - | Path for separate error log file (errors also go to stdout) |
 | `OCMS_EVENT_CLEANUP_ENABLED` | No | `true` | Register automatic and manual Event Log cleanup |
@@ -249,7 +245,7 @@ Summary (grouped by concern; source of truth: `internal/config/config.go`):
 | `OCMS_AI_DISABLED` | No | `false` | Disable draft authoring while retaining normal reads |
 | `OCMS_DO_SEED` | No | `false` | Enable database seeding (admin user, config, menus) |
 | `OCMS_SEED_ADMIN_PASSWORD` | No | - | Password for the seeded admin instead of the documented default (min 12 characters) |
-| `OCMS_REQUIRE_SEED_ADMIN_PASSWORD` | No | `false` | Refuse to seed without `OCMS_SEED_ADMIN_PASSWORD` (Fly staging bootstrap) |
+| `OCMS_REQUIRE_SEED_ADMIN_PASSWORD` | No | `false` | Refuse to seed without `OCMS_SEED_ADMIN_PASSWORD` |
 | `OCMS_DEMO_MODE` | No | `false` | Enable demo content seeding (demo users, pages, media) |
 
 ### Cache
@@ -392,13 +388,9 @@ The spec is derived from Go types via [huma v2](https://huma.rocks/); domain ser
   share-link tools for credentials with `mcp:drafts`.
 - `/admin/mcp` - Endpoint, client snippets, drafts policy, agent instructions, tool catalog (admin only)
 
-Tools are thin adapters over the v2 domain services; their input/output schemas come from the same huma struct tags. `modules/mcpserver/catalog.go` is the single source of truth: every REST v2 operation needs a tool or an entry in `restOperationsNotExposed` (`TestEveryRESTOperationHasMCPDecision`). The catalog classifies read/create/update/share operations (`TestEveryRegisteredToolHasTheExpectedMutationClass`). R1.5 adds gated owned draft tools over `internal/ai/authoring`, retained idempotency, CAS and translation fingerprints; no tool publishes or deletes. `internal/oauth` owns the opt-in code/refresh server, hashed SQLite storage, bounded CIMD, fresh-login consent and grant revocation. Claude Desktop, claude.ai and ChatGPT web passed full GUI OAuth flows on `f66bd7b4d5fa` (2026-10-31) and fresh reads on `c885da9071eb` (2026-11-01). Both CLI OAuth lifecycles and bearer modes passed on `c885da9071eb`; test keys were deactivated afterward. External public IPv6/TLS and forwarding-spoof resistance also passed from an independent probe on 2026-11-01, closing R1.1. See `docs/oauth.md` for the OAuth contract and `docs/desktop-authoring.md` for client acceptance. R1.2 adds the local shared page-write boundary, complete revisions/provenance, editor CAS/AI consent and retained idempotency. See `docs/page-writes.md` for the contract and writer inventory. R1.3 adds `internal/ai/draft` for strict presence/null schemas, validation issues, Markdown/media conversion and link policy; see `docs/draft-contract.md`. R1.4 adds shared `internal/contentpath` routing, `internal/ai/grounding`/`prompts`, core editorial guidance and MCP context/resource/prompt parity; see `docs/authoring-context.md`. R1.5 exposes the draft operations and removes the retired compatibility probe; see `docs/draft-authoring.md`. R1.6 adds editorial review, claim acknowledgments, revision comparisons, isolated recorded previews and explicit expiring share links; see `docs/editorial-review.md`. R1.6 is deployed on staging: tested Claude/ChatGPT web draft/review flows passed on `ff4de3b1368c`, and fresh fragment/POST sharing checks passed on `31c55f8c9f67` (2026-11-02), including anonymous pinned rendering, revocation/expiry and Fly proxy-log inspection. Proxy error URL fields were empty; browser traces provide the direct proof that share bearers stay out of request targets. See `docs/editorial-review.md` for the preview workflow and transport checks. R1.7 client acceptance and remaining release gates are recorded below.
+Tools are thin adapters over the v2 domain services; their input/output schemas come from the same huma struct tags. `modules/mcpserver/catalog.go` is the single source of truth: every REST v2 operation needs a tool or an entry in `restOperationsNotExposed` (`TestEveryRESTOperationHasMCPDecision`). The catalog classifies read/create/update/share operations (`TestEveryRegisteredToolHasTheExpectedMutationClass`). R1.5 adds gated owned draft tools over `internal/ai/authoring`, retained idempotency, CAS and translation fingerprints; no tool publishes or deletes. `internal/oauth` owns the opt-in code/refresh server, hashed SQLite storage, bounded CIMD, fresh-login consent and grant revocation. See `docs/oauth.md` for the OAuth contract and `docs/desktop-authoring.md` for client acceptance. R1.2 adds the local shared page-write boundary, complete revisions/provenance, editor CAS/AI consent and retained idempotency. See `docs/page-writes.md` for the contract and writer inventory. R1.3 adds `internal/ai/draft` for strict presence/null schemas, validation issues, Markdown/media conversion and link policy; see `docs/draft-contract.md`. R1.4 adds shared `internal/contentpath` routing, `internal/ai/grounding`/`prompts`, core editorial guidance and MCP context/resource/prompt parity; see `docs/authoring-context.md`. R1.5 exposes the draft operations and removes the retired compatibility probe; see `docs/draft-authoring.md`. R1.6 adds editorial review, claim acknowledgments, revision comparisons, isolated recorded previews and explicit expiring share links; see `docs/editorial-review.md`.
 
-See [R1.7 release acceptance](docs/launch/r17-acceptance.md) for the latest
-verified MCP staging rollout and the build-specific client results.
-Native-initiated Desktop reconnect passed on `ba044434`. The owner reviewed
-and published the staging demo with both translations Current. The final
-walkthrough is complete.
+See [connected apps](docs/connected-apps.md) for the access and retention rules.
 `internal/connectedapps` provides safe, paginated
 OAuth/MCP-key metadata and transaction-checked owner/admin revocation through
 `/account/connected-apps` and `/admin/mcp`. `internal/oauth/retention.go` and

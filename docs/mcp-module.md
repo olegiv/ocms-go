@@ -8,35 +8,8 @@ categories through typed tools.
 Content reads remain available under their existing policy. R1.5 adds opt-in
 owned draft creation/update/translation with `mcp:drafts`, retained retries,
 CAS, provenance and existing taxonomy/media. Publishing and deletion remain
-human actions. See [Draft authoring](draft-authoring.md) for exact contracts;
-[OAuth](oauth.md) records the completed R1.1 authentication acceptance. The
-[latest verified staging rollout](launch/r17-acceptance.md#staging-rollout-of-b58b7b51)
-is `b58b7b51` (2026-11-08). An earlier publication save on `6c611040`
-preserved the HTML and translation freshness. On `be0e9cc3`, translation
-review passed and the owner approved and manually published the component.
-Final EN 27/9, RU 43/7 and DE 44/6 are Published, with both translations
-Current. See the
-[publication record](launch/r17-acceptance.md#human-staging-publication-and-final-demo--2026-11-05)
-and earlier [rollout record](launch/r17-acceptance.md#staging-translation-review-verification-on-be0e9cc3--2026-11-04).
-Earlier `ba044434` checks passed fresh Claude web/ChatGPT web OAuth/MFA
-reconnect, draft replay/conflict, share-policy and anonymous
-preview/revocation checks.
-The [upgrade record](launch/r17-acceptance.md#staging-upgrade-to-ba044434--2026-11-04)
-records exact identity and limits. The
-[final native/CLI follow-up](launch/r17-acceptance.md#final-native-and-cli-verification--2026-11-04)
-passed native-initiated Desktop reconnect and authoring plus both CLIs'
-OAuth/bearer authoring and credential lifecycle checks on the same SHA.
-Dependency revalidation found zero vulnerable imported Go packages/reachable
-symbols and zero npm findings, retaining the approved module-only OpenPGP
-warning.
-The [current acceptance record](launch/r17-acceptance.md) retains earlier web
-sharing/revocation and native/CLI multilingual draft results on `39d82c94`.
-The inline alt-text repair passed both web clients' resaves/readbacks and
-rendered previews on `16ac7161`. The focused `be0e9cc3` rollout did not
-repeat GUI/native/CLI reconnect, dependency, sharing or proxy-error checks;
-earlier results retain their tested builds. The final demo, editor
-verification and the article draft are recorded in the
-[release decisions](launch/release-decisions.md).
+human actions. See [Draft authoring](draft-authoring.md) for exact contracts and
+[OAuth](oauth.md) for authorization and client registration.
 
 ## Features
 
@@ -100,7 +73,7 @@ apart from an unusable one, such as `example.com` without a scheme.
 
 Requests authenticated with an API key go through the same
 `middleware.APIKeyAuth` as REST v2. OAuth bearer requests use the separate
-[OAuth authorization path](oauth.md). In staging and production, the following
+[OAuth authorization path](oauth.md). Outside development, the following
 API-key policies apply by default:
 
 | Variable | Effect on MCP clients |
@@ -595,26 +568,13 @@ resource URIs, role/CSRF policy and verification scope. Page list/detail results
 include their current revision. Generic page reads retain their existing draft
 policy; authoring context also supports the caller's own opted-in plain drafts.
 
-OAuth acceptance is complete for R1.1; see [OAuth](oauth.md). Real CMS draft
-creation/update/translation tools have R1.5 staging results. R1.6 editorial
-review and previews were tested with Claude and ChatGPT on staging.
-See [desktop authoring acceptance](desktop-authoring.md#acceptance-record-after-authorized-deployment).
-Current native Desktop/CLI draft coverage is in the
-[R1.7 record](launch/r17-acceptance.md).
-This section grants no deployment or remote Git action.
+For end-to-end draft and sharing checks, see [client verification](desktop-authoring.md#client-verification).
 
 R1.7 adds the [connected-app overview](connected-apps.md): account-owned
 OAuth/API-key metadata and revocation at `/account/connected-apps`, with an
 administrator overview/revoke in `/admin/mcp`. Credential hashes/values are
 absent from these views. Core maintenance drains retired OAuth evidence in
 bounded transactions while retaining all active-family replay evidence.
-Management and retention are deployed on staging. See the
-[latest rollout](launch/r17-acceptance.md#staging-rollout-of-b58b7b51). The
-`be0e9cc3` translation review made RU 43/6 and DE 44/5 Current against
-EN 27/7. The owner published the demo, and the ordinary publication check
-passed on `6c611040`. The demo walkthrough and the article draft are complete.
-Earlier client results retain their recorded builds.
-
 
 ## Page authoring foundations (R1.2 development)
 

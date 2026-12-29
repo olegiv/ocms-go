@@ -271,8 +271,6 @@ including on headless Linux, the server keeps running.
 
 ### Development
 
-- Both Fly.io staging profiles now run without hCaptcha keys. Production
-  defaults are unchanged. [#248](https://github.com/olegiv/ocms-go/pull/248)
 - Resolved 41 NilAway diagnostics in Go code and tests while keeping the
   same analysis coverage. [#249](https://github.com/olegiv/ocms-go/issues/249)
 
@@ -413,17 +411,15 @@ revocable previews before publication.
 - **Everyone signs in again after upgrading.** Session tokens are now
   hashed in storage, so existing sessions end in every environment.
 - **Production is the default (I-10).** Set `OCMS_ENV` explicitly before
-  upgrading. Unset or empty selects production. Only `development`,
-  `staging` and `production` are accepted. Other values fail startup.
-  Staging and production apply the same hardening. Earlier releases
-  applied these defaults only to `production`, so sites with
-  `OCMS_ENV=staging` need the same checks. Startup can fail on flagged
+  upgrading. Unset or empty selects production. Unknown values fail
+  startup. All modes except `development` now apply the production
+  defaults. Startup can fail on flagged
   page HTML, including drafts, or missing CAPTCHA verification even with
   no public forms. It also fails while the seeded default admin password
   is still active. Rendering sanitizes legacy HTML, and even a title-only
   editor save can persist the sanitized body. API keys without expiry,
   with a lifetime over 90 days, or without a per-key source CIDR fail
-  authentication. Staging and production require MFA at sign-in by default.
+  authentication. Outside development, oCMS requires MFA at sign-in by default.
   When existing sessions end, users without MFA will need to enroll.
   Both modes use a Secure `__Host-session` cookie and HSTS. Startup
   refuses non-HTTPS URLs for active webhooks, scheduled HTTP tasks and embed
@@ -431,7 +427,7 @@ revocable previews before publication.
   production defaults.
   Check the MFA key, trusted proxies and required allowlists before switching.
   See the [upgrade checklist](https://github.com/olegiv/ocms-go/blob/v0.32.0/README.md#upgrading-sites-with-no-ocms_env).
-- **Stricter script CSP (L-7).** Production and staging omit `'unsafe-eval'`.
+- **Stricter script CSP (L-7).** Outside development, oCMS omits `'unsafe-eval'`.
   The bundled `alpine.min.js` is now the Alpine CSP build in every
   environment, including development. Custom themes need CSP-compatible
   Alpine expressions and the asset's new integrity hash. See
@@ -1046,7 +1042,7 @@ revocable previews before publication.
 - **Theme import and deletion** — administrators can upload a validated
   `.tar.gz` HTML theme at **Admin > Themes** and delete inactive custom
   themes without SSH or a server restart. Uploads are extracted into a
-  private staging directory, checked for one named theme directory, a
+  private temporary directory, checked for one named theme directory, a
   `theme.json` name and version, the HTML engine and every required page
   template (the eight pages the public handlers render, the form page
   included), then installed by atomic rename; they are limited to 20 MiB

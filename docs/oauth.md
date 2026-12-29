@@ -10,33 +10,21 @@ OAuth bearer requests to `/api/mcp` do not pass through API-key
 authentication. `OCMS_API_ALLOWED_CIDRS` and per-key source CIDRs apply only
 to API keys. OAuth validates the access token, resource, grant, current
 account and scopes, and applies both per-IP and per-account rate limits.
-The API-key configuration requirements at startup still apply in staging
-and production.
+The API-key configuration requirements at startup still apply outside development.
 Startup refuses `OCMS_OAUTH_ENABLED=true` together with
 `OCMS_DEMO_MODE=true`. On OAuth-enabled sites, clients can still revoke
 their tokens when the MCP module is inactive.
 
 The OAuth layer authenticates apps; [R1.5 draft tools](draft-authoring.md)
 separately provide gated CMS writes. No tool publishes or calls a text model
-provider. The following acceptance record covers the earlier R1.1 build. On 2026-10-31,
-Claude Desktop, claude.ai and ChatGPT web passed the tested OAuth, published
-context, scratch and revocation/reconnect flows on Fly staging commit
-`f66bd7b4d5fa` using Pro accounts. On 2026-11-01, both CLI OAuth lifecycles and
-both bearer-key modes passed on `c885da9071eb`; all three GUI clients passed
-fresh published-content reads on that build. Claude Code uses the dedicated
-Editor account and the shared Keychain authenticator described in
-`docs/dev-authenticator.md`. Both short-lived test keys were deactivated at the
-end. External Internet IPv6/TLS and real-client-IP handling also passed on
-2026-11-01 from an independent probe, including forged IPv4, IPv6 and mixed
-forwarding headers. R1.1 acceptance is complete against the recorded builds.
-See [Acceptance evidence](#acceptance-evidence) for the scope of client testing.
+provider.
 
 ## Enable
 
 Enable **MCP Server** in **Admin → Modules**, then configure and restart:
 
 ```dotenv
-OCMS_SITE_URL=https://mcp-staging.example.com
+OCMS_SITE_URL=https://cms.example.com
 OCMS_OAUTH_ENABLED=true
 OCMS_OAUTH_CIMD_ALLOWED_HOSTS=claude.ai,chatgpt.com
 OCMS_OAUTH_ALLOW_DCR=false
@@ -106,7 +94,7 @@ after an explicit allow decision still use the validated callback for all
 client sources.
 
 Both authorization and token requests must contain exactly one
-`resource=https://mcp-staging.example.com/api/mcp`. Redirects must match a
+`resource=https://cms.example.com/api/mcp`. Redirects must match a
 registered URI exactly. Native CIMD clients may register IP-literal loopback
 or literal `localhost` HTTP callbacks with a variable port at authorization.
 The registered hostname, path and query must still match; `localhost` and
@@ -157,8 +145,7 @@ encryption key to rotate. R1.7 applies bounded retention. Codes expire
 from storage after a 24-hour evidence window and retired grant families
 after 30 days. Every token/spent-refresh row of an active family is retained.
 The [retention policy](connected-apps.md#retention-policy) describes atomic
-batches, preview dependencies, scheduling and rollback. This maintenance is
-deployed on MCP staging.
+batches, preview dependencies, scheduling and rollback.
 
 Successful refreshes count against rolling one-hour budgets for the grant
 and the account. The default access lifetime allows 8 per grant and 80 per
@@ -271,14 +258,9 @@ documents are never fetched. Invalid configuration refuses OAuth startup. Each e
 uses that registration instead of a live metadata fetch; unknown identities
 still use normal discovery. No client gains account access from registration.
 
-Both staging profiles pin Claude web's identity and its exact
-`https://claude.ai/api/mcp/auth_callback` callback, reviewed on 2026-10-31.
-The native CLI follow-up also prepares the distinct
-`https://claude.ai/oauth/claude-code-client-metadata` identity with
-`http://localhost/callback`. That identity and callback were observed from
-installed Claude Code 2.1.316; its official documentation describes this
-loopback form. Live metadata retrieval for both Claude identities returned
-HTTP 403 from Fly with oCMS's Go transport. This explicit registration follows
+Review each client identity and exact redirect URI before pinning it.
+A web application and a CLI from the same provider can use different
+metadata documents and callbacks. Explicit registration follows
 [CIMD pre-registration](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document#section-7.2);
 it preserves S256, fresh login/MFA, consent, scopes and revocation, with DCR
 disabled. Update the registration only after reviewing the provider's public
@@ -323,107 +305,13 @@ HTTP 403 response or the MCP tool error metadata. Both name `mcp:access`,
 API keys retain their existing tool errors and source/expiry policies.
 `OCMS_AI_DISABLED=true` blocks draft operations while retaining general reads.
 
-## Public staging and logs
+## Reverse proxies and logs
 
-Use a separate database, HTTPS host, fresh staging secrets and required MFA.
-For authoring acceptance, use `OCMS_ENV=staging` and leave demo mode off. DCR
-defaults off; investigate a client registration/authentication failure before
-changing that policy. The deployment plan does not provision a host or alter
-connected-client settings.
-
-### Fly.io staging preparation
-
-Use a dedicated staging app. Start with `fly.staging.toml.example` and
-`fly.staging.bootstrap.toml.example` in core. Copy them into the private
-profile directory without the `.example` suffix, then set the same app,
-URL, region and volume in both. Follow the [staging deployment procedure](mcp-staging-fly.md).
-The demo deployment script only accepts a demo profile.
-
-Use two shared vCPUs, 1 GB RAM, and one fresh 1 GB volume mounted at
-`/app/data`, with the database and uploads under that mount. Keep
-`kill_timeout = 60` and the existing health endpoints. Set
-`min_machines_running = 1` during acceptance and keep the only Machine in the
-primary region. Deploy with `--ha=false` and verify that exactly one Machine
-and its volume exist: the flag does not remove any existing extra Machines.
-Independent volumes have independent SQLite state; page writes and replay
-records must use the same persistent database. See [Fly configuration](https://docs.fly.io/reference/configuration),
-[deploy options](https://docs.fly.io/flyctl/deploy) and
-[volume behavior](https://docs.fly.io/volumes/overview).
-
-The staging environment must include:
-
-```dotenv
-OCMS_ENV=staging
-OCMS_SITE_URL=https://example-ocms-staging.fly.dev
-OCMS_OAUTH_ENABLED=true
-OCMS_OAUTH_CIMD_ALLOWED_HOSTS=claude.ai,chatgpt.com
-OCMS_OAUTH_ALLOW_DCR=false
-OCMS_OAUTH_ACCESS_TTL=3600
-OCMS_OAUTH_REFRESH_TTL_DAYS=30
-OCMS_AI_DISABLED=false
-OCMS_DEMO_MODE=false
-OCMS_REQUIRE_MFA=true
-OCMS_DO_SEED=false
-```
-
-`fly.staging.bootstrap.toml` has no public service. On this first boot only,
-`OCMS_DO_SEED=true`, OAuth and AI authoring are disabled, and development mode permits
-HTTP cookies through an owner-bound loopback `fly proxy` tunnel. MFA remains
-required. Replace seeded credentials, enable the MCP module and enroll a
-dedicated editor privately. Then deploy the same image and volume with
-`fly.staging.toml`: staging mode, secure cookies and seeding off. Use fresh
-seed data and a reviewed content-only export; keep production
-user/session/token databases out of staging.
-
-The initial R1.1 probe deferred a separate editor account. Later authoring
-acceptance used the dedicated Editor account with required MFA. See the
-[acceptance record](launch/r17-acceptance.md) for coverage by client and build.
-
-The owner sets `OCMS_SESSION_SECRET` and `OCMS_MFA_KEY` through Fly secrets;
-they must be distinct random values of at least 32 bytes. Keep them out of
-TOML, repository files, shared command transcripts and logs.
-
-Fly Proxy provides HTTPS at the app's `fly.dev` hostname, so R1.1 requires no
-custom-domain DNS or certificate setup. Keep `OCMS_SITE_URL`, authorization
-server issuer, protected resource and client endpoint on that same origin.
-The original `mcp-staging.ocms.tech` hostname is deferred. If adopting it
-later, review the issuer change and use the actual DNS/verification records
-returned by `fly certs setup`; reconnect clients after the switch. See
-[custom-domain setup](https://docs.fly.io/networking/custom-domain).
-
-Before client acceptance, verify both deployment-specific controls:
-
-- **Client IP:** oCMS currently consumes `X-Forwarded-For` only from a trusted
-  immediate peer and scans the chain from the right. It does not consume
-  `Fly-Client-IP`. Observe only the raw peer and relevant IP headers on a
-  controlled request, configure the verified Fly peer/proxy hops in
-  `OCMS_TRUSTED_PROXIES`, and confirm the resolved client reaches rate limits
-  and auth events. Include a request with a spoofed forwarded address and a
-  check after restart/redeploy. Avoid guessed global trust ranges. If the
-  existing resolver cannot safely handle the observed chain, make a scoped,
-  tested fix before proceeding. [Fly request headers](https://docs.fly.io/networking/request-headers)
-- **Logs:** inspect owner-visible `fly logs` after a complete sign-in and MCP
-  call. Codes, state, PKCE verifiers, bearer/refresh credentials and article
-  content must be absent. Keep HTTP body/header debug logging disabled.
-  Record the result without copying secrets into the evidence.
-
-The runbook contains exact owner-run bootstrap, secrets, ingress, deploy and
-verification commands. It builds from a clean commit archive to exclude
-ignored local modules and working files. Branch/commit handling follows
-`AGENTS.md`; preparing files is not commit, push or deployment approval.
-Build images only from a clean, tested commit of the R1.1 branch, with the
-explicit staging config/app and `--ha=false` supplied to `fly deploy`.
-For configuration-only changes, validate and record the exact profile delta
-and retain the reviewed image; this does not authorize a new source build or
-Git mutation. Provisioning, secret handling and deployment require owner
-authorization; preparation alone supplies none.
-
-### nginx deployments
-
-For nginx-hosted installations, use the normal
-[reverse-proxy setup](reverse-proxy.md). Verify the production proxy and
-OAuth log redaction during the later rollout to the production host as well.
-Verify nginx separately from Fly acceptance.
+Use a canonical HTTPS origin and a persistent database for user accounts,
+grants and refresh tokens. Keep demo mode off. Set `OCMS_TRUSTED_PROXIES`
+only for verified forwarding hops. Confirm that the server resolves the
+client address correctly and ignores forged forwarding headers. Follow
+the [reverse-proxy guide](reverse-proxy.md) for nginx configuration.
 
 The oCMS access logger strips OAuth query strings, and CSP violation reports
 are logged without URL queries or fragments; events record only grant,
@@ -450,19 +338,10 @@ Use `$uri`, never `$request`, `$request_uri`, `$args`, `$http_referer`,
 Authorization or request bodies for these routes. Apply equivalent redaction
 to upstream load balancers and observability tools.
 
-## Acceptance evidence
+## Client verification
 
-R1.1 OAuth acceptance covered
-Claude Desktop/web, ChatGPT web, both CLI OAuth/bearer lifecycles and external
-IPv6/TLS/forwarding verification. The retired compatibility probe established
-authentication/scope/revocation behavior, not real CMS draft persistence.
-
-R1.5 tests actual CMS draft flows with the Go SDK and isolated HTTP fixtures.
-The [R1.7 acceptance record](launch/r17-acceptance.md) records Desktop, web
-and CLI authoring and reconnect checks by build. Default preview URLs
-require an editor session. R1.6 adds separately issued, expiring
-[share links](editorial-review.md#explicit-secure-sharing).
-For future checks, record the client, auth mode, deployed commit and module
-settings. Use the dedicated development account and shared authenticator,
-preserve the owner's connections, and record unavailable capabilities as
-pending.
+Test sign-in, consent, token refresh, revocation and reconnect with a
+dedicated account. Check both allowed and denied operations. Record
+the client version, authorization mode and non-secret settings. See
+[connected-app draft authoring](desktop-authoring.md#client-verification) for draft and
+preview checks.

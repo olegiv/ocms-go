@@ -18,8 +18,8 @@ import (
 // TestNothingComparesEnvOutsideConfig fails when code outside
 // internal/config compares an Env field with an OCMS_ENV value, with == or
 // != or as a switch tag. Such a check silently skips a new environment:
-// every guard compared Env to "production", so OCMS_ENV=staging, a public
-// profile, got none of the production hardening (2026-11-03 audit C-1).
+// comparing Env to "production" previously skipped hardening for other
+// non-development modes (2026-11-03 audit C-1).
 // Code asks config.Config.IsDevelopment or IsProductionLike instead, so the
 // meaning of each environment lives in one place. Test files are not
 // checked.

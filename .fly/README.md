@@ -1,10 +1,9 @@
 # Fly.io operations
 
-Core ships [demo](../fly.toml.example), [staging](../fly.staging.toml.example)
-and [first boot](../fly.staging.bootstrap.toml.example) examples. Keep the
-working profiles in `../ocms-deploy-private` beside core or point
-`OCMS_FLY_CONFIG_DIR` at another private directory. Use the same filenames
-without `.example`. Keep credentials in Fly secrets.
+Copy [fly.toml.example](../fly.toml.example) to a private directory as
+`fly.toml`. The script looks in `../ocms-deploy-private` beside core by
+default. Set `OCMS_FLY_CONFIG_DIR` to use another directory. Keep
+credentials in Fly secrets.
 
 ## Public demo
 
@@ -38,14 +37,6 @@ When the client address check fails, the new release may already be live.
 Check the [proxy instructions](../docs/demo-deployment.md#verify-proxy-addresses)
 and fix the private file before retrying. Check the actual visitor path even
 when both Fly health checks pass.
-
-## MCP staging
-
-Use the [staging procedure](../docs/mcp-staging-fly.md). Its preparation
-helper validates both private profiles and creates one temporary workspace.
-The build context is its `source` directory. The private profile snapshots
-stay alongside it. Only the first boot uses the bootstrap profile, which
-has no public service. The demo script refuses staging profiles.
 
 ## Monitor the demo
 

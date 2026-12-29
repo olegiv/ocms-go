@@ -3,10 +3,7 @@
 R1.5 lets connected agents save drafts for review through the same atomic page
 writer as the editor and REST API. oCMS does no text generation. No MCP tool
 can publish, schedule, delete, change ownership or enable AI access to a page.
-R1.6 adds editorial review and secure previews. Claude web and ChatGPT web
-draft and review checks passed on `ff4de3b1368c`. Fragment/POST sharing passed on
-`31c55f8c9f67` (2026-11-02). The [R1.7 acceptance record](launch/r17-acceptance.md)
-lists subsequent Desktop and CLI authoring checks by build.
+R1.6 adds editorial review and secure previews.
 
 ## Enable and authorize
 
@@ -226,10 +223,7 @@ An editor can explicitly review an existing translated draft against the
 current source with **Mark translation reviewed**. That action creates a
 revision with a fresh source basis and the reviewer identity, preserving
 earlier history. It checks both displayed revisions and never changes text
-or publishes. The action was deployed and verified on `be0e9cc3`:
-RU 43/6 and DE 44/5 became Current against EN 27/7 without text changes.
-The owner later published that component; final revisions are 9/7/6,
-with both translations Current. Ordinary MCP updates continue to retain
+or publishes. Ordinary MCP updates continue to retain
 the recorded basis. See
 [editorial review](editorial-review.md#review-a-draft).
 
@@ -266,10 +260,4 @@ retain the 25-second cancellation bound; retry a timeout with the same UUID.
 Local tests cover SDK flows, lost responses, escaped large bodies, scope/
 ownership/lifecycle matrices, queued policy changes, CAS/translation races,
 rollback, quotas, translation fingerprints and provenance classes.
-The [desktop authoring acceptance record](desktop-authoring.md#acceptance-record-after-authorized-deployment)
-summarizes R1.6 sharing, anonymous pinned rendering, revocation, expiry and
-proxy-log checks on `31c55f8c9f67`.
-See the [R1.7 acceptance record](launch/r17-acceptance.md) for the native
-Desktop and CLI authoring checks and the
-[release decisions](launch/release-decisions.md) for release verification.
-Deployment and Git publication require separate approval.
+See the [client verification checklist](desktop-authoring.md#client-verification).

@@ -16,9 +16,8 @@ import (
 
 func TestClaudeDocsPointToCurrentWorkflowOwners(t *testing.T) {
 	guide := string(readWorkflowFile(t, filepath.Join("..", "..", "CLAUDE.md")))
-	if !strings.Contains(guide, "[R1.7 release acceptance](docs/launch/r17-acceptance.md)") ||
-		strings.Contains(guide, "is deployed to MCP staging at `") {
-		t.Error("link to the staging rollout record instead of pinning a build in CLAUDE.md")
+	if !strings.Contains(guide, "[connected apps](docs/connected-apps.md)") {
+		t.Error("link to the connected apps documentation in CLAUDE.md")
 	}
 	readme := string(readWorkflowFile(t, filepath.Join("..", "..", ".claude", "README.md")))
 	_, section, found := strings.Cut(readme, "### /commit-do\n")

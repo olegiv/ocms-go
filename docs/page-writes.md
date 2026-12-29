@@ -166,8 +166,7 @@ refuses duplicate languages without disclosing a conflicting sibling ID.
 
 Before applying the migration to any real site, take a consistent database
 backup and verify the upgrade on a disposable copy. Development verification
-uses disposable migrated databases; no production or staging database was
-migrated as part of this local R1.2 work.
+uses disposable migrated databases.
 
 ## Idempotency
 
@@ -262,9 +261,7 @@ domain-to-handler dependency probes also passed their failure/restoration checks
 The whole-checkout GolangCI run retains five pre-existing findings in account
 layout/MFA tests and the local weather module; no new finding is accepted.
 Govulncheck reports no reachable vulnerability, with one uncalled module
-advisory. This is local verification, not staging acceptance of AI authoring.
-See the [R1.7 acceptance record](launch/r17-acceptance.md) for later real-client checks.
-
+advisory. These results cover local verification only.
 
 Final local results on 2026-11-01: **59 test packages passed**, including
 7489 passing test/subtest results, with no failures. Focused race checks
@@ -281,8 +278,7 @@ Tested source SHA-256: `98a70310f78e07fe41dba453c5ff0b2f108c506880d7ff115f5aac63
 The matching manifest and machine-readable results are
 `output/r12-validation/source-manifest.json` and
 `output/r12-validation/verification.json`. These local artifacts are ignored by
-Git and contain no test bearer credentials. No staging deployment or new
-real-client authoring claim is included in this result.
+Git and contain no test bearer credentials.
 
 ## R1.5 trusted adapter extension
 

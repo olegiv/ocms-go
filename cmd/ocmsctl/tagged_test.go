@@ -132,7 +132,7 @@ func TestVerifyModulesFromStrippedLinuxBinary(t *testing.T) {
 // TestTaggedReleaseFollowsTheCheckout: from a site repository a tagged build
 // carries the site's committed modules and goes to that site's own track. From
 // a checkout of core it is the tag alone, for any sites on their own tracks:
-// core's own modules are no site's (the Leon rehearsal's first finding).
+// core's own modules are no site's.
 func TestTaggedReleaseFollowsTheCheckout(t *testing.T) {
 	coreTree := map[string]string{
 		"go.mod":                               "module github.com/olegiv/ocms-go\n\ngo 1.27.4\n",
@@ -170,8 +170,8 @@ func TestTaggedReleaseFollowsTheCheckout(t *testing.T) {
 		"site checkout without modules": {[]map[string]string{noModules}, []string{"a_com"},
 			[]string{"with this site's committed custom/modules", "_deploy-check scoped a_com"}, nil, nil},
 		"core checkout with a site's modules": {[]map[string]string{coreTree}, nil,
-			[]string{"with core's own modules and [weather] from tunisie", "_deploy-check shared --shared-sites"},
-			map[string][]map[string]string{"tunisie": {siteTree}}, []string{"--shared-sites", "--modules-from", "tunisie"}},
+			[]string{"with core's own modules and [weather] from example", "_deploy-check shared --shared-sites"},
+			map[string][]map[string]string{"example": {siteTree}}, []string{"--shared-sites", "--modules-from", "example"}},
 		"site checkout with another site's modules": {[]map[string]string{siteTree}, []string{"a_com"},
 			[]string{"--modules-from builds from a checkout of core"},
 			map[string][]map[string]string{"other": {noModules}}, []string{"--modules-from", "other"}},
@@ -256,9 +256,9 @@ func TestMigrateRunsOnTheServerItInstalls(t *testing.T) {
 		_, err := answerVersion(c)
 		return err
 	}
-	err := run(t.Context(), w.local, []string{"migrate", "root@server", "--ctl", binary, "--pin", "tunisie_ru", "--require-module", "tunisie_ru:weather", "--plan"}, nil)
+	err := run(t.Context(), w.local, []string{"migrate", "root@server", "--ctl", binary, "--pin", "site_a", "--require-module", "site_a:weather", "--plan"}, nil)
 	if rest := afterVersionQuery(t, calls); err != nil || len(rest) != 2 || !strings.Contains(rest[0], "mktemp ") ||
-		!strings.HasSuffix(rest[1], "/opt/bin/ocmsctl migrate --pin tunisie_ru --require-module tunisie_ru:weather --plan") {
+		!strings.HasSuffix(rest[1], "/opt/bin/ocmsctl migrate --pin site_a --require-module site_a:weather --plan") {
 		t.Fatalf("calls %q, error %v", calls, err)
 	}
 	if err := run(t.Context(), w.server, []string{"migrate", "--dry-run"}, nil); err == nil || !strings.Contains(err.Error(), "--plan") {
@@ -281,9 +281,9 @@ func TestLayoutRunsOnTheServerItInstalls(t *testing.T) {
 		_, err := answerVersion(c)
 		return err
 	}
-	err := run(t.Context(), w.local, []string{"layout", "root@server", "shared", "--ctl", binary, "--pin", "tunisie_ru", "--shared-from", "it_digest", "--restart", "--plan"}, nil)
+	err := run(t.Context(), w.local, []string{"layout", "root@server", "shared", "--ctl", binary, "--pin", "site_a", "--shared-from", "site_b", "--restart", "--plan"}, nil)
 	if rest := afterVersionQuery(t, calls); err != nil || len(rest) != 2 || !strings.Contains(rest[0], "mktemp ") ||
-		!strings.HasSuffix(rest[1], "/opt/bin/ocmsctl layout shared --pin tunisie_ru --shared-from it_digest --restart --plan") {
+		!strings.HasSuffix(rest[1], "/opt/bin/ocmsctl layout shared --pin site_a --shared-from site_b --restart --plan") {
 		t.Fatalf("calls %q, error %v", calls, err)
 	}
 	if err := run(t.Context(), w.server, []string{"layout", "shared", "--dry-run"}, nil); err == nil || !strings.Contains(err.Error(), "--plan") {
@@ -293,9 +293,9 @@ func TestLayoutRunsOnTheServerItInstalls(t *testing.T) {
 		t.Errorf("layout without a target: %v", err)
 	}
 	calls = nil
-	err = run(t.Context(), w.local, []string{"migrate", "root@server", "--ctl", binary, "--layout", "shared", "--shared-from", "tunisie_ru", "--require-module", "tunisie_ru:weather", "--restart"}, nil)
+	err = run(t.Context(), w.local, []string{"migrate", "root@server", "--ctl", binary, "--layout", "shared", "--shared-from", "site_a", "--require-module", "site_a:weather", "--restart"}, nil)
 	if rest := afterVersionQuery(t, calls); err != nil || len(rest) != 2 ||
-		!strings.HasSuffix(rest[1], "/opt/bin/ocmsctl migrate --layout shared --shared-from tunisie_ru --require-module tunisie_ru:weather --restart") {
+		!strings.HasSuffix(rest[1], "/opt/bin/ocmsctl migrate --layout shared --shared-from site_a --require-module site_a:weather --restart") {
 		t.Fatalf("migrate --layout: calls %q, error %v", calls, err)
 	}
 }

@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const usage = "usage: ocms-dev-auth import|status|code --profile mcp-staging|local --account EMAIL [--origin LOOPBACK_ORIGIN]"
+const usage = "usage: ocms-dev-auth import|status|code --profile PROFILE --account EMAIL [--origin LOOPBACK_ORIGIN]"
 
 func main() {
 	os.Exit(mainExit(run))
@@ -52,7 +52,7 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer) 
 	}
 	flags := flag.NewFlagSet("ocms-dev-auth", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // Never echo unknown flags or their values.
-	profile := flags.String("profile", "", "mcp-staging or local")
+	profile := flags.String("profile", "", "development profile (local for loopback)")
 	account := flags.String("account", "", "dedicated development account email")
 	origin := flags.String("origin", "", "local profile's loopback origin")
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 {

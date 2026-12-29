@@ -1661,7 +1661,7 @@ func (h *FrontendHandler) Robots(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	siteURL := h.getSiteURL(ctx, r)
 
-	// Check for robots_disallow_all config (for staging sites)
+	// Honor the site-wide crawler block.
 	disallowAll := false
 	var disallowStr string
 	if h.cacheManager != nil {

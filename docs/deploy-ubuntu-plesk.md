@@ -436,8 +436,8 @@ scripts set up, [`migrate`](#moving-from-the-shell-scripts) places every site
 on one or the other. Afterwards, move a single site with:
 
 ```bash
-/opt/ocms/bin/ocmsctl site launch tunisie_ru     # configured and running executable
-/opt/ocms/bin/ocmsctl site pin tunisie_ru --require-module weather   # own track
+/opt/ocms/bin/ocmsctl site launch site_a     # configured and running executable
+/opt/ocms/bin/ocmsctl site pin site_a --require-module weather   # own track
 /opt/ocms/bin/ocmsctl site share example_com     # back to the shared release
 ```
 
@@ -500,8 +500,8 @@ of these, and back:
 | Layout | Move there | Deploy |
 |---|---|---|
 | Every site on its own | `make server-layout HOST=root@server LAYOUT=separate` | each site from its repository: `make deploy RELEASE=vX.Y.Z` |
-| One site on its own, the others together | `make server-layout HOST=root@server LAYOUT=shared PIN=tunisie_ru` | tunisie_ru from its repository; the others from core: `make deploy HOST=root@server SITES=--shared-sites RELEASE=vX.Y.Z` |
-| All sites on one shared file | `make server-layout HOST=root@server LAYOUT=shared SHARED_FROM=tunisie_ru LAYOUT_OPTS=--restart` | from core: `make deploy HOST=root@server SITES=--shared-sites RELEASE=vX.Y.Z MODULES_FROM=../ocms-go.tunisie` |
+| One site on its own, the others together | `make server-layout HOST=root@server LAYOUT=shared PIN=site_a` | site_a from its repository; the others from core: `make deploy HOST=root@server SITES=--shared-sites RELEASE=vX.Y.Z` |
+| All sites on one shared file | `make server-layout HOST=root@server LAYOUT=shared SHARED_FROM=site_a LAYOUT_OPTS=--restart` | from core: `make deploy HOST=root@server SITES=--shared-sites RELEASE=vX.Y.Z MODULES_FROM=../ocms-go.site-a` |
 
 `LAYOUT=shared` puts every site on the shared file except those `PIN` names
 (`--pin`, repeatable). `SHARED_FROM=<site>` (`--shared-from`) makes that
@@ -559,7 +559,7 @@ read the plan, which warns of these restarts.
   even that rollback fails, before it switches.
 
 The shared file carries a module policy, `/opt/ocms/policy.json`: what each
-site on it requires (tunisie_ru: `weather`). A deploy, rollback or layout
+site on it requires (for example, `weather` for `site_a`). A deploy, rollback or layout
 change refuses a shared release without those modules, and a rollback without
 `--to` goes to the newest older release that carries them and holds other
 bytes (a release it cannot read stops it). Before a release becomes
@@ -615,7 +615,7 @@ the server verifies and keeps the binary first (as
 `/opt/ocms/releases/.staged-<sha256>`, which is not a release), then replaces
 the themes, then makes the binary a release and restarts the sites once: a
 binary that does not arrive intact leaves the themes alone too, and a deploy
-that stops after staging leaves nothing `rollback` would pick. The themes upload is
+that stops before activation leaves nothing `rollback` would pick. The themes upload is
 unpacked beside the old themes and swapped in, so a broken upload leaves the old
 set in place; themes you deleted locally disappear from the server. It refuses
 to run when the local themes directory holds no theme (a directory with
@@ -1047,7 +1047,7 @@ It installs this `ocmsctl` (replacing the old script of that name) and runs
    share it as `/opt/ocms/bin/ocms`; when several builds run, the one most
    sites run is shared, and a tie needs `--pin`. Every other site gets its own
    track, which requires the custom modules its build has beyond the shared
-   one (Tunisie: `weather`).
+   one (for example, `weather` for `site_a`).
 2. Gives those sites their own track (`site pin`), then makes the shared
    sites' executable a release and points `bin/ocms` at it. The plain file
    goes to `/opt/ocms/pre-migration/bin/`: it is no release, and no rollback
@@ -1074,10 +1074,10 @@ To end in a chosen [layout](#layouts), add `LAYOUT` (with `PIN` or
 
 ```bash
 make server-migrate HOST=root@server LAYOUT=separate
-make server-migrate HOST=root@server LAYOUT=shared PIN=tunisie_ru \
-  MIGRATE_OPTS="--require-module tunisie_ru:weather"
-make server-migrate HOST=root@server LAYOUT=shared SHARED_FROM=tunisie_ru \
-  MIGRATE_OPTS="--require-module tunisie_ru:weather --restart"
+make server-migrate HOST=root@server LAYOUT=shared PIN=site_a \
+  MIGRATE_OPTS="--require-module site_a:weather"
+make server-migrate HOST=root@server LAYOUT=shared SHARED_FROM=site_a \
+  MIGRATE_OPTS="--require-module site_a:weather --restart"
 ```
 
 The adoption still restarts nothing; then `migrate` moves the server to the
@@ -1110,7 +1110,7 @@ or its entry in the shared one. Without it, a site with its own track requires
 the modules its build has beyond the shared build's, or, when no site shares,
 beyond what every site's build has; a sharing site requires nothing. A pin an
 earlier run left halfway keeps its policy. The plan names the custom modules
-no policy will require (for example, pass `--require-module tunisie_ru:weather`).
+no policy will require (for example, pass `--require-module site_a:weather`).
 What a sharing site requires is recorded before `bin/ocms` switches. On the
 server itself:
 `ocmsctl migrate [--plan] [--layout separate|shared ...]`.

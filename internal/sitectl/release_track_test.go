@@ -160,7 +160,7 @@ func TestDeploymentLockAndIndependentStages(t *testing.T) {
 	if !errors.Is(err, ErrDeployBusy) {
 		t.Fatalf("competing deploy: %v", err)
 	}
-	legacyStage := filepath.Join(env.releasesDir(), ".staged-tunisie-weather.12345678")
+	legacyStage := filepath.Join(env.releasesDir(), ".staged-example-weather.12345678")
 	if err := os.MkdirAll(legacyStage, 0o755); err != nil {
 		t.Fatal(err)
 	}

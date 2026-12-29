@@ -10,7 +10,7 @@ import (
 // RobotsConfig holds configuration for robots.txt generation.
 type RobotsConfig struct {
 	SiteURL       string   // Base URL for sitemap reference
-	DisallowAll   bool     // Block all crawlers (for staging sites)
+	DisallowAll   bool     // Block all crawlers
 	ExtraRules    string   // Additional custom rules
 	DisallowPaths []string // Paths to disallow (e.g., /admin)
 	// ContentSignal carries the comma-separated value for a Content-Signal
@@ -39,7 +39,6 @@ func (b *RobotsBuilder) Build() string {
 	sb.WriteString("User-agent: *\n")
 
 	if b.config.DisallowAll {
-		// Block all crawlers (for staging/development)
 		sb.WriteString("Disallow: /\n")
 	} else {
 		// Default disallow paths

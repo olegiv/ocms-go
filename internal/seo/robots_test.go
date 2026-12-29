@@ -51,7 +51,7 @@ func TestRobotsBuilderBuildDefault(t *testing.T) {
 
 func TestRobotsBuilderBuildDisallowAll(t *testing.T) {
 	config := RobotsConfig{
-		SiteURL:     "https://staging.example.com",
+		SiteURL:     "https://private.example.com",
 		DisallowAll: true,
 	}
 	builder := NewRobotsBuilder(config)
@@ -259,8 +259,8 @@ func TestGenerateRobots(t *testing.T) {
 			wantExclude: []string{},
 		},
 		{
-			name:        "staging site",
-			siteURL:     "https://staging.example.com",
+			name:        "private site",
+			siteURL:     "https://private.example.com",
 			disallowAll: true,
 			extraRules:  "",
 			wantContain: []string{"User-agent: *", "Disallow: /"},

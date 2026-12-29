@@ -22,8 +22,8 @@ import (
 )
 
 // envForms are the lines both readers read alike, with the literal value
-// each sets. The application's parser is checked here; systemd's on the
-// staging VM (rehearsal log, "C2"), with the same lines.
+// each sets. These tests exercise the application parser. Use the same
+// lines when verifying compatibility with systemd.
 var envForms = map[string]struct{ line, value string }{
 	"plain":         {"APP_PLAIN=AZaz09_.,:/+=@%~?&*!^()[]{}|<>;-", "AZaz09_.,:/+=@%~?&*!^()[]{}|<>;-"},
 	"empty":         {"APP_EMPTY=", ""},

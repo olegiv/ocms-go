@@ -23,7 +23,7 @@ func TestLoginKeychainRoundTrip(t *testing.T) {
 		t.Skip("set OCMS_DEV_AUTH_KEYCHAIN_TEST=1 to check the macOS login Keychain")
 	}
 	account := "dev-auth-fixture-" + strconv.FormatInt(time.Now().UnixNano(), 10) + "@example.test"
-	target := authTarget{Origin: stagingOrigin, Account: account}
+	target := authTarget{Origin: fixtureOrigin, Account: account}
 	path, err := loginKeychain()
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func TestLoginKeychainRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	var output bytes.Buffer
-	if err := run(ctx, []string{"status", "--profile", "mcp-staging", "--account", account}, strings.NewReader(""), &output); err != nil {
+	if err := run(ctx, []string{"status", "--profile", "local", "--origin", fixtureOrigin, "--account", account}, strings.NewReader(""), &output); err != nil {
 		t.Fatal(err)
 	}
 	var status statusResult
@@ -50,14 +50,14 @@ func TestLoginKeychainRoundTrip(t *testing.T) {
 		t.Fatal("new fixture unexpectedly exists")
 	}
 	output.Reset()
-	if err := run(ctx, []string{"import", "--profile", "mcp-staging", "--account", account}, strings.NewReader(fixtureSeed), &output); err != nil {
+	if err := run(ctx, []string{"import", "--profile", "local", "--origin", fixtureOrigin, "--account", account}, strings.NewReader(fixtureSeed), &output); err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(output.Bytes(), []byte(fixtureSeed)) {
 		t.Fatal("import printed the seed")
 	}
 	output.Reset()
-	if err := run(ctx, []string{"code", "--profile", "mcp-staging", "--account", account}, strings.NewReader(""), &output); err != nil {
+	if err := run(ctx, []string{"code", "--profile", "local", "--origin", fixtureOrigin, "--account", account}, strings.NewReader(""), &output); err != nil {
 		t.Fatal(err)
 	}
 	var result codeResult

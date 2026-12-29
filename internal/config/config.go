@@ -118,8 +118,7 @@ type Config struct {
 	DoSeed bool `env:"OCMS_DO_SEED" envDefault:"false"` // Enable database seeding
 	// SeedAdminPassword replaces the documented default password of the
 	// admin OCMS_DO_SEED creates; RequireSeedAdminPassword refuses to seed
-	// without one, for a first boot reachable from other hosts (the Fly
-	// staging bootstrap).
+	// without one, for a first boot reachable from other hosts.
 	SeedAdminPassword        string `env:"OCMS_SEED_ADMIN_PASSWORD"`
 	RequireSeedAdminPassword bool   `env:"OCMS_REQUIRE_SEED_ADMIN_PASSWORD" envDefault:"false"`
 
@@ -148,10 +147,9 @@ func (c Config) IsDevelopment() bool {
 
 // IsProductionLike reports whether the production hardening applies: the
 // secure defaults, the startup refusals and the secret checks. It holds for
-// every environment except development, so staging, which serves the public
-// Internet too, cannot start with a weaker posture than production. An empty
-// Env only occurs in a Config built by hand (Load defaults it to
-// production) and is not production-like. Code outside this package asks
+// every environment except development. An empty Env occurs only in a
+// Config built by hand (Load defaults it to production) and is not
+// production-like. Code outside this package asks
 // this method instead of comparing Env (TestNothingComparesEnvOutsideConfig).
 func (c Config) IsProductionLike() bool {
 	return c.Env != "" && !c.IsDevelopment()
@@ -247,7 +245,7 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
-	// Production hardening, for staging too: prevent default seeding
+	// Production hardening: prevent default seeding
 	// (allowed when demo mode is explicitly enabled).
 	if cfg.IsProductionLike() && cfg.DoSeed && os.Getenv("OCMS_DEMO_MODE") != "true" {
 		return nil, fmt.Errorf("OCMS_DO_SEED must be false outside development")

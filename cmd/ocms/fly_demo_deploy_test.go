@@ -50,7 +50,7 @@ func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
 	}
 	// Simulate building an earlier revision with tracked Fly profiles.
 	// Only the private snapshot may reach Fly. Nothing live belongs in Docker.
-	for _, file := range []string{"fly.toml", "fly.staging.toml", "fly.staging.bootstrap.toml"} {
+	for _, file := range []string{"fly.toml", "fly.alt.toml", "fly.alt.region.toml"} {
 		write(file, "app = 'old-target'\n")
 	}
 	// The Fly CLI stub consumes JSON instead of parsing the private TOML.
@@ -75,9 +75,9 @@ func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	runGit("init", "-q", "--template=")
-	runGit("check-ignore", "fly.toml", "fly.staging.toml", "fly.staging.bootstrap.toml")
+	runGit("check-ignore", "fly.toml", "fly.alt.toml", "fly.alt.region.toml")
 	runGit("add", "--all")
-	runGit("add", "-f", "fly.toml", "fly.staging.toml", "fly.staging.bootstrap.toml")
+	runGit("add", "-f", "fly.toml", "fly.alt.toml", "fly.alt.region.toml")
 	commit := runGit("commit-tree", runGit("write-tree"), "-m", "Demo fixture")
 	write(".git/HEAD", commit+"\n")
 	short := runGit("rev-parse", "--short", commit)
@@ -100,7 +100,7 @@ func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
 		{name: "private profile missing", failure: "missing", want: 1},
 		{name: "renamed sample", failure: "sample", want: 1},
 		{name: "mismatched URL", failure: "url", want: 1},
-		{name: "staging cannot reset", failure: "staging", args: []string{"--reset"}, want: 1},
+		{name: "non-demo cannot reset", failure: "non-demo", args: []string{"--reset"}, want: 1},
 		{name: "invalid config", failure: "invalid", want: 1},
 		{name: "reset and logs", args: []string{"--reset", "--logs"}},
 		{name: "build failure", failure: "build", want: 23},
@@ -141,7 +141,7 @@ func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
 				config = strings.ReplaceAll(config, "fixture-demo", "example-ocms-demo")
 			case "url":
 				config = strings.Replace(config, "fixture-demo.fly.dev", "other.fly.dev", 1)
-			case "staging":
+			case "non-demo":
 				config = strings.ReplaceAll(config, "true", "false")
 			}
 			if tc.failure != "missing" {
@@ -155,7 +155,7 @@ set -e
 printf '%s\n' "$@" > "$FIXTURE/build-args"
 for context do :; done
 cd "$context"
-for f in fly.toml fly.staging.toml fly.staging.bootstrap.toml; do
+for f in fly.toml fly.alt.toml fly.alt.region.toml; do
     [ ! -e "$f" ] || exit 42
 done
 # Simulate the operator changing the external file during the build.
@@ -284,7 +284,7 @@ esac
 			messages := map[string][]string{
 				"missing":    {"Missing private demo profile"},
 				"sample":     {"Expected a private demo"},
-				"staging":    {"Expected a private demo"},
+				"non-demo":   {"Expected a private demo"},
 				"url":        {"Expected a private demo"},
 				"check":      {"No deployment requested"},
 				"dns":        {"resolves to 192.0.2.11"},
@@ -311,7 +311,7 @@ esac
 				}
 				return
 			}
-			beforeBuild := slices.Contains([]string{"check", "options", "missing", "sample", "staging", "url", "invalid", "archive", "dns", "dns6", "dnsfail", "dnsnone"}, tc.failure)
+			beforeBuild := slices.Contains([]string{"check", "options", "missing", "sample", "non-demo", "url", "invalid", "archive", "dns", "dns6", "dnsfail", "dnsnone"}, tc.failure)
 			if tc.failure == "build" || beforeBuild {
 				requireWorkflowFileAbsent(t, filepath.Join(fixture, "fly-calls"))
 			}

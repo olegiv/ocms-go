@@ -114,7 +114,7 @@ func TestRollbackOnlyToAnInstalledRelease(t *testing.T) {
 // A binary the shell scripts left at bin/app is no release: switching it
 // would change what sites that still launch it start, and a rollback could
 // return to an old build. Install and rollback refuse it before anything
-// changes; migrate replaces it (the Leon rehearsal's second finding).
+// changes; migrate replaces it.
 func TestSharedReleasesRefuseAPlainBinary(t *testing.T) {
 	env := newTestEnv(t)
 	site, _ := env.addSite(t, "a")

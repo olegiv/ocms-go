@@ -24,7 +24,9 @@ import (
 	"github.com/pquerna/otp/totp"
 )
 
-const stagingOrigin = "https://ocms-mcp-staging.fly.dev"
+// A private build may pin one development origin and profile at link time.
+// The standard build accepts only loopback origins.
+var pinnedProfile, pinnedOrigin string
 
 var (
 	errMissing = errors.New("no development authenticator enrolled for this origin and account")
@@ -48,13 +50,6 @@ func resolveTarget(profile, origin, account string) (authTarget, error) {
 	}
 	origin = strings.TrimSuffix(origin, "/")
 	switch profile {
-	case "mcp-staging":
-		if origin == "" {
-			origin = stagingOrigin
-		}
-		if origin != stagingOrigin {
-			return authTarget{}, errors.New("mcp-staging is bound to the canonical Fly staging origin")
-		}
 	case "local":
 		u, parseErr := url.Parse(origin)
 		if parseErr != nil || u == nil || u.User != nil || u.Opaque != "" || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
@@ -71,7 +66,13 @@ func resolveTarget(profile, origin, account string) (authTarget, error) {
 			}
 		}
 	default:
-		return authTarget{}, errors.New("only mcp-staging and local development profiles are supported")
+		if pinnedProfile == "" || profile != pinnedProfile || pinnedOrigin == "" {
+			return authTarget{}, errors.New("unsupported development profile")
+		}
+		if origin != "" && origin != pinnedOrigin {
+			return authTarget{}, errors.New("origin does not match the development profile")
+		}
+		origin = pinnedOrigin
 	}
 	return authTarget{Origin: origin, Account: account}, nil
 }

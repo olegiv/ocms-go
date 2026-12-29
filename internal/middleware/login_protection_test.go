@@ -549,7 +549,7 @@ func TestAnnotateTrustedProxy(t *testing.T) {
 		var got bool
 		inner := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			// Simulate RealIP middleware overwriting RemoteAddr.
-			r.RemoteAddr = "194.230.146.14:12345"
+			r.RemoteAddr = "203.0.113.25:12345"
 			got = WasFromTrustedProxy(r)
 		})
 		handler := AnnotateTrustedProxy(inner)

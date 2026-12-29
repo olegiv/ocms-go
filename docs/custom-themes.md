@@ -43,7 +43,7 @@ absolute paths, and traversal paths are rejected. File modes are normalized to
 The process needs write access to `OCMS_CUSTOM_DIR/themes`; the first import
 creates `OCMS_CUSTOM_DIR` and its `themes` directory when they do not exist
 yet, so it also needs write access to their parent in that case. Imports are
-validated in a private staging directory and installed by atomic rename. They
+validated in a private temporary directory and installed by atomic rename. They
 appear immediately, remain inactive, and survive restart. Existing directories
 and embedded theme names cannot be replaced through the UI.
 

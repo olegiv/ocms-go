@@ -352,9 +352,8 @@ shows how to verify them and set up a server.
 ## Upgrading sites with no `OCMS_ENV`
 
 Set `OCMS_ENV` explicitly before upgrading (I-10). Unset or empty selects
-production. Only `development`, `staging` and `production` are accepted.
-Other values fail startup. Use `development` for local-only sites. The
-checks below apply to staging and production.
+production. Unknown values fail startup. Use `development` for local-only
+sites. The checks below apply outside development.
 
 - **Page HTML:** The production startup audit rejects suspicious markup in
   any stored page, including drafts. Remove or replace flagged markup such
@@ -371,7 +370,7 @@ checks below apply to staging and production.
   keys are rejected at authentication. Every key also needs at least one
   per-key source CIDR. Check all active keys and the global API allowlist.
 - **Sign-in and MFA.** Existing sessions end on upgrade because session
-  tokens are now hashed in storage. Staging and production use a Secure
+  tokens are now hashed in storage. Outside development, oCMS uses a Secure
   `__Host-session` cookie and HSTS. Set up HTTPS before switching. By default,
   accounts must pass MFA at sign-in and enroll if needed.
 - **Outbound integrations:** Startup refuses non-HTTPS URLs for active
@@ -382,7 +381,7 @@ checks below apply to staging and production.
   Configure `OCMS_TRUSTED_PROXIES`, `OCMS_API_ALLOWED_CIDRS` and the allowlists
   required by enabled integrations such as webhooks, embeds and migration.
   Keep seeding disabled and rotate any default admin credentials.
-- **Custom themes (L-7):** Production and staging CSP omit `'unsafe-eval'`.
+- **Custom themes (L-7):** Outside development, CSP omits `'unsafe-eval'`.
   Use the shipped Alpine CSP build, convert unsupported expressions and
   update any integrity hash pinned to the previous Alpine asset. See
   [custom theme scripting](docs/custom-themes.md).
@@ -415,7 +414,7 @@ controls the issuer, not cleanup of previously stored evidence.
 | `OCMS_ENV_FILE` | Env file to read instead of `./.env` (site instance mode; `site.mk` sets it to the site's `.env`). The server and `ocms migrate` refuse to start if it is missing, unreadable or does not parse; a `./.env` that does not parse is refused too, a missing one ignored. Variables already in the environment win over the file | `./.env` | No |
 | `OCMS_SERVER_HOST` | Server host address | `localhost` | No |
 | `OCMS_SERVER_PORT` | Server port number | `8080` | No |
-| `OCMS_ENV` | Environment mode (`development`, `staging` or `production`). Unset or empty uses production. An unrecognized value fails startup. `staging` and `production` apply the secure defaults, startup refusals and secret checks | `production` | No |
+| `OCMS_ENV` | Use `development` for local runs. Unset or empty selects production. Unknown values fail startup. Secure defaults, startup checks and secret checks apply outside development | `production` | No |
 | `OCMS_LOG_LEVEL` | Log level (`debug`/`info`/`warn`/`error`) | `info` | No |
 | `OCMS_ERROR_LOG_PATH` | Path for a separate error log file (5xx/ERROR+ also go to stdout) | - | No |
 | `OCMS_EVENT_CLEANUP_ENABLED` | Register automatic and manual Event Log cleanup | `true` | No |
@@ -435,7 +434,7 @@ controls the issuer, not cleanup of previously stored evidence.
 | `OCMS_AI_DISABLED` | Disable draft authoring while retaining normal content reads | `false` | No |
 | `OCMS_DO_SEED` | Seed database with default admin and config | `false` | No |
 | `OCMS_SEED_ADMIN_PASSWORD` | Password for the admin `OCMS_DO_SEED` creates instead of the documented default (min 12 characters) | - | No |
-| `OCMS_REQUIRE_SEED_ADMIN_PASSWORD` | Refuse to seed without `OCMS_SEED_ADMIN_PASSWORD` (the Fly staging bootstrap sets it) | `false` | No |
+| `OCMS_REQUIRE_SEED_ADMIN_PASSWORD` | Refuse to seed without `OCMS_SEED_ADMIN_PASSWORD` | `false` | No |
 | `OCMS_CACHE_TTL` | TTL in seconds for the Redis (or fallback) cache, which the caches do not use yet; the in-memory caches have fixed TTLs | `3600` | No |
 | `OCMS_REDIS_URL` | Redis URL; the connection shows in the cache admin, but the caches stay in memory per process | - | No |
 | `OCMS_CACHE_PREFIX` | Redis key prefix | `ocms:` | No |
@@ -839,10 +838,6 @@ The global `OCMS_API_ALLOWED_CIDRS` allowlist and per-key source CIDRs
 apply to API keys. OAuth bearers use separate account and scope checks.
 R1.7 adds [connected-app management and bounded OAuth retention](docs/connected-apps.md),
 plus an [oCMS author workflow](docs/skills/ocms-author/SKILL.md).
-The [staging acceptance record](docs/launch/r17-acceptance.md) identifies the
-latest verified build and the builds used for native Desktop reconnect,
-translation review, demo publication and recording. See the
-[release decisions](docs/launch/release-decisions.md) for sign-off.
 See [docs/mcp-module.md](docs/mcp-module.md) for visibility rules, limits and logging.
 
 ## Theme Development

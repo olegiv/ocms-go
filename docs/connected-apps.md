@@ -1,39 +1,7 @@
 # Connected apps and OAuth retention
 
-The [latest verified MCP staging build](launch/r17-acceptance.md#staging-rollout-of-b58b7b51)
-is `b58b7b51` (2026-11-08). An earlier publication save on `6c611040`
-preserved the HTML and translation freshness.
-On `be0e9cc3`, dedicated Editor login and normal translation review
-passed at revisions EN 27/7, RU 43/6 and DE 44/5. The owner later approved
-and manually published them on 2026-11-05. Final revisions 9/7/6 are
-Published, with both translations Current; see the
-[publication record](launch/r17-acceptance.md#human-staging-publication-and-final-demo--2026-11-05)
-and earlier
-[rollout record](launch/r17-acceptance.md#staging-translation-review-verification-on-be0e9cc3--2026-11-04).
-Existing OAuth grants and owner connections were preserved. This focused
-rollout did not repeat provider reconnect or credential lifecycle checks.
-
-On `ba044434`, fresh Claude web and ChatGPT web own-grant
-revoke/refusal/password/shared-MFA/consent reconnect and draft readbacks
-passed with exactly `mcp:access mcp:drafts`.
-The temporary Claude access-only grant and all new test shares were revoked;
-the final two-scope connections remain active. See the
-[upgrade record](launch/r17-acceptance.md#staging-upgrade-to-ba044434--2026-11-04).
-The [current acceptance record](launch/r17-acceptance.md) also retains full
-EN/RU/DE draft flows and fresh web revocation/reconnect evidence on
-`39d82c94`. The `16ac7161` follow-up verified repaired inline alt text through
-Claude web, ChatGPT web and rendered previews of the resaved demo drafts.
-Earlier bounded Claude web and ChatGPT web checks passed on `df6e5d86`
-for these paths.
-Native Desktop authoring and Claude Code/Codex OAuth and bearer checks also
-passed on that build, with a Chrome workaround for Desktop reconnect.
-The [final ba044434 follow-up](launch/r17-acceptance.md#final-native-and-cli-verification--2026-11-04)
-passed native Desktop OAuth and both CLIs' OAuth/bearer modes. Native Connect
-completed the normal browser confirmation, password/shared MFA, consent and
-Desktop callback; the earlier workaround/pending label is superseded.
-Owner approval, staging publication and the final demo walkthrough are
-complete. The editor preservation rollout and launch draft are recorded
-in the [release decisions](launch/release-decisions.md).
+Review which apps can access your account, revoke access and check how
+long oCMS retains expired credentials and grant records.
 
 ## Account and administrator controls
 
@@ -123,39 +91,4 @@ pagination, metadata projections, strict form parsing, CSRF, repeat revocation,
 normal and revoked MCP access, preview invalidation, retention boundaries,
 bounded child draining, concurrent refresh, replay after cleanup, cancellation,
 statement/commit rollback and index down/up preservation. English/Russian
-browser checks in that local suite used synthetic accounts, not staging
-credentials.
-
-On Fly staging, the dedicated Editor's English/Russian account views, language
-return path, administrator denial, own-grant revocation/share invalidation and
-fresh Claude/ChatGPT reconnects passed. Both restored clients read existing
-drafts with exactly `mcp:access mcp:drafts`; owner connections were unchanged.
-Manual cleanup removed nine expired codes, its repeat removed none, and an
-automatic batch removed one more; 32 active-family token rows were unchanged.
-Live aged-family draining, refresh replay and administrative cross-account or
-API-key revocation were not exercised by those web checks; local coverage is
-listed above. Both test shares and the temporary base grant were revoked.
-
-The earlier `df6e5d86` native/CLI pass confirmed revoked MCP startup requests
-received 401 in both CLIs' OAuth and bearer modes. Fresh OAuth reconnects
-issued new grants and restored draft reads. Two dedicated 90-minute keys with exactly
-`mcp:access mcp:drafts` and the Mac's public IPv4 `/32` restriction were
-deactivated; independent probes also returned 401. Native Desktop's own-grant
-revocation rejected its read and invalidated its share. Chrome web settings
-and shared-chat consent restored the connection, including the draft-scope
-upgrade; fresh native reads passed. That run did not establish native-initiated
-reconnect. Owner grants, older drafts and site settings were preserved.
-
-The final `ba044434` pass confirmed native-initiated reconnect and both CLIs'
-OAuth revoke/refusal/reconnect with new grants and fresh draft readbacks.
-The temporary native access-only grant was revoked; final two-scope OAuth
-connections retain their normal 30-day refresh duration. Both new 90-minute,
-IPv4 `/32`-restricted bearer keys were deactivated, with direct and actual
-CLI startup HTTP 401 checks. Owner connections and original content were
-preserved. Full EN/RU/DE and publication/lifecycle coverage retain their
-earlier build-specific evidence. The `be0e9cc3` rollout completes staging
-content/translation review. The later manual publication and final demo
-walkthrough are complete. The editor preservation fix passed on
-`6c611040`, and the article was saved as an unscheduled draft. See the
-[client checklist](desktop-authoring.md),
-[OAuth contract](oauth.md) and [demo script](launch/demo-script.md).
+browser checks used synthetic accounts.
