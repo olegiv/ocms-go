@@ -619,6 +619,7 @@ func TestProductionHostAllowlistWarnings(t *testing.T) {
 
 func TestRequiredHostAllowlistsGateActiveFeatures(t *testing.T) {
 	db := newPolicyTestDB(t)
+	registry := module.NewRegistry(slog.Default())
 	cfg := &config.Config{
 		Env:                              "production",
 		RequireEmbedAllowedUpstreamHosts: true,
@@ -633,7 +634,7 @@ func TestRequiredHostAllowlistsGateActiveFeatures(t *testing.T) {
 	if err := runPreModulePostureAudits(t.Context(), cfg, db, false, nil, nil); err != nil {
 		t.Fatalf("inactive webhook: %v", err)
 	}
-	if err := runPostModulePostureAudits(t.Context(), cfg, db, nil, nil); err != nil {
+	if err := runPostModulePostureAudits(t.Context(), cfg, db, registry, nil); err != nil {
 		t.Fatalf("inactive provider: %v", err)
 	}
 	if _, err := db.Exec("UPDATE webhooks SET is_active = 1; UPDATE embed_settings SET is_enabled = 1"); err != nil {
@@ -642,7 +643,7 @@ func TestRequiredHostAllowlistsGateActiveFeatures(t *testing.T) {
 	if err := runPreModulePostureAudits(t.Context(), cfg, db, false, nil, nil); err == nil || !strings.Contains(err.Error(), "OCMS_WEBHOOK_ALLOWED_HOSTS") {
 		t.Errorf("expected startup to reject active webhook without allowlist, got %v", err)
 	}
-	if err := runPostModulePostureAudits(t.Context(), cfg, db, nil, nil); err == nil || !strings.Contains(err.Error(), "OCMS_EMBED_ALLOWED_UPSTREAM_HOSTS") {
+	if err := runPostModulePostureAudits(t.Context(), cfg, db, registry, nil); err == nil || !strings.Contains(err.Error(), "OCMS_EMBED_ALLOWED_UPSTREAM_HOSTS") {
 		t.Errorf("expected startup to reject active provider without allowlist, got %v", err)
 	}
 }

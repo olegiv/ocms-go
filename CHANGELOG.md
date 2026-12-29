@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-29 - Reliable analytics and improved diagnostics
+
+### Upgrade notes
+
+- Upgrading from v0.39.0 requires no new database migrations or environment
+  variables.
+- If you parse access logs, use `request_id` to match a public form submission
+  to its outcome. Honeypot rejections now use the same format as other
+  rejections, with `reason=honeypot`.
+
+### Fixed
+
+- **Analytics under load.** Daily aggregation, startup catch-up and manual
+  backfills use the existing path index to calculate bounce counts. This
+  shortens the time SQLite holds the write lock when its statistics are
+  stale. [#273](https://github.com/olegiv/ocms-go/issues/273)
+- **Page views during writes.** Analytics retries a page view when SQLite
+  reports a temporary lock, preserving the original timestamp and visitor
+  identity. Attempts share a six-second limit. Sustained contention can
+  still cause dropped views. [#274](https://github.com/olegiv/ocms-go/issues/274)
+- **Scheduled publishing.** The scheduler skips the cleanup write when
+  no expired page write responses need to be cleared.
+- **Page requests.** Canceled lookups no longer generate spurious server
+  errors. A failed language lookup returns a server error instead of
+  reporting the page as missing.
+- **Embed startup.** Production HTTPS checks retry temporary DNS failures
+  after four seconds and then eight seconds. Invalid endpoints and missing
+  hostnames still stop startup. [#282](https://github.com/olegiv/ocms-go/pull/282)
+- **Configuration warnings.** Anonymous public API reads skip API key
+  network checks. Startup no longer warns about empty mandatory host
+  lists when the corresponding embed or webhook feature is inactive.
+  [#278](https://github.com/olegiv/ocms-go/pull/278),
+  [#279](https://github.com/olegiv/ocms-go/pull/279)
+
+### Added
+
+- **Public form diagnostics.** Operators can distinguish saved submissions,
+  validation failures and storage errors even when each returns HTTP 200.
+  The outcome log includes the request ID and omits submitted values.
+  [#277](https://github.com/olegiv/ocms-go/pull/277)
+- **Content Security Policy reports.** Violation logs retain the directive
+  name and record whether its source list contained a nonce in
+  `directive_had_nonce`. They omit the source list and nonce value.
+  [#278](https://github.com/olegiv/ocms-go/pull/278),
+  [#280](https://github.com/olegiv/ocms-go/pull/280)
+
+### Documentation
+
+- Corrected the Fly.io demo database commands and the Rattle wiki link.
+
 ## [0.39.0] - 2026-12-21 - Reliable translations and SQLite snapshot diagnostics
 
 ### Upgrade notes
@@ -2636,7 +2686,8 @@ structural dependency.
 - **Import/Export**: JSON/ZIP with conflict resolution
 - **Caching**: In-memory + Redis support
 
-[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.39.0...HEAD
+[Unreleased]: https://github.com/olegiv/ocms-go/compare/v0.40.0...HEAD
+[0.40.0]: https://github.com/olegiv/ocms-go/compare/v0.39.0...v0.40.0
 [0.39.0]: https://github.com/olegiv/ocms-go/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/olegiv/ocms-go/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/olegiv/ocms-go/compare/v0.36.0...v0.37.0
