@@ -306,6 +306,49 @@ func TestTimeoutLogsOnlyOwnDeadline(t *testing.T) {
 	}
 }
 
+func TestTimeoutAccessLog(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"disconnected", 0},
+		{"success", http.StatusOK},
+		{"server error", http.StatusInternalServerError},
+		{"unavailable", http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var access strings.Builder
+			logger := chimw.RequestLogger(&chimw.DefaultLogFormatter{Logger: log.New(&access, "", 0), NoColor: true})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			h := Timeout(time.Minute)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.status == 0 {
+					cancel()
+					return
+				}
+				w.WriteHeader(tc.status)
+			}))
+			h = RedactedRequestLogger(logger)(chimw.Recoverer(chimw.Compress(5)(h)))
+			r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/image.png", nil)
+			r.Header.Set("Accept-Encoding", "gzip")
+			w := httptest.NewRecorder()
+			w.Code = 0
+			recovered := serveRecovering(h, w, r)
+			if tc.status == 0 {
+				abort, _ := recovered.(error)
+				if !errors.Is(abort, http.ErrAbortHandler) || !strings.Contains(access.String(), " - 000 0B ") {
+					t.Errorf("disconnect: panic=%v log=%s", recovered, access.String())
+				}
+			} else if recovered != nil || !strings.Contains(access.String(), " - "+strconv.Itoa(tc.status)+" ") {
+				t.Errorf("panic=%v log=%s", recovered, access.String())
+			}
+			if w.Code != tc.status {
+				t.Fatalf("status=%d, want %d", w.Code, tc.status)
+			}
+		})
+	}
+}
+
 func TestTimeoutWriterWriteHeader(t *testing.T) {
 	tw, rr := newTestTimeoutWriter()
 
