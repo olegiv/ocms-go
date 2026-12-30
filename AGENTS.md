@@ -1,24 +1,34 @@
 # Repository Guidelines
 
+## Task execution and approvals
+
+- Consolidate related implementation, fixes, tests, documentation and
+  verification. Identify all required approvals upfront. Ask for any missing
+  decisions and permissions in one message, naming each action, target and
+  condition. Skip the request if the user already authorized everything.
+- Complete the approved work end to end, including required CI and final
+  verification. Do not ask again between steps. Only raise new decisions,
+  changes that exceed the approved scope or blockers requiring user input.
+
 ## Git Safety (Hard Rule)
 
-Never run any git-history or remote mutation — `commit`, `tag`, `push`,
-`reset`, `rebase`, `revert`, `merge`, `cherry-pick`, `am`, force-push, or
-`remote add/set-url/remove` and branch/tag deletion — without a separate,
-explicit "yes" from the human in the current conversation for that exact
-action. Approving a larger task (for example "cut the release") is not that
-"yes".
+Require explicit user authorization in the current conversation for each
+Git history or remote mutation, including `commit`, `tag`, `push`, `reset`,
+`rebase`, `revert`, `merge`, `cherry-pick`, `am`, force-push,
+`remote add/set-url/remove` and branch or tag deletion.
 
-- Local edits stay uncommitted working-tree changes until the human asks to
-  commit them.
-- When the human explicitly asks to commit ("commit these changes"), that
-  request approves the commit — and only that commit. Use `--no-verify` only
-  for a commit the human explicitly requested, because the repo pre-commit hook
-  blocks non-interactive commits.
-- Never push, tag, or otherwise touch the remote without a separate explicit
-  go-ahead for that exact push/tag.
-- A `PreToolUse` hook enforces this mechanically in new sessions; this section
-  is the instruction-level statement of the same rule.
+One reply can approve all listed actions or a subset. For example, “commit
+these changes, push to origin/master and deploy to the specified target
+after CI passes” authorizes all three steps in order. Wait for CI to pass
+before deploying. A general goal such as “cut a release” does not authorize
+unspecified actions.
+
+- Leave local edits uncommitted unless the user authorizes a commit.
+  Commit approval alone does not authorize a push, tag or deployment.
+  Use `--no-verify` only for an explicitly requested commit because the
+  repository pre-commit hook blocks non-interactive commits.
+- Preserve the `PreToolUse` Git guard. A required tool prompt is separate
+  from conversational approval. Do not duplicate it in chat.
 - Per-machine setup: run `make install-git-guard` and install the
   `dsh-git-guard` bundle (Web GUI Plugins page, or via an agent) — see
   `docs/dsh-onboarding.md`.
