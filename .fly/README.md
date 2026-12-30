@@ -5,6 +5,28 @@ Copy [fly.toml.example](../fly.toml.example) to a private directory as
 default. Set `OCMS_FLY_CONFIG_DIR` to use another directory. Keep
 credentials in Fly secrets.
 
+## Public repository checks
+
+Keep instance profiles, deployment scripts and operational records in a
+private repository. Use placeholders in public examples. Before committing,
+initialize the pinned wiki with `git submodule update --init wiki` and
+run `go run ./scripts/check-privacy -staged` from the core root. A missing
+wiki or unavailable pin stops the check. Supply `-wiki PATH` to use a
+different local copy or bare repository.
+
+The repository pre-commit hook checks the index. Commit preparation also
+checks the exact candidate snapshot before building or drafting. Pre-push
+checks outgoing revisions. A new branch needs a local tracking reference
+for that remote's master or default branch. Preserve any existing review
+hooks when enabling these hooks. CI checks the full tree, incoming commits
+and pinned wiki revisions after Git receives the push. Independent wiki
+edits enter this check when core references them.
+
+The check covers text including UTF-16, deployment profiles, hosts, IPs
+and common credential assignments. Keep the address table limited to
+reviewed example and policy literals in the named files. Binary assets
+are outside the check. Review the diff before pushing.
+
 ## Public demo
 
 Follow the [setup and migration guide](../docs/demo-deployment.md#flyio-deployment)
