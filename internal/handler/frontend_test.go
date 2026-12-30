@@ -950,7 +950,7 @@ func TestFrontendInternalErrorNoStore(t *testing.T) {
 	// A lookup failure can bypass renderTheme entirely.
 	w := httptest.NewRecorder()
 	w.Header().Set("Cache-Control", "public, max-age=60")
-	new(FrontendHandler).renderInternalError(w)
+	new(FrontendHandler).renderInternalError(t.Context(), w)
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", w.Code)
 	}

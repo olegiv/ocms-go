@@ -663,6 +663,9 @@ func (h *FrontendHandler) markdownLabels(r *http.Request) mdneg.Labels {
 // Home handles the homepage.
 func (h *FrontendHandler) Home(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if ctx.Err() != nil {
+		return
+	}
 	asOf := time.Now()
 
 	// Get current language for filtering
@@ -687,8 +690,10 @@ func (h *FrontendHandler) Home(w http.ResponseWriter, r *http.Request) {
 	// The home list, Markdown and sidebar share the same eligible posts.
 	recentPages, err := h.queries.ListRecentBlogPosts(ctx, languageCode, asOf, defaultPerPage)
 	if err != nil {
-		h.logger.Error("failed to get recent pages", "error", err)
-		h.renderInternalError(w)
+		h.renderLookupError(ctx, w, "failed to get recent pages", err)
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 
@@ -726,9 +731,7 @@ func (h *FrontendHandler) Home(w http.ResponseWriter, r *http.Request) {
 		taxonomyPrefixes := map[string]string{languageCode: base.LangPrefix}
 		// Get categories with usage counts filtered by language
 		categoriesWithCount, err := h.queries.GetCategoryUsageCountsByLanguage(ctx, languageCode)
-		if err != nil {
-			h.logger.Error("failed to get categories", "error", err)
-		}
+		h.logLookupError(ctx, "failed to get categories", err)
 		categoryViews = make([]CategoryView, 0, len(categoriesWithCount))
 		for _, c := range categoriesWithCount {
 			entityURL, ok := canonicalTaxonomyEntityURL(taxonomyPrefixes, c.LanguageCode, redirectCategory, c.Slug)
@@ -752,9 +755,7 @@ func (h *FrontendHandler) Home(w http.ResponseWriter, r *http.Request) {
 			Limit:          20,
 			Offset:         0,
 		})
-		if err != nil {
-			h.logger.Error("failed to get tags", "error", err)
-		}
+		h.logLookupError(ctx, "failed to get tags", err)
 		tagViews = make([]TagView, 0, len(tagsWithCount))
 		for _, t := range tagsWithCount {
 			entityURL, ok := canonicalTaxonomyEntityURL(taxonomyPrefixes, t.LanguageCode, redirectTag, t.Slug)
@@ -772,9 +773,7 @@ func (h *FrontendHandler) Home(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// Fallback to all languages
 		categoriesWithCount, err := h.queries.GetCategoryUsageCounts(ctx)
-		if err != nil {
-			h.logger.Error("failed to get categories", "error", err)
-		}
+		h.logLookupError(ctx, "failed to get categories", err)
 		categoryViews = make([]CategoryView, 0, len(categoriesWithCount))
 		for _, c := range categoriesWithCount {
 			categoryViews = append(categoryViews, CategoryView{
@@ -791,9 +790,7 @@ func (h *FrontendHandler) Home(w http.ResponseWriter, r *http.Request) {
 			Limit:  20,
 			Offset: 0,
 		})
-		if err != nil {
-			h.logger.Error("failed to get tags", "error", err)
-		}
+		h.logLookupError(ctx, "failed to get tags", err)
 		tagViews = make([]TagView, 0, len(tagsWithCount))
 		for _, t := range tagsWithCount {
 			tagViews = append(tagViews, TagView{
@@ -888,13 +885,16 @@ func (h *FrontendHandler) publishedPageForRoute(
 	return contentpath.PublishedPage(ctx, h.queries, slug, languageCode)
 }
 
-func (h *FrontendHandler) pageLookupError(ctx context.Context, w http.ResponseWriter, slug, message string, err error) {
-	// The timeout middleware owns the response after cancellation.
-	if errors.Is(err, ctx.Err()) {
-		return
+// Keep unrelated database errors visible even if the client has gone.
+func (h *FrontendHandler) logLookupError(ctx context.Context, message string, err error, fields ...any) {
+	if err != nil && !errors.Is(err, ctx.Err()) {
+		h.logger.Error(message, append(fields, "error", err)...)
 	}
-	h.logger.Error(message, "slug", util.BoundedLogField(slug), "error", err)
-	h.renderInternalError(w)
+}
+
+func (h *FrontendHandler) renderLookupError(ctx context.Context, w http.ResponseWriter, message string, err error, fields ...any) {
+	h.logLookupError(ctx, message, err, fields...)
+	h.renderInternalError(ctx, w)
 }
 
 func (h *FrontendHandler) Page(w http.ResponseWriter, r *http.Request) {
@@ -920,7 +920,7 @@ func (h *FrontendHandler) Page(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			h.pageLookupError(ctx, w, slug, "failed to resolve default page language", err)
+			h.renderLookupError(ctx, w, "failed to resolve default page language", err, "slug", util.BoundedLogField(slug))
 			return
 		}
 		routeLanguageCode = defaultLang.Code
@@ -954,13 +954,13 @@ func (h *FrontendHandler) Page(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			h.pageLookupError(ctx, w, slug, "failed to get page", err)
+			h.renderLookupError(ctx, w, "failed to get page", err, "slug", util.BoundedLogField(slug))
 			return
 		}
 	}
 	canonicalLanguagePrefix, ok, err := contentpath.PageLanguagePrefix(ctx, h.queries, page)
 	if err != nil {
-		h.pageLookupError(ctx, w, slug, "failed to resolve canonical page language", err)
+		h.renderLookupError(ctx, w, "failed to resolve canonical page language", err, "slug", util.BoundedLogField(slug))
 		return
 	}
 	if !ok {
@@ -1007,7 +1007,7 @@ func (h *FrontendHandler) Page(w http.ResponseWriter, r *http.Request) {
 		// Set language cookie to remember the preference
 		middleware.SetLanguageCookie(w, pageLang.Code)
 	} else if !errors.Is(err, sql.ErrNoRows) {
-		h.pageLookupError(ctx, w, slug, "failed to get page language", err)
+		h.renderLookupError(ctx, w, "failed to get page language", err, "slug", util.BoundedLogField(slug))
 		return
 	} else {
 		h.renderNotFound(w, r)
@@ -1216,8 +1216,7 @@ func (h *FrontendHandler) Category(w http.ResponseWriter, r *http.Request) {
 	// language, while an unprefixed URL always belongs to the default language.
 	routeLanguage, validLanguage, err := h.taxonomyRouteLanguage(ctx, r)
 	if err != nil {
-		h.logger.Error("failed to resolve category route language", "slug", util.BoundedLogField(slug), "error", err)
-		h.renderInternalError(w)
+		h.renderLookupError(ctx, w, "failed to resolve category route language", err, "slug", util.BoundedLogField(slug))
 		return
 	}
 	if !validLanguage {
@@ -1233,8 +1232,7 @@ func (h *FrontendHandler) Category(w http.ResponseWriter, r *http.Request) {
 			h.renderNotFound(w, r)
 			return
 		}
-		h.logger.Error("failed to get category", "slug", util.BoundedLogField(slug), "error", err)
-		h.renderInternalError(w)
+		h.renderLookupError(ctx, w, "failed to get category", err, "slug", util.BoundedLogField(slug))
 		return
 	}
 	r = requestWithFrontendLanguage(r, routeLanguage)
@@ -1254,8 +1252,7 @@ func (h *FrontendHandler) Category(w http.ResponseWriter, r *http.Request) {
 	// Fetch pages for this category (with optional language filter)
 	pages, total, err := h.fetchPagesForEntity(ctx, category.ID, languageCode, limit, int64(offset), false)
 	if err != nil {
-		h.logger.Error("failed to get pages for category", "category", util.BoundedLogField(slug), "error", err)
-		h.renderInternalError(w)
+		h.renderLookupError(ctx, w, "failed to get pages for category", err, "category", util.BoundedLogField(slug))
 		return
 	}
 
@@ -1308,8 +1305,7 @@ func (h *FrontendHandler) Tag(w http.ResponseWriter, r *http.Request) {
 	// language, while an unprefixed URL always belongs to the default language.
 	routeLanguage, validLanguage, err := h.taxonomyRouteLanguage(ctx, r)
 	if err != nil {
-		h.logger.Error("failed to resolve tag route language", "slug", util.BoundedLogField(slug), "error", err)
-		h.renderInternalError(w)
+		h.renderLookupError(ctx, w, "failed to resolve tag route language", err, "slug", util.BoundedLogField(slug))
 		return
 	}
 	if !validLanguage {
@@ -1324,8 +1320,7 @@ func (h *FrontendHandler) Tag(w http.ResponseWriter, r *http.Request) {
 			h.renderNotFound(w, r)
 			return
 		}
-		h.logger.Error("failed to get tag", "slug", util.BoundedLogField(slug), "error", err)
-		h.renderInternalError(w)
+		h.renderLookupError(ctx, w, "failed to get tag", err, "slug", util.BoundedLogField(slug))
 		return
 	}
 	r = requestWithFrontendLanguage(r, routeLanguage)
@@ -1345,8 +1340,7 @@ func (h *FrontendHandler) Tag(w http.ResponseWriter, r *http.Request) {
 	// Fetch pages for this tag (with optional language filter)
 	pages, total, err := h.fetchPagesForEntity(ctx, tag.ID, languageCode, limit, int64(offset), true)
 	if err != nil {
-		h.logger.Error("failed to get pages for tag", "tag", util.BoundedLogField(slug), "error", err)
-		h.renderInternalError(w)
+		h.renderLookupError(ctx, w, "failed to get pages for tag", err, "tag", util.BoundedLogField(slug))
 		return
 	}
 
@@ -1392,6 +1386,9 @@ func (h *FrontendHandler) Tag(w http.ResponseWriter, r *http.Request) {
 // Blog handles the blog listing page displaying all published posts.
 func (h *FrontendHandler) Blog(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if ctx.Err() != nil {
+		return
+	}
 
 	// Get current language for filtering
 	var languageCode string
@@ -1407,8 +1404,7 @@ func (h *FrontendHandler) Blog(w http.ResponseWriter, r *http.Request) {
 	base := h.getBaseTemplateData(r, "", "")
 	listing, err := store.ReadBlogPage(ctx, h.db, languageCode, asOf, int64(page), defaultPerPage)
 	if err != nil {
-		h.logger.Error("failed to read blog listing", "error", err)
-		h.renderInternalError(w)
+		h.renderLookupError(ctx, w, "failed to read blog listing", err)
 		return
 	}
 	pageViews := h.postViews(ctx, listing.Posts, base.LangCode, base.LangPrefix)
@@ -1435,6 +1431,9 @@ func (h *FrontendHandler) Blog(w http.ResponseWriter, r *http.Request) {
 // Search handles search results display using FTS5 full-text search.
 func (h *FrontendHandler) Search(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if ctx.Err() != nil {
+		return
+	}
 	query := r.URL.Query().Get("q")
 
 	// Get current language for filtering
@@ -1452,6 +1451,9 @@ func (h *FrontendHandler) Search(w http.ResponseWriter, r *http.Request) {
 
 	// Fetch sidebar data (categories, tags, recent pages) filtered by language
 	sidebarCategories, sidebarTags, sidebarRecent := h.getSidebarData(ctx, languageCode, base.LangPrefix)
+	if ctx.Err() != nil {
+		return
+	}
 
 	// If no query, show empty search page
 	if query == "" {
@@ -1480,8 +1482,7 @@ func (h *FrontendHandler) Search(w http.ResponseWriter, r *http.Request) {
 		LanguageCode: languageCode,
 	})
 	if err != nil {
-		h.logger.Error("failed to search pages", "query", util.BoundedLogField(query), "error", err)
-		h.renderInternalError(w)
+		h.renderLookupError(ctx, w, "failed to search pages", err, "query", util.BoundedLogField(query))
 		return
 	}
 
@@ -2084,10 +2085,11 @@ func (h *FrontendHandler) generateExcerpt(htmlContent string, maxLen int) string
 func (h *FrontendHandler) getSidebarData(ctx context.Context, languageCode, langPrefix string) ([]CategoryView, []TagView, []PageView) {
 	asOf := time.Now()
 	categories, tags := h.getSidebarTaxonomies(ctx, languageCode, langPrefix)
-	recent, err := h.queries.ListRecentBlogPosts(ctx, languageCode, asOf, store.RecentPostsLimit)
-	if err != nil {
-		h.logger.Error("failed to get sidebar recent posts", "error", err)
+	if ctx.Err() != nil {
+		return nil, nil, nil
 	}
+	recent, err := h.queries.ListRecentBlogPosts(ctx, languageCode, asOf, store.RecentPostsLimit)
+	h.logLookupError(ctx, "failed to get sidebar recent posts", err)
 	return categories, tags, h.postViews(ctx, recent, languageCode, langPrefix)
 }
 
@@ -2108,9 +2110,7 @@ func (h *FrontendHandler) getSidebarTaxonomies(ctx context.Context, languageCode
 		taxonomyPrefixes := map[string]string{languageCode: langPrefix}
 		// Get categories with usage counts filtered by language
 		categoriesWithCount, err := h.queries.GetCategoryUsageCountsByLanguage(ctx, languageCode)
-		if err != nil {
-			h.logger.Error("failed to get sidebar categories", "error", err)
-		}
+		h.logLookupError(ctx, "failed to get sidebar categories", err)
 		categoryViews = make([]CategoryView, 0, len(categoriesWithCount))
 		for _, c := range categoriesWithCount {
 			entityURL, ok := canonicalTaxonomyEntityURL(taxonomyPrefixes, c.LanguageCode, redirectCategory, c.Slug)
@@ -2134,9 +2134,7 @@ func (h *FrontendHandler) getSidebarTaxonomies(ctx context.Context, languageCode
 			Limit:          20,
 			Offset:         0,
 		})
-		if err != nil {
-			h.logger.Error("failed to get sidebar tags", "error", err)
-		}
+		h.logLookupError(ctx, "failed to get sidebar tags", err)
 		tagViews = make([]TagView, 0, len(tagsWithCount))
 		for _, t := range tagsWithCount {
 			entityURL, ok := canonicalTaxonomyEntityURL(taxonomyPrefixes, t.LanguageCode, redirectTag, t.Slug)
@@ -2154,9 +2152,7 @@ func (h *FrontendHandler) getSidebarTaxonomies(ctx context.Context, languageCode
 	} else {
 		// Fallback to all languages (for single-language sites)
 		categoriesWithCount, err := h.queries.GetCategoryUsageCounts(ctx)
-		if err != nil {
-			h.logger.Error("failed to get sidebar categories", "error", err)
-		}
+		h.logLookupError(ctx, "failed to get sidebar categories", err)
 		categoryViews = make([]CategoryView, 0, len(categoriesWithCount))
 		for _, c := range categoriesWithCount {
 			categoryViews = append(categoryViews, CategoryView{
@@ -2173,9 +2169,7 @@ func (h *FrontendHandler) getSidebarTaxonomies(ctx context.Context, languageCode
 			Limit:  20,
 			Offset: 0,
 		})
-		if err != nil {
-			h.logger.Error("failed to get sidebar tags", "error", err)
-		}
+		h.logLookupError(ctx, "failed to get sidebar tags", err)
 		tagViews = make([]TagView, 0, len(tagsWithCount))
 		for _, t := range tagsWithCount {
 			tagViews = append(tagViews, TagView{
@@ -2828,19 +2822,18 @@ func (h *FrontendHandler) getConfiguredSiteURL(ctx context.Context) string {
 	return ""
 }
 
-// optionalConfigValue returns a config value that may be unset. A missing row
-// reads as "", and so does any other lookup failure, which is also logged.
+// optionalConfigValue logs lookup failures except missing rows and request cancellation.
 func (h *FrontendHandler) optionalConfigValue(ctx context.Context, key string) string {
 	if h.cacheManager != nil {
 		value, err := h.cacheManager.GetConfig(ctx, key)
-		if err != nil {
+		if err != nil && !errors.Is(err, ctx.Err()) {
 			slog.Error("failed to load config value", "key", key, "error", err)
 		}
 		return value
 	}
 	cfg, err := h.queries.GetConfigByKey(ctx, key)
 	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
+		if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, ctx.Err()) {
 			slog.Error("failed to load config value", "key", key, "error", err)
 		}
 		return ""
@@ -3058,6 +3051,10 @@ func setFrontendHTMLHeaders(h http.Header) {
 // response-specific stylesheet origins are known. Keep streaming templ
 // responses when the module is off.
 func (h *FrontendHandler) renderTheme(w http.ResponseWriter, r *http.Request, active *theme.Theme, name string, data themedData, comp templ.Component) {
+	ctx := r.Context()
+	if ctx.Err() != nil {
+		return
+	}
 	setFrontendHTMLHeaders(w.Header())
 	nonce := middleware.GetCSPNonce(r)
 	enabled := data.snippetSwitch()
@@ -3073,7 +3070,7 @@ func (h *FrontendHandler) renderTheme(w http.ResponseWriter, r *http.Request, ac
 		if stream {
 			dst = w
 		}
-		err = comp.Render(templ.WithNonce(r.Context(), nonce), dst)
+		err = comp.Render(templ.WithNonce(ctx, nonce), dst)
 		if err == nil && stream {
 			return
 		}
@@ -3081,17 +3078,26 @@ func (h *FrontendHandler) renderTheme(w http.ResponseWriter, r *http.Request, ac
 		err = fmt.Errorf("no templ component for %s", name)
 	}
 	if err != nil {
+		if canceledRender(ctx, err) {
+			return
+		}
 		slog.Error("theme render failed", "template", name, "error", err)
+		if ctx.Err() != nil {
+			return
+		}
 		if !notFound {
-			h.renderInternalError(w)
+			h.renderInternalError(ctx, w)
 			return
 		}
 		const fallback = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Page Not Found</title></head>
 <body><h1>Page Not Found</h1></body></html>`
 		w.WriteHeader(http.StatusNotFound)
-		if _, writeErr := io.WriteString(w, fallback); writeErr != nil {
+		if _, writeErr := io.WriteString(w, fallback); writeErr != nil && !canceledRender(ctx, writeErr) {
 			slog.Error("failed to write fallback 404 page", "error", writeErr)
 		}
+		return
+	}
+	if ctx.Err() != nil {
 		return
 	}
 	doc := buf.Bytes()
@@ -3102,6 +3108,9 @@ func (h *FrontendHandler) renderTheme(w http.ResponseWriter, r *http.Request, ac
 		}
 		body, origins, loadErr := snippets.InjectPublic(r.Context(), h.db, doc, pageID, nonce)
 		if loadErr != nil {
+			if errors.Is(loadErr, ctx.Err()) {
+				return
+			}
 			// A read failure must not queue another write to the same database.
 			slog.ErrorContext(service.WithoutEventLog(r.Context()), "loading public snippets", "error", loadErr, "page_id", pageID)
 		} else {
@@ -3326,13 +3335,23 @@ func writePermanentPageRedirect(w http.ResponseWriter, languageCode, slug string
 	return true
 }
 
+// The timeout writer rejects late writes even for a client disconnect.
+func canceledRender(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && (errors.Is(err, ctx.Err()) || errors.Is(err, http.ErrHandlerTimeout))
+}
+
 // renderInternalError renders a 500 Internal Server Error page.
-func (h *FrontendHandler) renderInternalError(w http.ResponseWriter) {
+func (h *FrontendHandler) renderInternalError(ctx context.Context, w http.ResponseWriter) {
+	if ctx.Err() != nil {
+		return
+	}
 	setFrontendHTMLHeaders(w.Header())
 	w.WriteHeader(http.StatusInternalServerError)
-	if err := FrontendInternalErrorPage().Render(context.Background(), w); err != nil {
+	if err := FrontendInternalErrorPage().Render(ctx, w); err != nil && !canceledRender(ctx, err) {
 		slog.Error("failed to render 500 page", "error", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		if ctx.Err() == nil {
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		}
 	}
 }
 

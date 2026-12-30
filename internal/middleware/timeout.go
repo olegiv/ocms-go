@@ -25,6 +25,7 @@ import (
 // answers 503 Service Unavailable. It aborts an incomplete response already
 // in progress so net/http does not signal that the partial body is complete.
 // It logs its own deadline when the parent request is still active.
+// A disconnected client gets no synthetic timeout response.
 //
 // The handler runs in a goroutine of its own, beyond the reach of any
 // recovering middleware in front of Timeout, so Timeout recovers its panics
@@ -67,7 +68,9 @@ func Timeout(timeout time.Duration) func(http.Handler) http.Handler {
 					"method", util.BoundedLogField(r.Method), "path", util.BoundedLogField(r.URL.Path),
 					"request_id", util.BoundedLogField(chimw.GetReqID(r.Context())), "response_started", tw.wroteHeader, "timeout", timeout)
 			}
-			if tw.wroteHeader || tw.abort {
+			// Returning without writing would let net/http send an implicit
+			// 200. Abort an abandoned request, preserving deadline responses.
+			if tw.wroteHeader || tw.abort || errors.Is(ctx.Err(), context.Canceled) {
 				panic(http.ErrAbortHandler)
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
