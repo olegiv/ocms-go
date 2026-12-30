@@ -74,7 +74,14 @@ CORE_MODULES_DIR ?= $(CORE_DIR)/custom/modules
 #
 # core.quotePath=false keeps non-ASCII names literal — octal-escaped output
 # would not match the real directory and it would be deleted as stale.
-core_names_cmd = cd "$(CORE_DIR)" 2>/dev/null && git -c core.quotePath=false ls-files custom/modules 2>/dev/null | cut -d/ -f3 | sort -u | tr '\n' ' '
+# A site hook may export its own Git directory and index. Changing directory
+# alone leaves those active. Clear them for both parse-time Git calls and
+# locked recipes, including the nested builds and tests they start.
+clear_site_git = git_vars=$$(git rev-parse --local-env-vars) && unset $$git_vars
+core_git = $(clear_site_git) && test -e "$(CORE_DIR)/.git" && git -C "$(CORE_DIR)"
+# Capture the complete listing before filtering. A failed Git command must
+# never provide a partial list of names to the deletion loops.
+core_names_cmd = test -e "$(CORE_DIR)/.git" && files=$$(git -C "$(CORE_DIR)" -c core.quotePath=false ls-files custom/modules) && printf '%s\n' "$$files" | cut -d/ -f3 | sort -u | tr '\n' ' '
 
 # ── Build ────────────────────────────────────────────────────────────────────
 BINARY_NAME ?= ocms
@@ -89,8 +96,8 @@ GOFLAGS     ?= -v
 MAIN_DIR    ?= ./cmd/ocms
 
 # Version metadata comes from the core checkout — that is where the Go code is.
-VERSION    ?= $(shell git -C "$(CORE_DIR)" describe --tags --always --dirty 2>/dev/null || echo dev)
-GIT_COMMIT ?= $(shell git -C "$(CORE_DIR)" rev-parse --short HEAD 2>/dev/null || echo unknown)
+VERSION    ?= $(shell $(core_git) describe --tags --always --dirty 2>/dev/null || echo dev)
+GIT_COMMIT ?= $(shell $(core_git) rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
 # Flatten after the ?= override hook: left recursive, each is re-expanded once
 # per recipe line that references it — extra git/date calls, and BUILD_TIME
@@ -194,6 +201,7 @@ LOCK_WAIT ?= 900
 
 define with_core_lock
 set -eu; \
+$(clear_site_git) || exit 1; \
 if [ -z "$${OCMS_CORE_LOCK:-}" ]; then \
 	waited=0; \
 	[ -d "$(CORE_DIR)" ] || { echo "site.mk: CORE_DIR does not exist: $(CORE_DIR) (missing core symlink?)" >&2; exit 1; }; \

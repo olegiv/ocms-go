@@ -6,24 +6,37 @@ tree=$1
 quality=${2:-false}
 root=$(git rev-parse --show-toplevel)
 objects=$(git rev-parse --path-format=absolute --git-path objects)
+# The parent tree may use a temporary index or object store. Keep those
+# overrides for the archive, but never use them to resolve submodule pins.
+git_vars=$(git rev-parse --local-env-vars)
+clear_git_env() {
+  local name
+  while IFS= read -r name; do
+    unset "$name" || return 1
+  done <<< "$git_vars"
+}
+submodule_git() (
+  clear_git_env || exit 1
+  git -C "$@"
+)
 shared=$(git rev-parse "$tree:.claude/shared")
 shared_root="$root/.claude/shared"
 if [[ ! -e "$shared_root/.git" ]]; then
   echo 'Initialize .claude/shared at the recorded revision before preparing a commit.' >&2
   exit 2
 fi
-shared_objects=$(git -C "$shared_root" rev-parse --path-format=absolute --git-path objects)
+shared_objects=$(submodule_git "$shared_root" rev-parse --path-format=absolute --git-path objects)
 
 wiki_link=$(git ls-tree --format='%(objectmode) %(objectname)' "$tree" -- wiki)
 wiki=
 if [[ "$wiki_link" == '160000 '* ]]; then
   wiki=${wiki_link#160000 }
   wiki_root="$root/wiki"
-  if [[ ! -e "$wiki_root/.git" || $(GIT_NO_LAZY_FETCH=1 git -C "$wiki_root" cat-file -t "$wiki" 2>/dev/null) != commit ]]; then
+  if [[ ! -e "$wiki_root/.git" || $(GIT_NO_LAZY_FETCH=1 submodule_git "$wiki_root" cat-file -t "$wiki" 2>/dev/null) != commit ]]; then
     echo 'Initialize wiki at the recorded revision before preparing a commit.' >&2
     exit 2
   fi
-  wiki_objects=$(git -C "$wiki_root" rev-parse --path-format=absolute --git-path objects)
+  wiki_objects=$(submodule_git "$wiki_root" rev-parse --path-format=absolute --git-path objects)
 fi
 
 snapshot=$(mktemp -d "${TMPDIR:-/tmp}/ocms-test-tree.XXXXXXXX")
@@ -32,8 +45,7 @@ git archive "$tree" | tar -xf - -C "$snapshot"
 
 (
   # Clear repository-local overrides before initializing the snapshot.
-  git_vars=$(git rev-parse --local-env-vars)
-  unset $git_vars
+  clear_git_env
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   cd "$snapshot"
   git init -q --template=
@@ -64,7 +76,7 @@ git archive "$tree" | tar -xf - -C "$snapshot"
     fi
   }
 
-  export GOWORK=off GOENV=off GOFLAGS= OCMS_REQUIRE_SHARED_TOOLING=1
+  export GOWORK=off GOENV=off GOFLAGS='' OCMS_REQUIRE_SHARED_TOOLING=1
   unset OCMS_SESSION_SECRET
   # A local replacement can import code from outside the snapshot.
   go mod edit -json | node -e '

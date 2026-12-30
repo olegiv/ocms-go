@@ -86,6 +86,16 @@ fly config validate --strict --config "$CONFIG"
 # Never send a live Fly profile from an older revision to Docker.
 CONTEXT="$WORK/source"
 mkdir "$CONTEXT"
+# A hook's GIT_DIR takes precedence over -C. Only archive the checkout
+# containing this script, never the caller or an enclosing repository.
+git_vars=$(git rev-parse --local-env-vars)
+while IFS= read -r name; do
+    unset "$name"
+done <<< "$git_vars"
+if [[ ! -e "$REPO_ROOT/.git" ]]; then
+    echo "The demo script requires a core Git checkout." >&2
+    exit 1
+fi
 COMMIT=$(git -C "$REPO_ROOT" rev-parse --verify HEAD)
 GIT_VERSION=$(git -C "$REPO_ROOT" describe --tags --always "$COMMIT")
 GIT_COMMIT=$(git -C "$REPO_ROOT" rev-parse --short "$COMMIT")

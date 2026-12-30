@@ -180,7 +180,8 @@ exit "${FIXTURE_GATE_EXIT:-0}"
 	f.git("add", "--all")
 	f.git("init", "-q", "--template=", ".claude/shared")
 	f.write(".claude/shared/version", "pinned\n")
-	f.git("-C", ".claude/shared", "add", "--", "version")
+	f.write(".claude/shared/global/hooks/pre-commit", "#!/bin/sh\nexit 0\n")
+	f.git("-C", ".claude/shared", "add", "--", "version", "global/hooks/pre-commit")
 	shared := f.git("-C", ".claude/shared", "commit-tree", f.git("-C", ".claude/shared", "write-tree"), "-m", "Fixture shared")
 	f.git("-C", ".claude/shared", "read-tree", shared)
 	f.write(".claude/shared/.git/HEAD", shared+"\n")
@@ -289,6 +290,7 @@ func TestProxyCommitWorkflowTestsStagedWiki(t *testing.T) {
 		message string
 	}{
 		{name: "wiki update", trace: "assets\ngate\n"},
+		{name: "wiki from parent hook", trace: "assets\ngate\n"},
 		{name: "missing wiki revision", status: 2, message: "Initialize wiki at the recorded revision"},
 		{name: "other submodule update", status: 2, message: "This workflow cannot prepare changes to submodule pointers."},
 		{name: "wiki removal", status: 2, message: "This workflow cannot prepare changes to submodule pointers."},
@@ -300,7 +302,11 @@ func TestProxyCommitWorkflowTestsStagedWiki(t *testing.T) {
 			previous, wiki := f.stageWikiUpdate()
 			base := f.git("rev-parse", "HEAD")
 			f.env = append(f.env, "FIXTURE_EXPECTED=base", "FIXTURE_EXPECTED_WIKI="+wiki)
+			cleanEnv := f.env
 			switch tt.name {
+			case "wiki from parent hook":
+				f.env = append(f.env, "GIT_DIR="+filepath.Join(f.dir, ".git"),
+					"GIT_OBJECT_DIRECTORY="+filepath.Join(f.dir, ".git", "objects"))
 			case "missing wiki revision":
 				f.git("update-index", "--cacheinfo", "160000,"+base+",wiki")
 			case "other submodule update":
@@ -313,6 +319,7 @@ func TestProxyCommitWorkflowTestsStagedWiki(t *testing.T) {
 
 			tree := f.git("write-tree")
 			out := f.run("", tt.status, "commit-prepare")
+			f.env = cleanEnv
 			if tt.message != "" && !strings.Contains(out, tt.message) {
 				t.Fatal(out)
 			}
@@ -336,6 +343,24 @@ func TestProxyCommitWorkflowTestsStagedWiki(t *testing.T) {
 				t.Fatal("preparation changed the staged candidate or the wiki checkout")
 			}
 		})
+	}
+}
+
+func TestProxyCommitDoChecksPinnedHookInItsOwnRepository(t *testing.T) {
+	f := newProxyWorkflowFixture(t)
+	f.seedSnapshot()
+	f.write("page with spaces.txt", "intended\n")
+	f.git("add", "--", "page with spaces.txt")
+	f.env = append(f.env, "FIXTURE_EXPECTED=intended")
+	f.run("", 0, "commit-prepare-local")
+	f.env = append(f.env, "GIT_DIR="+filepath.Join(f.dir, ".git"))
+	f.write(".git/hooks/pre-commit", "#!/bin/sh\nexit 0\n")
+	if out := f.run("", 2, "commit-do-local"); !strings.Contains(out, "requires an interactive terminal") {
+		t.Fatal(out)
+	}
+	f.write(".git/hooks/pre-commit", "#!/bin/sh\nexit 1\n")
+	if out := f.run("", 2, "commit-do-local"); !strings.Contains(out, "active pre-commit hook") {
+		t.Fatal(out)
 	}
 }
 

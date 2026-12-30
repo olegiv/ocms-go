@@ -6,10 +6,13 @@ package main
 import (
 	"encoding/binary"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"github.com/olegiv/ocms-go/internal/testutil/gitfixture"
 )
 
 const (
@@ -151,8 +154,23 @@ func TestPublicExamples(t *testing.T) {
 	}
 }
 
+func TestIndexAndPinnedWikiFromHook(t *testing.T) {
+	// Run the entire fixture with a foreign object store, as in a hook.
+	objects := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestIndexAndPinnedWiki$", "-test.v")
+	cmd.Env = append(os.Environ(), "GIT_OBJECT_DIRECTORY="+objects, "GIT_COMMON_DIR="+t.TempDir())
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--- PASS: TestIndexAndPinnedWiki") {
+		t.Fatalf("inherited hook environment: %v\n%s", err, out)
+	}
+	if entries, err := os.ReadDir(objects); err != nil || len(entries) != 0 {
+		t.Fatalf("foreign objects directory: %v, %v", entries, err)
+	}
+}
+
 // Use disposable indexes and tree objects. No commit or branch is needed.
 func TestIndexAndPinnedWiki(t *testing.T) {
+	gitfixture.Isolate(t)
 	root, wiki := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", root)
 	t.Chdir(root)
@@ -171,7 +189,7 @@ func TestIndexAndPinnedWiki(t *testing.T) {
 		}
 	}
 	for _, dir := range []string{root, wiki} {
-		run(dir, "init", "-q")
+		run(dir, "init", "-q", "--template=")
 	}
 	t.Setenv("GIT_DIR", filepath.Join(root, ".git"))
 	t.Setenv("GIT_WORK_TREE", root)

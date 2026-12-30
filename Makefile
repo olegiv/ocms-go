@@ -28,23 +28,32 @@ DB_PATH :=
 assets:
 	./scripts/build-assets.sh
 
-# Install repository-managed git hooks
+# A calling hook can export a different repository, even with make -C.
+# Require this checkout before changing any configuration or shared hook.
+hook_checkout = set -eu; git_vars=$$(git rev-parse --local-env-vars); unset $$git_vars; test -e .git
+
 install-hooks:
-	git config core.hooksPath .githooks
+	@$(hook_checkout); git config --local core.hooksPath .githooks
 	@echo "Configured git hooks path: .githooks"
 
 # Install the DSH git-approval gate (hooks.json + guard script + global rule)
 install-git-guard:
 	./scripts/install-git-guard.sh
 
-# Install the pre-push test gate. Links into $GIT_DIR/hooks, where the global
-# ~/.git-hooks/pre-push wrapper chains to it; install-hooks would bypass that
-# wrapper by setting a local core.hooksPath.
+# The global pre-push wrapper chains to this shared hook. Invoke the hook
+# in the pushing worktree, even if the installing worktree has disappeared.
 install-test-gate:
-	@hooks_dir="$$(git rev-parse --git-common-dir)/hooks"; \
+	@$(hook_checkout); \
+	test -x .githooks/pre-push; \
+	common=$$(git rev-parse --git-common-dir); \
+	hooks_dir="$$common/hooks"; \
 	mkdir -p "$$hooks_dir"; \
-	ln -sf "$$(git rev-parse --show-toplevel)/.githooks/pre-push" "$$hooks_dir/pre-push"; \
-	echo "Linked $$hooks_dir/pre-push -> .githooks/pre-push"
+	tmp=$$(mktemp "$$hooks_dir/pre-push.XXXXXXXX"); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	printf '%s\n' '#!/bin/sh' 'exec ./.githooks/pre-push "$$@"' > "$$tmp"; \
+	chmod 755 "$$tmp"; \
+	mv -f "$$tmp" "$$hooks_dir/pre-push"; \
+	echo "Installed $$hooks_dir/pre-push"
 
 # Scan tracked files for local absolute path leaks
 check-no-absolute-paths:

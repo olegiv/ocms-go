@@ -72,6 +72,9 @@ func walkRepoFiles(root string, keep func(rel string) bool, visit func(path, rel
 func trackedFiles(root string) ([]string, error) {
 	cmd := exec.Command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	cmd.Dir = root
+	// List this checkout even when the test was launched by a different
+	// repository's hook. Keep HOME for the user's normal ignore rules.
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err

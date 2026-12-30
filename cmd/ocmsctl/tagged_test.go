@@ -19,6 +19,7 @@ import (
 
 	"github.com/olegiv/ocms-go/internal/sitectl"
 	"github.com/olegiv/ocms-go/internal/testutil/elfstub"
+	"github.com/olegiv/ocms-go/internal/testutil/gitfixture"
 )
 
 func TestTaggedModuleDeclarations(t *testing.T) {
@@ -129,24 +130,68 @@ func TestVerifyModulesFromStrippedLinuxBinary(t *testing.T) {
 	}
 }
 
+func TestTaggedCloneLeavesCallerIntact(t *testing.T) {
+	gitfixture.Isolate(t)
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	linked, _, _ := linkedGitFixture(t)
+	// Give the offline origin a different index from the caller's.
+	origin := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = origin
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q", "--template=")
+	writeTree(t, origin, map[string]string{"custom/modules/doc.go": "package modules\n"})
+	git("add", ".")
+	head := git("-c", "user.name=test", "-c", "user.email=test@example.test", "commit-tree", git("write-tree"), "-m", "release")
+	writeTree(t, origin, map[string]string{".git/HEAD": head + "\n", ".git/refs/tags/v0.1.0": head + "\n"})
+	w := newWorld(t)
+	stop := errors.New("stop before compilation")
+	w.local.Exec = func(ctx context.Context, c sitectl.Cmd) error {
+		switch c.Name {
+		case "git":
+			if c.Dir == "" {
+				c.Dir = linked
+			}
+			if c.Args[0] == "clone" {
+				c.Args[len(c.Args)-2] = origin
+			}
+			return sitectl.RunCmd(ctx, c)
+		case "go":
+			if _, err := os.Stat(filepath.Join(c.Dir, ".git/index")); err != nil {
+				return fmt.Errorf("missing release index: %w", err)
+			}
+			return stop
+		default:
+			return fmt.Errorf("unexpected command: %s", c)
+		}
+	}
+	for key, path := range map[string]string{
+		"GIT_INDEX_FILE": git("-C", linked, "rev-parse", "--path-format=absolute", "--git-path", "index"),
+		"GIT_COMMON_DIR": git("-C", linked, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+	} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, path)
+			err := run(t.Context(), w.local, []string{"deploy", "root@server", "example_com", "--release", "v0.1.0", "--build-only"}, nil)
+			if !errors.Is(err, stop) {
+				t.Fatalf("offline build: %v\n%s", err, w.out)
+			}
+		})
+	}
+}
+
 // TestTaggedReleaseFollowsTheCheckout: from a site repository a tagged build
 // carries the site's committed modules and goes to that site's own track. From
 // a checkout of core it is the tag alone, for any sites on their own tracks:
 // core's own modules are no site's.
 func TestTaggedReleaseFollowsTheCheckout(t *testing.T) {
-	// Both the fixture setup and the dry run use Git. Ignore inherited hook
-	// and user settings even when this test runs outside the pre-push gate.
-	for _, entry := range os.Environ() {
-		key, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(key, "GIT_") {
-			t.Setenv(key, "") // Restore the original value when the test ends.
-			if err := os.Unsetenv(key); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	gitfixture.Isolate(t)
 
 	coreTree := map[string]string{
 		"go.mod":                               "module github.com/olegiv/ocms-go\n\ngo 1.27.4\n",
@@ -184,6 +229,9 @@ func TestTaggedReleaseFollowsTheCheckout(t *testing.T) {
 		"site checkout without modules": {[]map[string]string{noModules}, []string{"a_com"},
 			[]string{"with this site's committed custom/modules", "_deploy-check scoped a_com"}, nil, nil},
 		"core checkout with a site's modules": {[]map[string]string{coreTree}, nil,
+			[]string{"with core's own modules and [weather] from example", "_deploy-check shared --shared-sites"},
+			map[string][]map[string]string{"example": {siteTree}}, []string{"--shared-sites", "--modules-from", "example"}},
+		"core hook with a site's modules": {[]map[string]string{coreTree}, nil,
 			[]string{"with core's own modules and [weather] from example", "_deploy-check shared --shared-sites"},
 			map[string][]map[string]string{"example": {siteTree}}, []string{"--shared-sites", "--modules-from", "example"}},
 		"site checkout with another site's modules": {[]map[string]string{siteTree}, []string{"a_com"},
@@ -232,6 +280,13 @@ func TestTaggedReleaseFollowsTheCheckout(t *testing.T) {
 						t.Fatalf("git %v: %v\n%s", args, err, out)
 					}
 				}
+			}
+			if name == "core hook with a site's modules" {
+				dir, err := filepath.Abs(".git")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("GIT_DIR", dir)
 			}
 			w := newWorld(t)
 			w.local.Exec = func(ctx context.Context, cmd sitectl.Cmd) error {

@@ -485,7 +485,11 @@ Install the hook once per clone:
 make install-test-gate
 ```
 
-This links it into `.git/hooks`, where the global `~/.git-hooks/pre-push` wrapper chains to it after the pr-fix push gate. Do not use `make install-hooks` for this: a local `core.hooksPath` bypasses the global wrapper.
+The global `~/.git-hooks/pre-push` wrapper calls the shared hook in
+`.git/hooks` after the pr-fix push gate. The hook runs the pushing worktree's
+`.githooks/pre-push`, so removing the installing worktree is safe. Reinstall
+once to replace an older absolute symlink. Keep the global wrapper active
+by avoiding `make install-hooks`, which sets a local `core.hooksPath`.
 
 ## Fixes Need Drift Tests
 

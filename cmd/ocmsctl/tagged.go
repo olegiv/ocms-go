@@ -225,11 +225,28 @@ func runTaggedDeploy(ctx context.Context, app *sitectl.App, o sitectl.DeployOpts
 	if o.Themes || o.ThemesOnly || (o.DryRun && buildOnly) {
 		return errors.New("tagged deployment requires separate theme operations")
 	}
-	src, err := readTaggedSource(ctx, app, "")
+	// A hook's index and object store override even a fresh clone's paths.
+	// Isolate source reads and every build subprocess, including nested Git
+	// calls in make and Go. Preserve transport settings and the original App.
+	var names bytes.Buffer
+	list := sitectl.Cmd{Name: "git", Args: []string{"rev-parse", "--local-env-vars"}, Stdout: &names, Stderr: app.Stderr}
+	if err := app.Exec(ctx, list); err != nil {
+		return fmt.Errorf("%s: %w", list, err)
+	}
+	local := strings.Fields(names.String())
+	if !slices.Contains(local, "GIT_DIR") || !slices.Contains(local, "GIT_INDEX_FILE") {
+		return errors.New("git did not identify repository-local environment variables")
+	}
+	build := *app
+	build.Exec = func(ctx context.Context, cmd sitectl.Cmd) error {
+		cmd.UnsetEnv = local
+		return app.Exec(ctx, cmd)
+	}
+	src, err := readTaggedSource(ctx, &build, "")
 	if err != nil {
 		return err
 	}
-	if err := src.withModulesFrom(ctx, app, modulesFrom); err != nil {
+	if err := src.withModulesFrom(ctx, &build, modulesFrom); err != nil {
 		return err
 	}
 	if !src.core {
@@ -260,7 +277,7 @@ func runTaggedDeploy(ctx context.Context, app *sitectl.App, o sitectl.DeployOpts
 		return err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	binary, err := buildTagged(ctx, app, src, work, tag, arch)
+	binary, err := buildTagged(ctx, &build, src, work, tag, arch)
 	if err != nil || buildOnly {
 		return err
 	}

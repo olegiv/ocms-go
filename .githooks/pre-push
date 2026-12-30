@@ -2,8 +2,8 @@
 # Pre-push test gate: runs scripts/test-gate.sh on the commit being pushed and
 # blocks the push when any test fails.
 #
-# Install once per clone with `make install-test-gate`. It links this file into
-# $GIT_DIR/hooks, where the global ~/.git-hooks/pre-push wrapper chains to it
+# Install once per clone with `make install-test-gate`. The shared hook runs
+# this worktree's copy when the global ~/.git-hooks/pre-push wrapper chains to it
 # after the pr-fix push gate.
 #
 # The suite runs on the working tree, so the tree must match the commit being

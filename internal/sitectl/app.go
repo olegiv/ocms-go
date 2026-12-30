@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -117,15 +118,16 @@ type App struct {
 
 // Cmd is one external command. It is never passed through a shell.
 type Cmd struct {
-	Name   string
-	Args   []string
-	Dir    string
-	Env    []string // overrides for this command
-	Stdin  io.Reader
-	Stdout io.Writer
-	Stderr io.Writer
-	Cred   *syscall.Credential // run as another user (root only)
-	Group  bool                // own process group, all of it ended with ctx
+	Name     string
+	Args     []string
+	Dir      string
+	Env      []string // overrides for this command
+	UnsetEnv []string // inherited names to remove before applying overrides
+	Stdin    io.Reader
+	Stdout   io.Writer
+	Stderr   io.Writer
+	Cred     *syscall.Credential // run as another user (root only)
+	Group    bool                // own process group, all of it ended with ctx
 }
 
 func (c Cmd) String() string { return strings.Join(append([]string{c.Name}, c.Args...), " ") }
@@ -134,7 +136,13 @@ func (c Cmd) String() string { return strings.Join(append([]string{c.Name}, c.Ar
 func RunCmd(ctx context.Context, c Cmd) error {
 	cmd := exec.CommandContext(ctx, c.Name, c.Args...) // #nosec G204 -- argument list, no shell
 	cmd.Dir = c.Dir
-	if len(c.Env) != 0 {
+	if len(c.UnsetEnv) != 0 {
+		cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return slices.Contains(c.UnsetEnv, key)
+		})
+		cmd.Env = append(cmd.Env, c.Env...)
+	} else if len(c.Env) != 0 {
 		cmd.Env = append(os.Environ(), c.Env...)
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Stdin, c.Stdout, c.Stderr

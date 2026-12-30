@@ -94,6 +94,7 @@ func TestFlyDemoDeployUsesCommittedContext(t *testing.T) {
 		want          int
 	}{
 		{name: "default"},
+		{name: "foreign git environment", failure: "foreign-git"},
 		{name: "check only", args: []string{"--check"}, failure: "check"},
 		{name: "status only", args: []string{"--status"}, failure: "status"},
 		{name: "no deployment flags with check", args: []string{"--check", "--reset"}, failure: "options", want: 1},
@@ -264,6 +265,12 @@ esac
 				"HOME="+fixture, "TMPDIR="+tmp, "FIXTURE="+fixture, "REAL_GIT="+git, "REAL_OD="+od, "FAILURE="+tc.failure, "PRIVATE="+profiles)
 			if tc.name != "default" {
 				cmd.Env = append(cmd.Env, "OCMS_FLY_CONFIG_DIR="+profiles)
+			}
+			if tc.failure == "foreign-git" {
+				// The script must archive its own HEAD even when called from a hook.
+				other := filepath.Join(fixture, "other")
+				runGit("init", "-q", "--template=", other)
+				cmd.Env = append(cmd.Env, "GIT_DIR="+filepath.Join(other, ".git"), "GIT_WORK_TREE="+other)
 			}
 			out, err := cmd.CombinedOutput()
 			code := 0

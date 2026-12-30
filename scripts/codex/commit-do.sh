@@ -47,7 +47,16 @@ check_hooks() {
         continue
       fi
       shared=$(git rev-parse "$base:.claude/shared")
-      if cmp -s "$hook" <(git -C .claude/shared cat-file blob "$shared:global/hooks/pre-commit"); then
+      # Resolve the pinned hook in the submodule's object store. A failed
+      # read must not compare equal to an empty executable hook.
+      git_vars=$(git rev-parse --local-env-vars)
+      if (
+        while IFS= read -r var; do
+          unset "$var" || exit 1
+        done <<< "$git_vars"
+        test -e .claude/shared/.git &&
+          git -C .claude/shared cat-file blob "$shared:global/hooks/pre-commit"
+      ) > "$scratch/pinned-hook" && cmp -s "$hook" "$scratch/pinned-hook"; then
         continue
       fi
     fi
