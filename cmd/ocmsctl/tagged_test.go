@@ -134,6 +134,20 @@ func TestVerifyModulesFromStrippedLinuxBinary(t *testing.T) {
 // a checkout of core it is the tag alone, for any sites on their own tracks:
 // core's own modules are no site's.
 func TestTaggedReleaseFollowsTheCheckout(t *testing.T) {
+	// Both the fixture setup and the dry run use Git. Ignore inherited hook
+	// and user settings even when this test runs outside the pre-push gate.
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "GIT_") {
+			t.Setenv(key, "") // Restore the original value when the test ends.
+			if err := os.Unsetenv(key); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
 	coreTree := map[string]string{
 		"go.mod":                               "module github.com/olegiv/ocms-go\n\ngo 1.27.4\n",
 		"custom/modules/imports_bookmarks.go":  "package modules\n",
@@ -210,7 +224,7 @@ func TestTaggedReleaseFollowsTheCheckout(t *testing.T) {
 				for _, tree := range trees {
 					writeTree(t, repo, tree)
 				}
-				for _, args := range [][]string{{"init", "-q"}, {"add", "-A"},
+				for _, args := range [][]string{{"init", "-q", "--template="}, {"add", "-A"},
 					{"-c", "user.name=test", "-c", "user.email=test@example.test", "commit", "-q", "-m", "site"}} {
 					cmd := exec.CommandContext(t.Context(), "git", args...)
 					cmd.Dir = repo

@@ -62,6 +62,13 @@ for base in "${bases[@]}"; do
   go run ./scripts/check-privacy -base "$base"
 done
 
+# Tests create their own repositories. A linked worktree's absolute GIT_DIR
+# would redirect their git init calls to the checkout being pushed.
+git_vars=$(git rev-parse --local-env-vars)
+while IFS= read -r name; do
+  unset "$name"
+done <<< "$git_vars"
+
 echo "pre-push: running the test gate (scripts/test-gate.sh)..." >&2
 if ! scripts/test-gate.sh; then
   echo "pre-push: tests failed; push blocked." >&2
