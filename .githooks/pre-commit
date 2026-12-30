@@ -2,4 +2,6 @@
 set -euo pipefail
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
+cd "$ROOT_DIR"
+go run ./scripts/check-privacy -staged
 "$ROOT_DIR/scripts/check-no-absolute-paths.sh" --staged

@@ -139,8 +139,20 @@ func requireWorkflowFileAbsent(t *testing.T, name string) {
 	}
 }
 
-func (f proxyWorkflowFixture) seedSnapshot() {
+func (f *proxyWorkflowFixture) seedSnapshot() {
 	f.t.Helper()
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.env = append(f.env, "FIXTURE_GO="+goBin)
+	f.script("go", `#!/bin/sh
+if [ "$*" = "run ./scripts/check-privacy -staged" ]; then
+  [ "$(git show ':page with spaces.txt')" = "$FIXTURE_EXPECTED" ] || exit 11
+  exit "${FIXTURE_PRIVACY_EXIT:-0}"
+fi
+exec "$FIXTURE_GO" "$@"
+`)
 	f.write("go.mod", "module example.invalid/fixture\n\ngo 1.22\n")
 	f.write("page with spaces.txt", "base\n")
 	f.write("unrelated.txt", "base\n")
@@ -192,6 +204,7 @@ func TestProxyCommitWorkflowTestsCandidateBeforeDrafting(t *testing.T) {
 	}{
 		{name: "staged only", args: []string{"commit-prepare"}, trace: "assets\ngate\n"},
 		{name: "named file", args: []string{"commit-prepare", "--", "page with spaces.txt"}, trace: "assets\ngate\n"},
+		{name: "privacy failure", args: []string{"commit-prepare"}, env: []string{"FIXTURE_PRIVACY_EXIT=9"}, status: 9},
 		{name: "gate failure", args: []string{"commit-prepare"}, env: []string{"FIXTURE_GATE_EXIT=7"}, trace: "assets\ngate\n", status: 7},
 		{name: "tracked asset drift", args: []string{"commit-prepare"}, env: []string{"FIXTURE_MUTATE=1"}, trace: "assets\n", status: 2},
 		{name: "local replacement", args: []string{"commit-prepare"}, status: 2},

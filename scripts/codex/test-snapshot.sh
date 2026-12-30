@@ -75,6 +75,8 @@ git archive "$tree" | tar -xf - -C "$snapshot"
     }
   '
   check_tree
+  # Check the exact candidate before building assets or submitting a draft.
+  go run ./scripts/check-privacy -staged
   CI=true ./scripts/build-assets.sh
   check_tree
   if [[ "$quality" == true ]]; then
