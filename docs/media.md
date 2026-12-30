@@ -57,6 +57,20 @@ When an image is uploaded, OCMS automatically generates multiple size variants:
 
 The quality setting applies to JPEG output only. PNG, GIF and WebP files are re-encoded without one (PNG and WebP losslessly).
 
+### Animated GIFs
+
+Choose **Full** in the content editor to display an animation. REST clients
+can use `urls.original`. The original retains the frames, delays, disposal
+methods, transparency and loop count. Resized variants use a still preview
+of the first frame, including **Medium** and **Small** in the editor.
+
+GIFs have a limit of 2,048 frames and 160 million pixels summed across frame
+rectangles. The usual file and canvas limits also apply. An oversized animation
+is rejected even when a migration requests automatic downscaling.
+
+If an older upload lost its animation, upload the source GIF again and replace
+the image in the post. Regenerating variants cannot recover lost frames.
+
 ### Storage Structure
 
 ```
