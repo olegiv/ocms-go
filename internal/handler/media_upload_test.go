@@ -15,6 +15,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"image/gif"
 	"image/png"
 	"io"
 	"io/fs"
@@ -139,6 +140,59 @@ func TestMediaPickerUploadJSON(t *testing.T) {
 	if err := json.Unmarshal(iconResponse.Body.Bytes(), &response); err != nil || iconResponse.Code != http.StatusCreated || response.Item.Thumbnail != "" || response.Item.Filepath == "" {
 		t.Fatalf("icon fallback: %d %s %v", iconResponse.Code, iconResponse.Body.String(), err)
 	}
+}
+
+func TestMediaPickerAnimatedGIF(t *testing.T) {
+	h, user := pickerUploadFixture(t)
+	palette := color.Palette{color.Black, color.White}
+	first := image.NewPaletted(image.Rect(0, 0, 420, 320), palette)
+	second := image.NewPaletted(image.Rect(100, 80, 110, 90), palette)
+	second.Pix[0] = 1
+	var data bytes.Buffer
+	if err := gif.EncodeAll(&data, &gif.GIF{
+		Image: []*image.Paletted{first, second}, Delay: []int{5, 12},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	upload := func(b []byte) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.Upload(w, withUser(pickerUploadRequest(t, "file", []string{"card.gif"}, b), user))
+		return w
+	}
+	if w := upload(data.Bytes()[:data.Len()-1]); w.Code != http.StatusBadRequest {
+		t.Fatalf("truncated GIF: %d %s", w.Code, w.Body.String())
+	}
+	if count, err := h.queries.CountMedia(t.Context()); err != nil || count != 0 {
+		t.Fatalf("media count after rejection: %d, %v", count, err)
+	}
+	w := upload(data.Bytes())
+	var response struct{ Item mediaAPIItem }
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != http.StatusCreated {
+		t.Fatalf("upload: %d %s (%v)", w.Code, w.Body.String(), err)
+	}
+	item := response.Item
+	checkFrames := func(url string, want int) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(h.uploadDir, strings.TrimPrefix(url, "/uploads/")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := gif.DecodeAll(bytes.NewReader(b))
+		if err != nil || len(g.Image) != want {
+			t.Fatalf("%s: expected %d frames, got %+v, %v", url, want, g, err)
+		}
+		if url == item.Filepath && (item.Size != int64(len(b)) || item.Mimetype != model.MimeTypeGIF || g.LoopCount != 0) {
+			t.Fatalf("incorrect original metadata: %+v, loop %d", item, g.LoopCount)
+		}
+	}
+	checkFrames(item.Filepath, 2)
+	checkFrames(item.Medium, 1)
+	checkFrames(item.Thumbnail, 1)
+	if _, err := h.mediaService.RegenerateVariants(t.Context(), item.ID); err != nil {
+		t.Fatal(err)
+	}
+	checkFrames(item.Filepath, 2)
+	checkFrames(item.Thumbnail, 1)
 }
 
 func TestMediaPickerUploadFailures(t *testing.T) {

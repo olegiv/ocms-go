@@ -180,15 +180,35 @@ func (p *Processor) ProcessImageWithOptions(reader io.Reader, uuid, filename str
 		return nil, err
 	}
 
-	// Decode image
-	img, err := imaging.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("%w: failed to decode image: %w", ErrInvalidImage, err)
+	var img image.Image
+	if format == "gif" {
+		g, err := decodeGIF(data)
+		if err != nil {
+			return nil, err
+		}
+		if len(g.Image) > 1 {
+			if fit {
+				return nil, fmt.Errorf("%w: cannot downscale an oversized animated GIF", ErrInvalidImage)
+			}
+			// Re-encode the frames and playback controls without retaining
+			// comments, unrelated extensions or bytes after the trailer.
+			var buf bytes.Buffer
+			if err := gif.EncodeAll(&buf, g); err != nil {
+				return nil, fmt.Errorf("failed to encode animated GIF: %w", err)
+			}
+			return p.saveOriginal(uuid, filename, buf.Bytes(), ProcessResult{
+				Width: cfg.Width, Height: cfg.Height, MimeType: model.MimeTypeGIF,
+				OriginalWidth: cfg.Width, OriginalHeight: cfg.Height,
+			})
+		}
+		img = g.Image[0]
+	} else {
+		img, err = imaging.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("%w: failed to decode image: %w", ErrInvalidImage, err)
+		}
+		img = applyOrientation(img, readExifOrientation(bytes.NewReader(data)))
 	}
-
-	// Read EXIF orientation and auto-rotate
-	orientation := readExifOrientation(bytes.NewReader(data))
-	img = applyOrientation(img, orientation)
 
 	// Record the pre-fit size, then fit. Fitting after the rotation matters:
 	// a 90-degree turn swaps the axes, so fitting first could leave the stored
@@ -212,23 +232,24 @@ func (p *Processor) ProcessImageWithOptions(reader io.Reader, uuid, filename str
 		return nil, fmt.Errorf("failed to encode image: %w", err)
 	}
 
-	// Save the processed original
-	subDir := filepath.Join("originals", uuid)
-	filePath, err := p.saveImageFile(subDir, filename, processed)
-	if err != nil {
-		return nil, fmt.Errorf("failed to save original image: %w", err)
-	}
-
-	return &ProcessResult{
+	return p.saveOriginal(uuid, filename, processed, ProcessResult{
 		Width:          width,
 		Height:         height,
 		MimeType:       formatToMimeType(format),
-		Size:           int64(len(processed)),
-		FilePath:       filePath,
 		Downscaled:     width != origWidth || height != origHeight,
 		OriginalWidth:  origWidth,
 		OriginalHeight: origHeight,
-	}, nil
+	})
+}
+
+func (p *Processor) saveOriginal(uuid, filename string, data []byte, result ProcessResult) (*ProcessResult, error) {
+	filePath, err := p.saveImageFile(filepath.Join(model.OriginalsDir, uuid), filename, data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to save original image: %w", err)
+	}
+	result.FilePath = filePath
+	result.Size = int64(len(data))
+	return &result, nil
 }
 
 // CreateVariant creates a resized variant of an image.
@@ -369,6 +390,13 @@ func ValidateImage(reader io.Reader) (width, height int, mimeType string, result
 	}
 	if _, err := validateDecodable(config.Width, config.Height, ProcessOptions{}); err != nil {
 		return 0, 0, "", err
+	}
+	if format == "gif" {
+		g, err := decodeGIF(data)
+		if err != nil {
+			return 0, 0, "", err
+		}
+		return g.Config.Width, g.Config.Height, model.MimeTypeGIF, nil
 	}
 	decoded, err := imaging.Decode(bytes.NewReader(data))
 	if err != nil {
