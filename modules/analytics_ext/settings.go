@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/olegiv/ocms-go/internal/util"
@@ -90,6 +92,17 @@ func saveSettings(db *sql.DB, s *Settings) error {
 	return err
 }
 
+// siteGA4OptIn lets a site require consent without forking a shared theme.
+// An absent setting preserves Consent Mode. A malformed setting fails closed.
+func siteGA4OptIn() bool {
+	value, set := os.LookupEnv("OCMS_GA4_OPT_IN")
+	if !set {
+		return false
+	}
+	enabled, err := strconv.ParseBool(strings.TrimSpace(value))
+	return err != nil || enabled
+}
+
 // renderHeadScripts generates the tracking scripts for the <head> section.
 // SECURITY: Output is cast to template.HTML. Every admin-controlled value is
 // first checked against its documented format (values stored before format
@@ -124,7 +137,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 	// this loader starts the standalone tag, never the GTM integration.
 	if ga4Active(s) && !s.GTMEnabled {
 		mode := ""
-		if optIn {
+		if optIn || siteGA4OptIn() {
 			mode = " data-opt-in"
 		}
 		fmt.Fprintf(&scripts, `<!-- Google Analytics 4 -->

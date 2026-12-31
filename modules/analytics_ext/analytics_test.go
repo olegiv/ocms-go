@@ -6,6 +6,7 @@ package analytics_ext
 import (
 	"database/sql"
 	"html/template"
+	"os"
 	"strings"
 	"testing"
 
@@ -163,6 +164,10 @@ func TestRenderHeadScripts_NilSettings(t *testing.T) {
 }
 
 func TestRenderHeadScripts_GA4Only(t *testing.T) {
+	t.Setenv("OCMS_GA4_OPT_IN", "")
+	if err := os.Unsetenv("OCMS_GA4_OPT_IN"); err != nil {
+		t.Fatal(err)
+	}
 	m := New()
 	m.settings = &Settings{
 		GA4Enabled:       true,
@@ -187,6 +192,40 @@ func TestRenderHeadScripts_GA4Only(t *testing.T) {
 	// Should NOT contain GTM
 	if strings.Contains(result, "gtm.js") {
 		t.Error("GTM script should not be present when GA4 only")
+	}
+}
+
+func TestGA4SiteOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"true", true},
+		{"1", true},
+		{"false", false},
+		{"0", false},
+		{"invalid", true},
+		{"", true},
+	} {
+		t.Run("value="+tc.value, func(t *testing.T) {
+			t.Setenv("OCMS_GA4_OPT_IN", tc.value)
+			m := New()
+			m.storeSettings(&Settings{GA4Enabled: true, GA4MeasurementID: "G-TESTID123"})
+			head := m.TemplateFuncs()["analyticsExtHead"].(func(...any) template.HTML)
+			html := string(head("abc"))
+			if strings.Contains(html, "data-opt-in") != tc.want ||
+				strings.Count(html, "ga4-consent.js") != 1 || !strings.Contains(html, `nonce="abc"`) {
+				t.Errorf("unexpected site GA4 loader: %s", html)
+			}
+			if !strings.Contains(string(head("abc", "opt-in")), "data-opt-in") {
+				t.Error("a site setting must never weaken explicit template opt-in")
+			}
+			m.storeSettings(&Settings{GA4Enabled: true, GA4MeasurementID: "G-TESTID123",
+				GTMEnabled: true, GTMContainerID: "GTM-TESTID1"})
+			if html := string(head("abc")); !strings.Contains(html, "gtm.js") || strings.Contains(html, "data-ga4") {
+				t.Errorf("site opt-in changed GTM behavior: %s", html)
+			}
+		})
 	}
 }
 

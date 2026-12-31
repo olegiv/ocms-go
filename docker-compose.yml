@@ -102,6 +102,7 @@ services:
       # Site and modes
       - OCMS_SITE_URL
       - OCMS_AI_DISABLED
+      - OCMS_GA4_OPT_IN
       - OCMS_PREVIEW_LINK_TTL_HOURS
       - OCMS_OAUTH_ENABLED
       - OCMS_OAUTH_CIMD_ALLOWED_HOSTS

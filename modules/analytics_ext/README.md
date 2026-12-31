@@ -152,10 +152,16 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 
 Render `privacyHead` first so the GA4 loader can use Klaro's optional
 `google-analytics` service. The default call preserves Google Consent Mode.
-Google may receive cookieless requests while storage is denied. To defer
-the Google script itself until the visitor grants consent, use
-`{{ analyticsExtHead .CSPNonce "opt-in" }}`. This mode requires a configured
-optional service and leaves GA4 off if the service is missing.
+Google may receive cookieless requests while storage is denied.
+
+Set `OCMS_GA4_OPT_IN=true` in the site's environment and restart oCMS to
+defer the Google script and GA4 requests until the visitor accepts Analytics.
+This applies to standalone GA4 across themes that use `analyticsExtHead`.
+An unset or false value preserves the theme's behavior. An empty or invalid
+value requires opt-in. A theme can always require it explicitly with
+`{{ analyticsExtHead .CSPNonce "opt-in" }}`. In either opt-in path, GA4 stays
+off if the service is missing or required. Keep the service off by default.
+GTM, Matomo and manually embedded tags have separate controls.
 
 When a visitor withdraws consent, the loader disables the current tag and
 expires `_ga` and the stream cookie on the host and parent domains. It blocks
@@ -209,7 +215,7 @@ The module can be enabled/disabled from **Admin > Modules**:
 
 ## IP Exclusion
 
-External analytics scripts (GA4, GTM, Matomo) are always injected on public pages to ensure accurate pen testing and security audits. To exclude specific IPs from being counted, configure IP filters directly in your analytics platform:
+External analytics respects the consent settings described above. To exclude specific IPs from reports, configure IP filters directly in your analytics platform.
 
 - **Google Analytics 4**: Admin > Data Streams > Configure Tag Settings > Define Internal Traffic
 - **Google Tag Manager**: Use built-in variables to filter by IP in tag triggers
