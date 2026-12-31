@@ -104,6 +104,9 @@ func (m *Module) TemplateFuncs() template.FuncMap {
 	return template.FuncMap{
 		// analyticsExtHead returns tracking scripts for the <head> section
 		"analyticsExtHead": func(args ...any) template.HTML {
+			if len(args) > 1 && args[1] == "opt-in" {
+				return m.renderTrackingHead(firstStringArg(args...), true)
+			}
 			return m.renderHeadScripts(firstStringArg(args...))
 		},
 		// analyticsExtBody returns tracking scripts for the end of <body>

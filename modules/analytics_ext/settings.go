@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/olegiv/ocms-go/internal/util"
+	"github.com/olegiv/ocms-go/internal/views/utils"
 )
 
 // Settings holds the analytics configuration.
@@ -96,6 +97,10 @@ func saveSettings(db *sql.DB, s *Settings) error {
 // context it lands in: template.JSEscapeString inside script string literals
 // and template.HTMLEscapeString inside HTML attributes.
 func (m *Module) renderHeadScripts(nonce string) template.HTML {
+	return m.renderTrackingHead(nonce, false)
+}
+
+func (m *Module) renderTrackingHead(nonce string, optIn bool) template.HTML {
 	s := m.currentSettings()
 	if s == nil {
 		return ""
@@ -115,19 +120,18 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 `, template.JSEscapeString(s.GTMContainerID))
 	}
 
-	// Google Analytics 4 (only if GTM is not enabled, since GA4 is typically loaded via GTM)
+	// Install the consent handler before deferred Klaro initialization. Only
+	// this loader starts the standalone tag, never the GTM integration.
 	if ga4Active(s) && !s.GTMEnabled {
+		mode := ""
+		if optIn {
+			mode = " data-opt-in"
+		}
 		fmt.Fprintf(&scripts, `<!-- Google Analytics 4 -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=%s"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  if (typeof window.gtag !== 'function') { window.gtag = function(){dataLayer.push(arguments);}; }
-  gtag('js', new Date());
-  gtag('config', '%s');
-</script>
+<script src="%s" data-ga4="%s"%s></script>
 <!-- End Google Analytics 4 -->
-`, template.HTMLEscapeString(s.GA4MeasurementID),
-			template.JSEscapeString(s.GA4MeasurementID))
+`, template.HTMLEscapeString(utils.ScriptURL("/static/dist/js/ga4-consent.js")),
+			template.HTMLEscapeString(s.GA4MeasurementID), mode)
 	}
 
 	// Matomo tracking code (head portion - tracking code)

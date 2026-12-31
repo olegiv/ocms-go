@@ -72,11 +72,12 @@ Add these functions to your theme's base template:
 <html>
 <head>
     ...
-    {{ analyticsExtHead }}
+    {{ privacyHead .CSPNonce }}
+    {{ analyticsExtHead .CSPNonce }}
 </head>
 <body>
     ...
-    {{ analyticsExtBody }}
+    {{ analyticsExtBody .CSPNonce }}
 </body>
 </html>
 ```
@@ -147,18 +148,28 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 <!-- End Google Tag Manager (noscript) -->
 ```
 
-### GA4 Script (standalone)
+### Standalone GA4 and withdrawal
+
+Render `privacyHead` first so the GA4 loader can use Klaro's optional
+`google-analytics` service. The default call preserves Google Consent Mode.
+Google may receive cookieless requests while storage is denied. To defer
+the Google script itself until the visitor grants consent, use
+`{{ analyticsExtHead .CSPNonce "opt-in" }}`. This mode requires a configured
+optional service and leaves GA4 off if the service is missing.
+
+When a visitor withdraws consent, the loader disables the current tag and
+expires `_ga` and the stream cookie on the host and parent domains. It blocks
+queued fetch and beacon requests for that measurement ID. A new grant in
+the same document reloads the page to discard the previous tag's state.
+Requests already sent cannot be recalled.
+
+Other applications on the same origin can load the same script after their
+Klaro configuration and before Klaro itself. Use the same consent cookie
+name and root path, and version the static asset when updating it.
 
 ```html
-<!-- Google Analytics 4 -->
-<script async src="https://www.googletagmanager.com/gtag/js?id=G-XXXXXXXXXX"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-  gtag('config', 'G-XXXXXXXXXX');
-</script>
-<!-- End Google Analytics 4 -->
+<script defer src="/static/dist/js/ga4-consent.js?v=1"
+        data-ga4="G-XXXXXXXXXX" data-opt-in></script>
 ```
 
 ### Matomo Script

@@ -5,6 +5,7 @@ package analytics_ext
 
 import (
 	"database/sql"
+	"html/template"
 	"strings"
 	"testing"
 
@@ -176,8 +177,8 @@ func TestRenderHeadScripts_GA4Only(t *testing.T) {
 	if !strings.Contains(result, "G-TESTID123") {
 		t.Error("GA4 measurement ID not found in output")
 	}
-	if !strings.Contains(result, "googletagmanager.com/gtag/js") {
-		t.Error("GA4 script URL not found")
+	if !strings.Contains(result, "/static/dist/js/ga4-consent.js?v=") || strings.Contains(result, "data-opt-in") {
+		t.Error("expected the versioned GA4 loader in normal Consent Mode")
 	}
 	if !strings.Contains(result, "Google Analytics 4") {
 		t.Error("GA4 comment not found")
@@ -186,6 +187,21 @@ func TestRenderHeadScripts_GA4Only(t *testing.T) {
 	// Should NOT contain GTM
 	if strings.Contains(result, "gtm.js") {
 		t.Error("GTM script should not be present when GA4 only")
+	}
+}
+
+func TestGA4OptInTemplate(t *testing.T) {
+	m := New()
+	m.settings = &Settings{GA4Enabled: true, GA4MeasurementID: "G-TESTID123"}
+	head := m.TemplateFuncs()["analyticsExtHead"].(func(...any) template.HTML)
+	html := string(head("abc", "opt-in"))
+	for _, want := range []string{`nonce="abc"`, `data-ga4="G-TESTID123" data-opt-in`, "/static/dist/js/ga4-consent.js?v="} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %q in %s", want, html)
+		}
+	}
+	if strings.Count(html, "<script") != 1 || strings.Contains(html, "googletagmanager.com") {
+		t.Error("opt-in must not include a second, unconditional loader")
 	}
 }
 
