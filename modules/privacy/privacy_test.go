@@ -255,6 +255,12 @@ func TestRenderHeadScriptsEnabled(t *testing.T) {
 	if !strings.Contains(output, "klaro.min.js") {
 		t.Error("output should contain Klaro script")
 	}
+
+	video := strings.Index(output, "youtube-consent.js")
+	if video < strings.Index(output, "var klaroConfig") || video >= strings.Index(output, "klaro.min.js") ||
+		!strings.Contains(output, "youtube-consent.css") {
+		t.Error("load the video consent assets after configuration and before Klaro")
+	}
 }
 
 func TestBuildGCMCallback(t *testing.T) {

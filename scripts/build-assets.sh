@@ -39,6 +39,8 @@ npm --ignore-scripts run copy-deps --silent
 echo "  -> $JS_DIR/htmx.min.js"
 echo "  -> $JS_DIR/alpine.min.js"
 
+cp "$PROJECT_DIR/web/static/css/youtube-consent.css" "$DIST_DIR/css/"
+
 # Copy source JS files to dist
 echo "Copying source JS files..."
 JS_SRC_DIR="$PROJECT_DIR/web/static/js"

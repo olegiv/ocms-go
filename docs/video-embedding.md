@@ -14,13 +14,19 @@ oCMS supports embedding videos on pages as an optional field, rendered between t
 1. In the admin page editor, expand the **Video** section and paste a video URL
 2. Optionally add a **Video Title** (max 255 bytes in the admin editor) displayed above the embed
 3. The admin editor validates the URL server-side against registered providers
-4. On the frontend, the video is rendered as a responsive iframe embed between the page header and body content
+4. The frontend renders a local video placeholder between the page header and body content.
 5. The Default and Developer core themes and the Starter theme (`custom/themes/starter/`) include responsive video styling (16:9 aspect ratio), each with its own class names
+
+## Consent and playback
+
+With the Privacy module enabled, a video page adds an optional **External media → YouTube** switch to Klaro. Opening the local placeholder shows settings. Visitors must save permission before a player can load. Google Analytics permission alone has no effect on videos. A returning visitor who previously accepted only Analytics may see the notice again when first visiting a video page.
+
+The initial HTML contains a validated video ID and a direct link. With JavaScript or the Privacy module disabled, only the link is available. The site fetches no remote preview. After consent, the browser contacts YouTube and the player may use browser storage. Withdrawing permission removes the frames. Third-party storage remains under the provider’s control.
 
 ## Security
 
 - **Server-side URL parsing**: Video URLs are parsed on the server to extract video IDs. Raw URLs are never placed directly into iframes.
-- **Privacy-enhanced mode**: YouTube embeds use `youtube-nocookie.com` to avoid tracking cookies.
+- **Player origin**: Only consented players use `youtube-nocookie.com`. The domain alone does not prevent telemetry.
 - **Strict video ID validation**: YouTube video IDs are validated against a strict 11-character alphanumeric pattern (`[a-zA-Z0-9_-]{11}`).
 - **CSP configuration**: The Content Security Policy `frame-src` directive includes `https://www.youtube-nocookie.com` to allow video iframes.
 - **XSS prevention**: Malicious video IDs (containing HTML/JS) are rejected by the ID pattern validator.
@@ -68,7 +74,9 @@ Every bundled theme renders the video embed with an optional title. The markup b
 {{end}}
 ```
 
-Custom themes should add similar markup and CSS for responsive video containers:
+Custom themes should render `{{privacyHead .CSPNonce}}` in the head, include the privacy settings link and use a positioned video container. The bundled consent helper runs before Klaro. Use `make assets` when building core. Never add a remote poster, CSS background, preload or ready-to-load iframe to the placeholder.
+
+For a responsive container, use the following CSS.
 
 ```css
 .page-video {

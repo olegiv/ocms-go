@@ -283,6 +283,12 @@ func (m *Module) renderHeadScripts(nonce string) template.HTML {
 </script>
 `, m.buildKlaroConfig(settings))
 
+	// Register optional media before Klaro reads the configuration.
+	fmt.Fprintf(&scripts, `<link rel="stylesheet" href="%s">
+<script defer src="%s"></script>
+`, html.EscapeString(utils.ScriptURL("/static/dist/css/youtube-consent.css")),
+		html.EscapeString(utils.ScriptURL("/static/dist/js/youtube-consent.js")))
+
 	// 6. Klaro script
 	// Cache-busted like every other vendored script. /static/dist/ is served
 	// with a one-year lifetime, so after a Klaro upgrade a returning browser

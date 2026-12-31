@@ -1,0 +1,42 @@
+/* The surrounding theme reserves the aspect ratio. phpBB uses a standalone slot. */
+[data-ocms-youtube] {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    inset: 0;
+    background: #171d29;
+    color: #fff;
+    text-align: center;
+}
+[data-ocms-youtube].ocms-forum-video {
+    position: relative;
+    width: min(100%, 640px);
+    aspect-ratio: 16 / 9;
+}
+[data-ocms-youtube] > iframe {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+}
+[data-ocms-youtube] > button,
+[data-ocms-youtube] > a {
+    padding: .8rem 1rem;
+    max-width: 94%;
+    border: 1px solid #8c99b0;
+    border-radius: .5rem;
+    background: #263349;
+    color: #fff;
+    font: 600 .95rem/1.45 system-ui, sans-serif;
+    cursor: pointer;
+}
+[data-ocms-youtube] > button::before {
+    content: "▶";
+    margin-right: .7rem;
+}
+[data-ocms-youtube] > button:hover,
+[data-ocms-youtube] > button:focus-visible {
+    background: #394c6b;
+    outline: 2px solid #fff;
+}

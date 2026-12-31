@@ -85,17 +85,15 @@ func TestYouTubeProviderEmbedHTML(t *testing.T) {
 	p := &YouTubeProvider{}
 	html := p.EmbedHTML("dQw4w9WgXcQ")
 
-	if !strings.Contains(string(html), "youtube-nocookie.com/embed/dQw4w9WgXcQ") {
-		t.Error("embed HTML should use youtube-nocookie.com")
+	for _, want := range []string{`data-ocms-youtube="dQw4w9WgXcQ"`, `href="https://www.youtube.com/watch?v=dQw4w9WgXcQ"`} {
+		if !strings.Contains(string(html), want) {
+			t.Errorf("missing %q in %s", want, html)
+		}
 	}
-	if !strings.Contains(string(html), "allowfullscreen") {
-		t.Error("embed HTML should include allowfullscreen")
-	}
-	if !strings.Contains(string(html), `referrerpolicy="strict-origin-when-cross-origin"`) {
-		t.Error("embed HTML should include referrer policy")
-	}
-	if !strings.Contains(string(html), "<iframe") {
-		t.Error("embed HTML should be an iframe")
+	for _, eager := range []string{"<iframe", "<img", "src=", "srcset=", "url(", "ytimg", "youtube-nocookie"} {
+		if strings.Contains(string(html), eager) {
+			t.Errorf("embed can load before consent: %s", html)
+		}
 	}
 }
 
@@ -116,7 +114,7 @@ func TestRegistryEmbedHTML(t *testing.T) {
 		wantErr bool
 		want    string
 	}{
-		{"valid youtube", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", false, "youtube-nocookie.com/embed/dQw4w9WgXcQ"},
+		{"valid youtube", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", false, `data-ocms-youtube="dQw4w9WgXcQ"`},
 		{"empty url", "", false, ""},
 		{"unsupported provider", "https://vimeo.com/123456789", true, ""},
 		{"youtube bad id", "https://www.youtube.com/watch?v=bad", true, ""},

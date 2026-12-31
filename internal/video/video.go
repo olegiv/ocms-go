@@ -23,7 +23,7 @@ type Provider interface {
 	Match(rawURL string) bool
 	// ExtractID extracts the video ID from a URL. Returns empty string if not found.
 	ExtractID(rawURL string) string
-	// EmbedHTML generates safe iframe HTML for the given video ID.
+	// EmbedHTML generates safe placeholder HTML for the given video ID.
 	EmbedHTML(videoID string) template.HTML
 }
 
@@ -172,21 +172,16 @@ func (y *YouTubeProvider) ExtractID(rawURL string) string {
 	return ""
 }
 
-// EmbedHTML generates a privacy-enhanced YouTube iframe embed.
-// Uses youtube-nocookie.com to avoid tracking cookies.
+// EmbedHTML leaves the player and remote poster out of the initial document.
+// Without the privacy module or JavaScript, the visitor can follow the link.
 func (y *YouTubeProvider) EmbedHTML(videoID string) template.HTML {
 	if !youtubeIDPattern.MatchString(videoID) {
 		return ""
 	}
 
-	// #nosec G203 - videoID is validated against strict alphanumeric pattern
+	// #nosec G203 - the ID is restricted to 11 URL-safe characters.
 	return template.HTML(fmt.Sprintf(
-		`<iframe src="https://www.youtube-nocookie.com/embed/%s" `+
-			`title="YouTube video player" `+
-			`frameborder="0" `+
-			`allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" `+
-			`referrerpolicy="strict-origin-when-cross-origin" `+
-			`allowfullscreen></iframe>`,
+		`<span data-ocms-youtube="%[1]s"><a href="https://www.youtube.com/watch?v=%[1]s" target="_blank" rel="noopener noreferrer">YouTube ↗</a></span>`,
 		videoID,
 	))
 }
