@@ -13,7 +13,7 @@ import (
 // Use two actual indexes. A nonempty list of the wrong repository's
 // modules used to pass the safety check and allow deletion of core files.
 func TestSiteMakefileUsesCoreGit(t *testing.T) {
-	for _, mode := range []string{"clean", "GIT_DIR", "GIT_INDEX_FILE"} {
+	for _, mode := range []string{"clean", "GIT_DIR", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newProxyWorkflowFixture(t)
 			core := filepath.Join(f.dir, "core")
@@ -34,10 +34,12 @@ func TestSiteMakefileUsesCoreGit(t *testing.T) {
 				f.env = append(f.env, "GIT_DIR="+filepath.Join(f.dir, ".git"))
 			case "GIT_INDEX_FILE":
 				f.env = append(f.env, "GIT_INDEX_FILE="+filepath.Join(f.dir, ".git/index"))
+			case "GIT_COMMON_DIR":
+				f.env = append(f.env, "GIT_COMMON_DIR="+filepath.Join(f.dir, ".git"))
 			}
 			run := func(target string, fail bool) string {
 				t.Helper()
-				out, err := f.command("make", "-s", "SITE_DIR="+f.dir, target).CombinedOutput()
+				out, err := f.command("make", "-s", "SITE_DIR="+f.dir, "BUILD_DIR=bin", target).CombinedOutput()
 				if (err != nil) != fail {
 					t.Fatalf("%s: %v\n%s", target, err, out)
 				}
@@ -48,6 +50,16 @@ func TestSiteMakefileUsesCoreGit(t *testing.T) {
 			}
 			if got := run("metadata", false); got != short+" "+short {
 				t.Errorf("metadata %q, want core %s", got, short)
+			}
+			// Go runs Git again for VCS stamping, outside make's metadata lookups.
+			f.script("go", `#!/bin/sh
+set -eu
+[ "$1" = build ] && [ "$5" = ./cmd/ocmsctl ] || exit 1
+test -z "${GIT_DIR+x}${GIT_INDEX_FILE+x}${GIT_COMMON_DIR+x}"
+git rev-parse --short HEAD
+`)
+			if got := run("build-ctl", false); got != short {
+				t.Errorf("build-ctl saw %q, want core %s", got, short)
 			}
 			for _, target := range []string{"sync-modules", "clean-modules"} {
 				f.write("core/custom/modules/.owners", "imports_stock.go\t"+f.dir+"\nold\t"+f.dir+"\n")

@@ -453,7 +453,7 @@ deploy_env = $(call path_env,$(call abspath_site,$(DEPLOY_CUSTOM_DIR)))
 
 build-ctl: ## Build ocmsctl, the deployment tool
 	@mkdir -p "$(build_dir)"
-	@cd "$(CORE_DIR)" && $(GO) build -trimpath -o "$(build_dir)/ocmsctl" ./cmd/ocmsctl
+	@$(clear_site_git) && cd "$(CORE_DIR)" && $(GO) build -trimpath -o "$(build_dir)/ocmsctl" ./cmd/ocmsctl
 
 deploy_local_binary = --binary "$(build_dir)/$(BINARY_NAME)-linux-$(SERVER_ARCH)"
 deploy_needs_release = deploy: set RELEASE=vX.Y.Z to deploy that core release, or RELEASE=local to deploy core's working tree as it is
